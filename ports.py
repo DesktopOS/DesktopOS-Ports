@@ -6,6 +6,9 @@
     ports.py build --all --arch all            every port for both architectures
     ports.py build doom --build test           against a test build's SDK
     ports.py test doom                         build, then run the port's checks on this machine
+    ports.py install doom                      build, then put the bundle in the OS build's Data.img
+    ports.py install doom --entry /Home/Doom/doom1.wad doom1.wad
+                                               and a file of its own
     ports.py edit doom                         work/doom: upstream, with the patches as commits
     ports.py save doom                         work/doom's commits, written back as doom/patches
 
@@ -249,6 +252,38 @@ def test(options: argparse.Namespace) -> None:
         run([find("meson"), "test", "-C", port.build, "--print-errorlogs"])
 
 
+def install(options: argparse.Namespace) -> None:
+    """Replaces each bundle in /Apps on a data volume image, which is /User/Apps when the image is the user
+    volume, through the OS checkout's mkdesktopfs.py --update. The image must not be in use."""
+    if options.image and options.arch == "all":
+        fail("--image names one architecture's image; pass --arch")
+    built = build(options)
+    tool = Path(options.os) / "tools" / "mkdesktopfs.py"
+    if not tool.is_file():
+        fail(f"{tool} does not exist; --os names the DesktopOS checkout")
+
+    for architecture in architectures(options):
+        suffix = "-production" if options.build == "production" else ""
+        image = Path(options.image or Path(options.os) / f"build-{architecture}{suffix}" / "Data.img")
+        if not image.is_file():
+            fail(f"{image} does not exist; build the OS, or name an image with --image")
+        # Writing an image a running machine has open corrupts the volume the machine is writing too.
+        if lsof := shutil.which("lsof"):
+            users = subprocess.run([lsof, "-t", str(image)], capture_output=True, text=True, check=False).stdout
+            if users.strip():
+                fail(f"{image} is open in process {', '.join(users.split())}; stop the machine first")
+
+        command = [sys.executable, tool, "--update", image]
+        for port in built:
+            if port.architecture == architecture:
+                where = f"/Apps/{port.bundle.name}"
+                command += ["--remove", where, "--tree", where, port.bundle]
+        for image_path, file in options.entry:
+            command += ["--entry", image_path, file]
+        run(command)
+        print(f"ports: installed {', '.join(port.bundle.name for port in built)} in {image}")
+
+
 def work(name: str) -> Path:
     return ROOT / "work" / name
 
@@ -291,7 +326,11 @@ def main() -> int:
 
     commands.add_parser("list", help="the ports and the bundles they make")
 
-    for command, text in (("build", "build ports and stage their bundles"), ("test", "build, then run checks")):
+    for command, text in (
+        ("build", "build ports and stage their bundles"),
+        ("test", "build, then run checks"),
+        ("install", "build, then put the bundles on a data volume image"),
+    ):
         parsed = commands.add_parser(command, help=text)
         parsed.add_argument("ports", nargs="*")
         parsed.add_argument("--all", action="store_true", help="every port")
@@ -299,6 +338,16 @@ def main() -> int:
         parsed.add_argument("--os", default=str(ROOT.parent / "DesktopOS"), help="the DesktopOS checkout")
         parsed.add_argument("--build", default="production", choices=("production", "test"), help="which OS build")
         parsed.add_argument("--sdk", help="an SDK directory, in place of the one --os and --build name")
+        if command == "install":
+            parsed.add_argument("--image", help="the image to write, in place of the OS build's Data.img")
+            parsed.add_argument(
+                "--entry",
+                nargs=2,
+                action="append",
+                default=[],
+                metavar=("IMAGE_PATH", "FILE"),
+                help="also place FILE at IMAGE_PATH, such as game data under /Home",
+            )
 
     for command, text in (("edit", "check out upstream with the patches as commits"), ("save", "write them back")):
         commands.add_parser(command, help=text).add_argument("ports", nargs="+")
@@ -310,7 +359,7 @@ def main() -> int:
     elif options.command == "build":
         build(options)
     else:
-        {"test": test, "edit": edit, "save": save}[options.command](options)
+        {"test": test, "install": install, "edit": edit, "save": save}[options.command](options)
     return 0
 
 

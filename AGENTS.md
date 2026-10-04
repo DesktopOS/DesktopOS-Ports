@@ -1,0 +1,37 @@
+## This repository
+- Third-party software built for DesktopOS against its SDK. The OS is the sibling checkout `../DesktopOS`; its own `AGENTS.md` governs work there. README.md describes `ports.py` and the recipe interface.
+- The SDK contract is `../DesktopOS/library/sdk.md`, bundles are in `../DesktopOS/library/loader.md#application-bundles`, and the plan this repository came from is `../DesktopOS/library/sdk-proposal.md`.
+- There is no compatibility promise. A port builds against the SDK of the OS build it will run on, and an OS change that breaks a port is fixed in the port.
+
+## Porting
+- Never modify `external/`. Upstream changes are `<port>/patches/*.patch`, made with `./ports.py edit <port>`, committed in `work/<port>`, and written back with `./ports.py save <port>`. Delete `work/<port>` afterwards. DesktopOS-specific code goes in `<port>/src`.
+- Upstream's build system first: Meson and CMake with the SDK's `share/meson-cross.ini` or `share/toolchain.cmake`, autotools or a Makefile with `CC=desktop-cc`. Write a `<port>/meson.build` only when upstream's build cannot be driven that way. `ports.py` wraps only Meson so far; extend `Port` in `ports.py` rather than scripting another build system in a recipe.
+- Upstream's bundled dependencies are built as their own targets of the port. Don't bundle a library the SDK exports; `port.stage` refuses one unless `shadows` names it, and shadowing binds the bundle's copy for every object in the process, system libraries included.
+- Keep each port's README current: what works, what doesn't, how to launch it, and the OS commit it last built and ran against (`ports.py` prints it when staging).
+
+## When the fault is in the OS
+- If a port shows the SDK is wrong or missing something (a header, an export, a pkg-config package, driver behavior), fix it in `../DesktopOS` (`tools/mksdk.py`, `tools/desktop-cc.py`, or the library itself) rather than working around it in the port. Follow DesktopOS's AGENTS.md for that change, including its headless test runs, re-export with `ninja -C ../DesktopOS/build-<arch>-production sdk`, and commit each repository separately.
+- These look like toolchain bugs and are not:
+  - `undefined reference: __dlapi_*` or `mlibc::tcb_available_flag` referenced by libbase.so means a shared library was linked without `-shared`, as a program.
+  - Meson's static archives are thin. The SDK exports ordinary ones; a port copying archives out of a Meson build has to convert them (`llvm-ar --format=gnu qcLs out.a thin.a`).
+  - The SDK's objects are ThinLTO bitcode. A host `ranlib` strips the bitcode symbol index (an undefined symbol from the port's own static library), so use the SDK's `bin/ranlib`. CMake needs the SDK's toolchain file, which supplies its own `Platform/DesktopOS.cmake`.
+  - The driver refuses to run when the LLVM it recorded has changed, as after a Homebrew upgrade: rebuild the OS and export the SDK again.
+
+## Testing
+- `./ports.py test <port> --arch all` builds both architectures and runs the port's host checks. Do this for every change, and `./ports.py build --all --arch all` after an SDK change.
+- Then try the port in the OS. With the machine stopped, `./ports.py install <port>` puts the bundle in `../DesktopOS/build-<arch>-production/Data.img` as `/User/Apps/<Bundle>`; `--entry IMAGE_PATH FILE` adds data such as a game's files under `/Home`. No game data is in this repository; the person supplies it.
+- To look at the screen without a window, boot from `../DesktopOS/build-<arch>-production/qemu-command.txt` with `-display none`, `-serial file:serial.log` and `-qmp unix:q.sock,server=on,wait=off`. Run QEMU with a short working directory, since a socket path must be under 104 bytes. Drive it with QMP `send-key` (qcodes; `shift-x` for capitals, `slash`, `minus`, `ret`) and `screendump` with `format: png`. Production boots to the desktop panel: type `Console` and Enter for a terminal. zsh does not search bundles, so run `/User/Apps/<Bundle>/<Bundle>` there; the panel's launcher resolves a bare name to `/User/Apps` first.
+- Never run two machines against the same images; it corrupts the data volume. Check `ps ax | grep qemu-system` before and after, and quit QEMU itself, not a shell around it.
+- Test UI sparingly. Make sure the fundamentals work; the person will report look and feel problems.
+
+## Documentation
+- Describe current behavior. Verify names, behavior and limitations against the code before documenting them.
+- Qualify guarantees, and give results the command, configuration and date they came from. Distinguish what was tested from what is assumed.
+- Label proposals as proposals. Don't explain why something changed from the way it used to be.
+- Fix existing comments and docs that are out of date when you encounter them.
+- Use American spelling.
+
+## Commits
+- Commit changes to master once you're done, with a description. Prefer splitting larger work into phases that can be tested and committed separately.
+- `ruff format . && ruff check .` before committing Python.
+- This repository has no remote. Don't add or push to one unless asked.

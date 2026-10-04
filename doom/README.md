@@ -12,12 +12,11 @@ image to a centered 4:3 rectangle with nearest-neighbor sampling and black bars.
 ```
 
 stages `out/<arch>/Doom/Doom`. Copying the `Doom` directory into `/User/Apps` installs
-it. For a QEMU run, with the machine stopped, from the DesktopOS checkout:
+it. For a QEMU run, with the machine stopped, this installs it and a WAD in the
+production build's data volume:
 
 ```sh
-tools/mkdesktopfs.py --update build-aarch64-production/Data.img \
-    --tree /Apps/Doom ../DesktopOS-Ports/out/aarch64/Doom \
-    --entry /Home/Doom/doom1.wad doom1.wad
+./ports.py install doom --entry /Home/Doom/doom1.wad doom1.wad
 ```
 
 The [build](meson.build) compiles upstream's `SRC_DOOM` list, less the X11 frontend,

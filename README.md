@@ -56,9 +56,22 @@ port's own build tracks the base libraries the driver adds to every link.
 ## Installing
 
 Copying a bundle from `out/<arch>` into `/User/Apps` installs it; anywhere else on a
-volume it runs by path. A QEMU run's data volume takes it from the host with the OS
-checkout's `tools/mkdesktopfs.py --update`, described in its
-[services/storage.md](../DesktopOS/services/storage.md#adding-files-from-the-host).
+volume it runs by path. For a QEMU run, with the machine stopped:
+
+```sh
+./ports.py install doom                    # build, then replace /Apps/Doom in Data.img
+./ports.py install doom --entry /Home/Doom/doom1.wad doom1.wad
+```
+
+`install` takes the same options as `build`, and writes the data volume image of the OS
+build whose SDK it used, `../DesktopOS/build-<arch>-production/Data.img` by default, or
+the one `--image` names. On that volume, which is `/User`, it removes the bundle's old
+copy from `/Apps` and places the new one, keeping everything else; `--entry` adds a file
+of the port's own, such as game data. It refuses an image another process has open.
+It works through the OS checkout's `tools/mkdesktopfs.py --update`, described in its
+[services/storage.md](../DesktopOS/services/storage.md#adding-files-from-the-host),
+and the OS build regenerates `Data.img`, discarding what was installed, only when the
+image's own inputs change.
 
 ## Changing upstream
 
