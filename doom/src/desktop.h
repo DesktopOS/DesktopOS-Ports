@@ -1,6 +1,6 @@
 #pragma once
 
-// Native platform hooks used by the generated overlays and sound module.
+// Native platform hooks used by the patched engine (see ../patches) and the sound module.
 #ifdef __cplusplus
 extern "C" {
 #endif

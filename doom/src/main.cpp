@@ -527,8 +527,8 @@ int run(int argc, char **argv) {
   while (!app.quitting()) {
     doomgeneric_Tick();
   }
-  // This runs the engine's exit callbacks, including configuration persistence. The generated
-  // platform overlay exits afterwards, and cleanup stops/drains/closes the native window.
+  // This runs the engine's exit callbacks, including configuration persistence. The patched
+  // I_Quit exits afterwards, and cleanup stops/drains/closes the native window.
   I_Quit();
   std::exit(app.result());
 }
