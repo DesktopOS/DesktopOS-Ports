@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 4 Oct 2026 12:00:00 -0400
+Subject: [PATCH 5/5] Select sound modules without SDL_mixer
+
+The default sample rate is 48 kHz, no music module is selected, and the
+libsamplerate settings and SDL_mixer version checks are removed.
+---
+ doomgeneric/i_sound.c | 20 ++++++--------------
+ 1 file changed, 6 insertions(+), 14 deletions(-)
+
+diff --git a/doomgeneric/i_sound.c b/doomgeneric/i_sound.c
+index c80a9d1..dd5be23 100644
+--- a/doomgeneric/i_sound.c
++++ b/doomgeneric/i_sound.c
+@@ -19,7 +19,7 @@
+ #include <stdlib.h>
+ 
+ #if defined(FEATURE_SOUND) && !defined(__DJGPP__)
+-#include <SDL_mixer.h>
++
+ #endif
+ 
+ #include "config.h"
+@@ -36,15 +36,14 @@
+ 
+ // Sound sample rate to use for digital output (Hz)
+ 
+-int snd_samplerate = 44100;
++int snd_samplerate = 48000;
+ 
+-// Maximum number of bytes to dedicate to allocated sound effects.
++// Retained decoded-effect cache budget; active playback samples are owned separately.
+ // (Default: 64MB)
+ 
+ int snd_cachesize = 64 * 1024 * 1024;
+ 
+-// Config variable that controls the sound buffer size.
+-// We default to 28ms (1000 / 35fps = 1 buffer per tic).
++// Legacy configuration value. The native adapter uses bounded 10ms input packets.
+ 
+ int snd_maxslicetime_ms = 28;
+ 
+@@ -131,7 +130,7 @@ static void InitSfxModule(boolean use_sfx_prefix)
+ static void InitMusicModule(void)
+ {
+ #ifdef FEATURE_SOUND
+-    music_module = &DG_music_module;
++    // Music requires a synthesizer; no native music module is selected.
+ #endif /* FEATURE_SOUND */
+ }
+ 
+@@ -394,8 +393,6 @@ boolean I_MusicIsPlaying(void)
+ 
+ void I_BindSoundVariables(void)
+ {
+-    extern int use_libsamplerate;
+-    extern float libsamplerate_scale;
+ 
+     M_BindVariable("snd_musicdevice",   &snd_musicdevice);
+     M_BindVariable("snd_sfxdevice",     &snd_sfxdevice);
+@@ -409,12 +406,7 @@ void I_BindSoundVariables(void)
+     M_BindVariable("snd_cachesize",     &snd_cachesize);
+ 
+ #ifdef FEATURE_SOUND
+-    M_BindVariable("use_libsamplerate",   &use_libsamplerate);
+-    M_BindVariable("libsamplerate_scale", &libsamplerate_scale);
++
+ #endif
+ 
+-    // Before SDL_mixer version 1.2.11, MIDI music caused the game
+-    // to crash when it looped.  If this is an old SDL_mixer version,
+-    // disable MIDI.
+ }
+-

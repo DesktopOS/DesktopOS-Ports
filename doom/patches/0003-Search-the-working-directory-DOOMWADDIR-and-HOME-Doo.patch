@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 4 Oct 2026 12:00:00 -0400
+Subject: [PATCH 3/5] Search the working directory, DOOMWADDIR and $HOME/Doom
+ for IWADs
+
+---
+ doomgeneric/d_iwad.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/doomgeneric/d_iwad.c b/doomgeneric/d_iwad.c
+index 508cc61..0e4cf11 100644
+--- a/doomgeneric/d_iwad.c
++++ b/doomgeneric/d_iwad.c
+@@ -613,7 +613,12 @@ static void BuildIWADDirList(void)
+ 
+ #endif
+ #else
+-    AddIWADDir (FILES_DIR);
++    const char *home = getenv("HOME");
++    char *directory = getenv("DOOMWADDIR");
++    AddIWADDir(".");
++    if (directory && *directory)
++        AddIWADDir(directory);
++    AddIWADDir(M_StringJoin(home && *home ? home : "/Home", "/Doom", NULL));
+ 
+     // Don't run this function again.
+ 

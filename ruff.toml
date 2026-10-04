@@ -1,0 +1,11 @@
+# Formatting and lint rules for ports.py and the recipes, the same as DesktopOS's tools/.
+target-version = "py39"
+line-length = 120
+extend-exclude = ["build", "out", "work", "external"]
+
+[lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+ignore = ["S603", "S607"]
+
+[format]
+docstring-code-format = true

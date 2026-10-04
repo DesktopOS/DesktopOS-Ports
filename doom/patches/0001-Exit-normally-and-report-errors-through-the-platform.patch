@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 4 Oct 2026 12:00:00 -0400
+Subject: [PATCH 1/5] Exit normally and report errors through the platform
+
+I_Quit exits rather than leaving the process to SDL, and I_Error hands its
+message to DG_ReportError in place of the Unix zenity helper, so errors go
+to the inherited streams and the platform's log.
+---
+ doomgeneric/i_system.c | 149 +----------------------------------------
+ 1 file changed, 2 insertions(+), 147 deletions(-)
+
+diff --git a/doomgeneric/i_system.c b/doomgeneric/i_system.c
+index 53ab2c9..cde087f 100644
+--- a/doomgeneric/i_system.c
++++ b/doomgeneric/i_system.c
+@@ -38,6 +38,7 @@
+ 
+ #include "deh_str.h"
+ #include "doomtype.h"
++#include "desktop.h"
+ #include "m_argv.h"
+ #include "m_config.h"
+ #include "m_misc.h"
+@@ -257,99 +258,9 @@ void I_Quit (void)
+         entry = entry->next;
+     }
+ 
+-#if ORIGCODE
+-    SDL_Quit();
+-
+     exit(0);
+-#endif
+-}
+-
+-#if !defined(_WIN32) && !defined(__MACOSX__) && !defined(__DJGPP__)
+-#define ZENITY_BINARY "/usr/bin/zenity"
+-
+-// returns non-zero if zenity is available
+-
+-static int ZenityAvailable(void)
+-{
+-    return system(ZENITY_BINARY " --help >/dev/null 2>&1") == 0;
+-}
+-
+-// Escape special characters in the given string so that they can be
+-// safely enclosed in shell quotes.
+-
+-static char *EscapeShellString(char *string)
+-{
+-    char *result;
+-    char *r, *s;
+-
+-    // In the worst case, every character might be escaped.
+-    result = malloc(strlen(string) * 2 + 3);
+-    r = result;
+-
+-    // Enclosing quotes.
+-    *r = '"';
+-    ++r;
+-
+-    for (s = string; *s != '\0'; ++s)
+-    {
+-        // From the bash manual:
+-        //
+-        //  "Enclosing characters in double quotes preserves the literal
+-        //   value of all characters within the quotes, with the exception
+-        //   of $, `, \, and, when history expansion is enabled, !."
+-        //
+-        // Therefore, escape these characters by prefixing with a backslash.
+-
+-        if (strchr("$`\\!", *s) != NULL)
+-        {
+-            *r = '\\';
+-            ++r;
+-        }
+-
+-        *r = *s;
+-        ++r;
+-    }
+-
+-    // Enclosing quotes.
+-    *r = '"';
+-    ++r;
+-    *r = '\0';
+-
+-    return result;
+ }
+ 
+-// Open a native error box with a message using zenity
+-
+-static int ZenityErrorBox(char *message)
+-{
+-    int result;
+-    char *escaped_message;
+-    char *errorboxpath;
+-    static size_t errorboxpath_size;
+-
+-    if (!ZenityAvailable())
+-    {
+-        return 0;
+-    }
+-
+-    escaped_message = EscapeShellString(message);
+-
+-    errorboxpath_size = strlen(ZENITY_BINARY) + strlen(escaped_message) + 19;
+-    errorboxpath = malloc(errorboxpath_size);
+-    M_snprintf(errorboxpath, errorboxpath_size, "%s --error --text=%s",
+-               ZENITY_BINARY, escaped_message);
+-
+-    result = system(errorboxpath);
+-
+-    free(errorboxpath);
+-    free(escaped_message);
+-
+-    return result;
+-}
+-
+-#endif /* !defined(_WIN32) && !defined(__MACOSX__) && !defined(__DJGPP__) */
+-
+-
+ //
+ // I_Error
+ //
+@@ -361,7 +272,6 @@ void I_Error (char *error, ...)
+     char msgbuf[512];
+     va_list argptr;
+     atexit_listentry_t *entry;
+-    boolean exit_gui_popup;
+ 
+     if (already_quitting)
+     {
+@@ -403,62 +313,7 @@ void I_Error (char *error, ...)
+         entry = entry->next;
+     }
+ 
+-    exit_gui_popup = !M_ParmExists("-nogui");
+-
+-    // Pop up a GUI dialog box to show the error message, if the
+-    // game was not run from the console (and the user will
+-    // therefore be unable to otherwise see the message).
+-    if (exit_gui_popup && !I_ConsoleStdout())
+-#ifdef _WIN32
+-    {
+-        wchar_t wmsgbuf[512];
+-
+-        MultiByteToWideChar(CP_ACP, 0,
+-                            msgbuf, strlen(msgbuf) + 1,
+-                            wmsgbuf, sizeof(wmsgbuf));
+-
+-        MessageBoxW(NULL, wmsgbuf, L"", MB_OK);
+-    }
+-#elif defined(__MACOSX__)
+-    {
+-        CFStringRef message;
+-	int i;
+-
+-	// The CoreFoundation message box wraps text lines, so replace
+-	// newline characters with spaces so that multiline messages
+-	// are continuous.
+-
+-	for (i = 0; msgbuf[i] != '\0'; ++i)
+-        {
+-            if (msgbuf[i] == '\n')
+-            {
+-                msgbuf[i] = ' ';
+-            }
+-        }
+-
+-        message = CFStringCreateWithCString(NULL, msgbuf,
+-                                            kCFStringEncodingUTF8);
+-
+-        CFUserNotificationDisplayNotice(0,
+-                                        kCFUserNotificationCautionAlertLevel,
+-                                        NULL,
+-                                        NULL,
+-                                        NULL,
+-                                        CFSTR(PACKAGE_STRING),
+-                                        message,
+-                                        NULL);
+-    }
+-#elif defined(__DJGPP__)
+-    {
+-        printf("%s\n", msgbuf);
+-        exit(-1);
+-    }
+-
+-#else
+-    {
+-        ZenityErrorBox(msgbuf);
+-    }
+-#endif
++    DG_ReportError(msgbuf);
+ 
+     // abort();
+ #if ORIGCODE

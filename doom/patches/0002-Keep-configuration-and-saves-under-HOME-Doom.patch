@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 4 Oct 2026 12:00:00 -0400
+Subject: [PATCH 2/5] Keep configuration and saves under $HOME/Doom
+
+The configuration directory is $HOME/Doom/ (/Home/Doom/ without HOME) in
+place of the working directory, the default collections are saved and
+loaded, and each base game's save slots get their own directory.
+---
+ doomgeneric/m_config.c | 58 ++++++++----------------------------------
+ 1 file changed, 10 insertions(+), 48 deletions(-)
+
+diff --git a/doomgeneric/m_config.c b/doomgeneric/m_config.c
+index 865e168..8689d7e 100644
+--- a/doomgeneric/m_config.c
++++ b/doomgeneric/m_config.c
+@@ -1608,7 +1608,6 @@ static const int scantokey[128] =
+ 
+ static void SaveDefaultCollection(default_collection_t *collection)
+ {
+-#if ORIGCODE
+     default_t *defaults;
+     int i, v;
+     FILE *f;
+@@ -1708,7 +1707,6 @@ static void SaveDefaultCollection(default_collection_t *collection)
+     }
+ 
+     fclose (f);
+-#endif
+ }
+ 
+ // Parses integer values in the configuration file
+@@ -1770,7 +1768,6 @@ static void SetVariable(default_t *def, char *value)
+ 
+ static void LoadDefaultCollection(default_collection_t *collection)
+ {
+-#if ORIGCODE
+     FILE *f;
+     default_t *def;
+     char defname[80];
+@@ -1828,7 +1825,6 @@ static void LoadDefaultCollection(default_collection_t *collection)
+     }
+ 
+     fclose (f);
+-#endif
+ }
+ 
+ // Set the default filenames to use for configuration files.
+@@ -2042,11 +2038,8 @@ float M_GetFloatVariable(char *name)
+ 
+ static char *GetDefaultConfigDir(void)
+ {
+-    char *result = (char *)malloc(2);
+-    result[0] = '.';
+-    result[1] = '\0';
+-
+-    return result;
++    const char *home = getenv("HOME");
++    return M_StringJoin(home && *home ? home : "/Home", "/Doom/", NULL);
+ }
+ 
+ // 
+@@ -2084,45 +2077,14 @@ void M_SetConfigDir(char *dir)
+ // Creates the directory as necessary.
+ //
+ 
++// Keep different base games' save slots in separate directories.
+ char *M_GetSaveGameDir(char *iwadname)
+ {
+-    char *savegamedir;
+-#if ORIGCODE
+-    char *topdir;
+-#endif
+-
+-    // If not "doing" a configuration directory (Windows), don't "do"
+-    // a savegame directory, either.
+-
+-    if (!strcmp(configdir, ""))
+-    {
+-    	savegamedir = strdup("");
+-    }
+-    else
+-    {
+-#if ORIGCODE
+-        // ~/.chocolate-doom/savegames
+-
+-        topdir = M_StringJoin(configdir, "savegame", NULL);
+-        M_MakeDirectory(topdir);
+-
+-        // eg. ~/.chocolate-doom/savegames/doom2.wad/
+-
+-        savegamedir = M_StringJoin(topdir, DIR_SEPARATOR_S, iwadname,
+-                                   DIR_SEPARATOR_S, NULL);
+-
+-        M_MakeDirectory(savegamedir);
+-
+-        free(topdir);
+-#else
+-        savegamedir = M_StringJoin(configdir, DIR_SEPARATOR_S, ".savegame/", NULL);
+-
+-        M_MakeDirectory(savegamedir);
+-
+-        printf ("Using %s for savegames\n", savegamedir);
+-#endif
+-    }
+-
+-    return savegamedir;
++    char *top = M_StringJoin(configdir, "savegames/", NULL);
++    char *directory;
++    M_MakeDirectory(top);
++    directory = M_StringJoin(top, iwadname, "/", NULL);
++    M_MakeDirectory(directory);
++    free(top);
++    return directory;
+ }
+-

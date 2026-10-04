@@ -1,0 +1,93 @@
+# DesktopOS ports
+
+Third-party software built for [DesktopOS](../DesktopOS) against its SDK and staged as
+application bundles. Nothing here is part of the OS. The SDK, the compiler driver and
+the bundle layout are described in the OS checkout's
+[library/sdk.md](../DesktopOS/library/sdk.md) and
+[library/loader.md](../DesktopOS/library/loader.md#application-bundles).
+
+There is no compatibility promise in either direction: a port is built against the SDK
+of the OS build it will run on, and an OS change that breaks a port is fixed here.
+
+| Port | Bundle | Upstream |
+|---|---|---|
+| [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
+
+## Layout
+
+```
+ports.py
+external/<upstream>             one submodule per upstream, never modified
+<port>/port.py                  the recipe: how to build and stage the port
+<port>/patches/*.patch          changes to upstream, applied to a copy
+<port>/src/                     DesktopOS-specific code, such as Doom's adapter
+<port>/meson.build              only when upstream's build cannot be used
+<port>/README.md                the port, and the OS commit it last built and ran against
+build/source/<port>/            the patched copy of upstream
+build/<arch>/<port>/            the port's build
+out/<arch>/<Bundle>/            the staged bundles
+work/<port>/                    an upstream checkout being edited
+```
+
+`build/`, `out/` and `work/` are not tracked.
+
+## Building
+
+```sh
+git submodule update --init
+./ports.py build doom                      # aarch64
+./ports.py build --all --arch all
+./ports.py test doom                       # build, then run the port's checks on this machine
+```
+
+The SDK comes from `../DesktopOS/build-<arch>-production/sdk`; `--os` names another
+checkout, `--build test` the test build's SDK, and `--sdk` an SDK directory directly.
+Export one in the OS checkout with `ninja -C build-aarch64-production sdk`.
+
+Each build first copies the upstream into `build/source/<port>` and applies the patches
+with `git apply`, rewriting only files whose contents changed, so an incremental build
+recompiles only what a patch or an upstream update reached. The port's build directory
+is configured once with the SDK's cross file. It is configured again when the SDK path
+changes, and cleaned when the SDK's libraries or description change, since nothing in a
+port's own build tracks the base libraries the driver adds to every link.
+
+`build --all --arch all` is how an OS change that breaks a port is found.
+
+## Installing
+
+Copying a bundle from `out/<arch>` into `/User/Apps` installs it; anywhere else on a
+volume it runs by path. A QEMU run's data volume takes it from the host with the OS
+checkout's `tools/mkdesktopfs.py --update`, described in its
+[services/storage.md](../DesktopOS/services/storage.md#adding-files-from-the-host).
+
+## Changing upstream
+
+```sh
+./ports.py edit doom                       # work/doom: the pinned upstream, the patches as commits
+# edit, then commit in work/doom
+./ports.py save doom                       # format-patch the commits back into doom/patches
+```
+
+`save` refuses uncommitted changes and rewrites the whole patch directory, so reordering,
+squashing and dropping commits in `work/<port>` carry over. Delete `work/<port>`
+afterwards. Updating an upstream is moving its submodule, then `edit`: `git am` stops on
+a patch that no longer applies.
+
+## Recipes
+
+`<port>/port.py` defines `UPSTREAM`, the submodule path, `BUNDLE`, the bundle's name,
+and `build(port)`. `port` provides:
+
+- `port.source`, the patched copy of upstream; `port.directory`, the recipe's
+  directory; `port.build`, the build directory; `port.architecture`; and `port.sdk`.
+- `port.meson(options=..., source=...)` configures `source` (the recipe's directory by
+  default) with the SDK's cross file and the given `-D` options, then builds it.
+- `port.stage(program, libraries=[...], shadows=[...])` writes the bundle: `program`, a
+  path in the build directory, named after the bundle, and each library in its
+  `Libraries` under its soname. A library whose soname the SDK exports would replace the
+  system's copy for the whole process, so staging refuses it unless `shadows` names it.
+
+Upstream's build system comes first. A Meson or CMake project configures with the SDK's
+cross or toolchain file unchanged, and autotools or a plain Makefile takes
+`CC=desktop-cc`. A recipe writes its own `meson.build` only when upstream's build cannot
+be driven that way, as DoomGeneric's cannot. Only Meson is wrapped by `ports.py` so far.
