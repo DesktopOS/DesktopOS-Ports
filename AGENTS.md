@@ -1,6 +1,6 @@
 ## This repository
 - Third-party software built for DesktopOS against its SDK. The OS is the sibling checkout `../DesktopOS`; its own `AGENTS.md` governs work there. README.md describes `ports.py` and the recipe interface.
-- The SDK contract is `../DesktopOS/library/sdk.md`, bundles are in `../DesktopOS/library/loader.md#application-bundles`, and the plan this repository came from is `../DesktopOS/library/sdk-proposal.md`.
+- The SDK contract is `../DesktopOS/library/sdk.md`, and bundles, with their limitations, are in `../DesktopOS/library/loader.md#application-bundles`.
 - There is no compatibility promise. A port builds against the SDK of the OS build it will run on, and an OS change that breaks a port is fixed in the port.
 
 ## Porting
