@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "music.h"
 #include <algorithm>
 #include <array>
 #include <base/executor.h>
@@ -143,6 +144,8 @@ public:
   bool openSound(bool prefix) { return sound_.open(prefix); }
 
   void closeSound() { sound_.shutdown(); }
+  bool openMusic() { return music_.open(); }
+  void closeMusic() { music_.shutdown(); }
 
   void capture(bool enabled) {
     if (enabled != mouseWanted_) {
@@ -186,6 +189,7 @@ public:
   void close() {
     quitting_ = true;
     sound_.shutdown();
+    music_.shutdown();
     window_.stop();
     timer_.close();
     executor_.stop();
@@ -442,6 +446,7 @@ private:
 
   base::Executor executor_;
   Sound sound_;
+  Music music_;
   window::Window window_{executor_};
   base::Timer timer_;
   std::deque<KeyEvent> keys_;
@@ -478,7 +483,8 @@ int run(int argc, char **argv) {
                 "Mouse: move to turn, left fires, right strafes, middle moves forward.\n"
                 "Super+Escape releases mouse capture; click the game to capture again.\n"
                 "Configuration and saves: $HOME/Doom. PCM sound effects require an audio device.\n"
-                "-nosound/-nosfx disable effects. Music is unavailable.");
+                "AdLib music uses the WAD instrument bank. -nosfx disables effects,\n"
+                "-nomusic disables music, and -nosound disables both.\n");
       return 0;
     }
     if (std::strncmp(argv[i], "--frames=", 9) == 0) {
@@ -541,3 +547,6 @@ extern "C" void DG_ReportError(const char *message) {
 }
 
 int main(int argc, char **argv, char **) { return desktop::doom::run(argc, argv); }
+
+extern "C" int DG_OpenMusic() { return desktop::doom::application->openMusic(); }
+extern "C" void DG_CloseMusic() { desktop::doom::application->closeMusic(); }

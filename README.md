@@ -95,12 +95,16 @@ and `build(port)`. `port` provides:
   directory; `port.build`, the build directory; `port.architecture`; and `port.sdk`.
 - `port.meson(options=..., source=...)` configures `source` (the recipe's directory by
   default) with the SDK's cross file and the given `-D` options, then builds it.
-- `port.stage(program, libraries=[...], shadows=[...])` writes the bundle: `program`, a
+- `port.cmake(source, name, options=...)` builds an upstream CMake dependency with
+  the SDK toolchain in `build/<arch>/<port>-<name>/` and returns that directory. SDK
+  changes clear this dependency build, as they do the port build.
+- `port.stage(program, libraries=[...], shadows=[...], files={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, and each library in its
   `Libraries` under its soname. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
+  `files` maps bundle-relative paths to source files for data or license notices.
 
 Upstream's build system comes first. A Meson or CMake project configures with the SDK's
 cross or toolchain file unchanged, and autotools or a plain Makefile takes
 `CC=desktop-cc`. A recipe writes its own `meson.build` only when upstream's build cannot
-be driven that way, as DoomGeneric's cannot. Only Meson is wrapped by `ports.py` so far.
+be driven that way, as DoomGeneric's cannot. `ports.py` wraps Meson builds and CMake dependency builds.

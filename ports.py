@@ -160,6 +160,35 @@ class Port:
         self.bundle = ROOT / "out" / self.architecture / module.BUNDLE
         self.source = patched(name, module)
 
+    def cmake(self, source: Path, name: str, options: dict[str, str] | None = None) -> Path:
+        """Builds an upstream CMake dependency with the SDK toolchain, beside the port's Meson build."""
+        directory = self.build.with_name(f"{self.name}-{name}")
+        marker = directory / "ports-sdk.json"
+        current = {"sdk": str(self.sdk.path), "fingerprint": self.sdk.fingerprint()}
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if previous != current:
+            shutil.rmtree(directory, ignore_errors=True)
+        run(
+            [
+                find("cmake"),
+                "-G",
+                "Ninja",
+                "-S",
+                source,
+                "-B",
+                directory,
+                f"-DCMAKE_TOOLCHAIN_FILE={self.sdk.path / 'share' / 'toolchain.cmake'}",
+                "-DCMAKE_BUILD_TYPE=Release",
+                *[f"-D{key}={value}" for key, value in (options or {}).items()],
+            ]
+        )
+        run([find("cmake"), "--build", directory])
+        marker.write_text(json.dumps(current))
+        return directory
+
     def meson(self, options: dict[str, str] | None = None, source: Path | None = None) -> None:
         """Configures `source` (the port's directory by default) with the SDK's cross file, then builds it."""
         source = source or self.directory
@@ -187,10 +216,18 @@ class Port:
         elif previous.get("fingerprint") != current["fingerprint"]:
             run([find("ninja"), "-C", self.build, "-t", "clean"])
 
+        if configured and options:
+            run([find("meson"), "configure", *[f"-D{key}={value}" for key, value in options.items()], self.build])
         run([find("ninja"), "-C", self.build])
         marker.write_text(json.dumps(current))
 
-    def stage(self, program: str, libraries: list[str] = (), shadows: list[str] = ()) -> None:
+    def stage(
+        self,
+        program: str,
+        libraries: list[str] = (),
+        shadows: list[str] = (),
+        files: dict[str, Path] | None = None,
+    ) -> None:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, and each of
         `libraries` in its Libraries directory under its soname. A library whose soname the SDK exports
         would replace the system's copy in this bundle, so it is refused unless `shadows` names it."""
@@ -207,6 +244,14 @@ class Port:
                 fail(f"{library} has the soname {soname}, which the SDK exports; name it in shadows to replace it")
             (staged / "Libraries").mkdir(exist_ok=True)
             shutil.copyfile(self.build / library, staged / "Libraries" / soname)
+
+        for name, source in (files or {}).items():
+            relative = Path(name)
+            if relative.is_absolute() or ".." in relative.parts:
+                fail(f"bundle file must have a relative path: {name}")
+            destination = staged / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
 
         shutil.rmtree(self.bundle, ignore_errors=True)
         staged.rename(self.bundle)

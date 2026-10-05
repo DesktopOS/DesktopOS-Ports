@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 4 Oct 2026 12:00:00 -0400
-Subject: [PATCH 5/5] Select sound modules without SDL_mixer
+Subject: [PATCH 5/6] Select sound modules without SDL_mixer
 
 The default sample rate is 48 kHz, no music module is selected, and the
 libsamplerate settings and SDL_mixer version checks are removed.

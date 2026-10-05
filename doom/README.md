@@ -2,7 +2,8 @@
 
 This port builds [DoomGeneric](../external/doomgeneric) as the `Doom` bundle for
 aarch64 and x86_64. It uses native windows, keyboard and mouse events, monotonic timing and
-libc file operations, and PCM sound effects through the Audio service. The engine renders in software at 320×200; Skia scales its
+libc file operations, PCM sound effects, and software AdLib music through the Audio
+service. The engine renders in software at 320×200; Skia scales its
 image to a centered 4:3 rectangle with nearest-neighbor sampling and black bars.
 
 ## Building and installing
@@ -23,8 +24,17 @@ The [build](meson.build) compiles upstream's `SRC_DOOM` list, less the X11 front
 with upstream's warnings off, and links it with the adapter in [src](src). The
 [patches](patches) change upstream for normal exit, console and Logger errors, writable
 configuration and save paths, IWAD discovery, native mouse polling and capture, and
-sound module selection without SDL. The multiplayer backend is not enabled. Upstream
-carries its [GNU GPL license](../external/doomgeneric/LICENSE); game data is separate.
+sound and music module selection without SDL. The multiplayer backend is not enabled.
+
+[libADLMIDI 1.6.2.1](../external/libadlmidi) is pinned as a submodule and built with
+its own CMake targets and the SDK toolchain. Its sequencer, DOSBox OPL3 emulator,
+and support code are statically linked into `Doom`; the executable's shared-library
+dependencies all come from the SDK. The build disables embedded instrument banks,
+other emulators, the HQ resampler, and XMIDI support. No SoundFont or separately
+installed synthesizer is needed. Upstream Doom carries its
+[GNU GPL license](../external/doomgeneric/LICENSE); libADLMIDI's component licenses
+are described in its [README](../external/libadlmidi/README.md#license).
+The bundle includes license texts in `Licenses/`; game data is separate.
 
 ## Game data and launch
 
@@ -94,7 +104,7 @@ Capture the host pointer in the viewer too. The default absolute tablet supplies
 captured movement. The [SPICE viewer](../../DesktopOS/tools/utm/README.md) captures on click and
 releases with Control+Option+G; Super+Escape releases the guest capture independently.
 
-Music and multiplayer are unavailable. The current
+Multiplayer is unavailable. The current
 keyboard protocol does not supply function keys or Pause, so their original Doom
 shortcuts cannot be used. Save/load remain available through the menu. The caption
 is always `Doom`; the window API has no title-update operation. `-gfxmode` accepts
@@ -133,13 +143,13 @@ cache bytes; inactive entries can be evicted to admit another effect. Active
 channels retain their samples independently, so the cache budget is not a bound
 on total playback memory. Invalid or missing effects do not start a channel.
 
-One stereo S16 stream uses the [Audio service contract](../../DesktopOS/services/audio.md).
+Effects use one stereo S16 stream through the [Audio service contract](../../DesktopOS/services/audio.md).
 `snd_samplerate` defaults to 48,000 Hz and is clamped to the service's 8,000–192,000
 Hz range. The producer sizes its queue from `outputPeriodFrames` and `outputRate` to keep
 at least two service mixing periods of input ahead. Packets are normally at most
 10 ms, bounded by the service's buffer capacity, and can grow when the queue
 capacity requires it; `snd_maxslicetime_ms` and `snd_musiccmd` have no native
-effect. A dedicated playback thread owns its executor, RPC transport, and shared
+effect. A dedicated [playback thread](src/playback.cpp) owns its executor, RPC transport, and shared
 mapping, so presentation, sleep, and engine work do not suspend PCM production.
 Engine hooks and playback synchronize only the mixer state; WAD lookup and
 sample-cache work stay on the engine thread. Shutdown signals the playback
@@ -150,50 +160,49 @@ The in-game effects slider controls engine volume; OS master volume applies in
 the service. Normal quit stops the stream and releases the shared pool. It does
 not wait for queued effects to play to completion.
 
-## Music approaches (proposal)
+## Music
 
-The engine's [music module interface](../external/doomgeneric/doomgeneric/i_sound.h)
-already has song registration, looping, volume, pause/resume and stop hooks. The
-port selects no music module. Doom's music needs event sequencing and synthesis
-before the resulting PCM can use Audio.
+Music plays by default with an attached audio device. `-nomusic` or
+`snd_musicdevice 0` disables music; `-nosfx` leaves music enabled and `-nosound`
+disables both. Music device values 2–9 select the same software OPL backend.
+PC speaker and CD audio are unsupported. `snd_musiccmd` has no native effect.
+The menu's music slider controls music independently of effects; the OS master
+volume controls both streams.
 
-The recommended first backend is **software OPL**: adapt Chocolate Doom's
-[MUS-to-MIDI conversion](https://github.com/chocolate-doom/chocolate-doom/blob/master/src/mus2mid.c),
-MIDI sequencing, [OPL music module](https://github.com/chocolate-doom/chocolate-doom/blob/master/src/i_oplmusic.c),
-and software OPL renderer. Its instruments come from the WAD's `GENMIDI` lump.
-This would provide Doom's AdLib-style music without requiring a separate sound bank.
-It needs a native PCM rendering adapter in place of the upstream platform backend,
-bounded song parsing, instrument/voice handling, and sample-based event scheduling.
+[The music module](src/music.cpp) accepts MUS and MIDI WAD lumps of at most
+16 MiB. [The synthesizer adapter](src/synth.cpp) supplies all 128 melodic
+instruments and percussion notes 35–81 from the WAD's `GENMIDI` lump, including
+PWAD replacements. It validates the bank signature and instrument table, and
+MUS event ranges and delays, then lets libADLMIDI parse and own the song events.
+A missing or invalid bank disables music with a warning; an invalid song does
+not play. No WAD data is borrowed by the playback thread.
 
-**SoundFont MIDI** is an alternative for General MIDI sound. A small candidate is
-[TinySoundFont](https://github.com/schellingb/TinySoundFont), a single-file SF2
-synthesizer; [FluidSynth](https://www.fluidsynth.org/api/Introduction.html) is a
-larger option with a broader MIDI API. Either route needs MUS conversion, MIDI
-event scheduling, and a user-supplied or separately licensed SoundFont. An initial
-portability/dependency review and target CPU/memory measurements would determine
-the choice. There is no OS MIDI service for these backends to use.
+libADLMIDI sequences events against rendered samples, including MIDI tempo changes,
+controllers, pitch bends and percussion. Two emulated OPL3 chips provide voice
+capacity for Doom's instruments, including double-voice instruments. This is
+FM music rather than SoundFont synthesis, and does not promise exact vanilla
+DMX voice allocation or sound. The adapter uses conservative fixed voice lifetimes
+instead of measuring every instrument's envelope. GENMIDI's delayed-vibrato flag
+is not implemented. SoundFont loading, hardware MIDI output, recorded replacement
+tracks, reverb and chorus effects are not provided.
 
-**Recorded replacement tracks** could use an explicit per-song WAV mapping and
-the same PCM transport. This avoids synthesis but requires external recordings,
-loop metadata and additional storage; compressed tracks would also require a
-decoder. It would not provide music for arbitrary WADs by itself.
-
-For either synthesizer, first normalize MUS/MIDI into owned, validated song data.
-Render events against the audio sample clock, splitting PCM blocks at event
-boundaries, and use a separate Audio connection for music so its volume,
-pause/stop and song changes do not cancel sound effects. Keep this backend in the
-Doom port initially. A shared synthesizer library or OS MIDI API should follow an
-actual second client. Validate malformed input, note/controller ordering, tempo,
-loop reset, pause/resume, volume and song replacement with deterministic host
-checks, then capture title/level music alongside effects on both architectures.
+Music has its own Audio connection, pool, executor and producer thread, at the
+same clamped `snd_samplerate` as effects. Pause produces silence without advancing
+song time; resume continues that position. Muting keeps time advancing. Playback
+supports looping, stop, song replacement and natural completion. Starting a song
+resets its synthesizer and sequencer state. Rendering and engine controls share a
+mutex; registration parses a new player on the engine thread before publishing
+its handle. Stop and unregister detach it before freeing it. Controls affect PCM
+being produced; input already queued with Audio can still play. Music failure
+does not cancel the effects stream, and neither stream reconnects during a launch.
 
 ## Integration and smoke checks
 
 [The adapter](src/main.cpp) runs Doom outside a single-threaded executor.
 Its drawing and sleep hooks run the window executor until their own operation
 completes, servicing input and configuration watches. Audio initialization waits
-for the separate playback thread to configure its stream; shutdown wakes and
-joins that thread. Engine entry points are never called from those watches. Every acquired frame is fully initialized,
+for each independent playback thread to configure its stream; shutdown wakes and
+joins both threads. Engine entry points are never called from those watches. Every acquired frame is fully initialized,
 and borrowed Skia resources are destroyed before committing its lease. Resizing
 retries presentation with a new frame under the [window contract](../../DesktopOS/services/windows.md#client-frames).
 
@@ -214,27 +223,41 @@ and completion, saturation after summation, resampling across packet boundaries,
 queue sizing and refill across output periods, and concurrent engine/playback access to the mixer.
 The OS suite exercises the Audio service separately; it does not launch Doom.
 
-On 2026-10-04, `./ports.py test doom --arch all` and
-`./ports.py build --all --arch all` built both architectures against OS commit
-`d75d30dd` and passed the host checks. The mixer and concurrent access checks also
-passed ThreadSanitizer with:
+On 2026-10-05, `./ports.py test doom --arch all` and
+`./ports.py build --all --arch all` passed. The aarch64 SDK reports OS commit
+`d75d30dd83ab`; the re-exported x86_64 SDK reports `822d3752e00b-dirty`.
+The dirty suffix records the OS checkout's in-progress work at export time;
+this music implementation changes no OS source.
 
-```sh
-/opt/homebrew/opt/llvm/bin/clang++ -std=c++23 -g -O1 -fsanitize=thread -pthread \
-  doom/src/mixer.cpp doom/src/mixer_test.cpp -o /tmp/doom-mixer-tsan
-/tmp/doom-mixer-tsan
-```
+Temporary host checks on 2026-10-05 exercised every music lump in the supplied
+shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,
+looping, restart and completion, deterministic pause/resume, a muted sample clock,
+stop/unregister, concurrent rendering and song replacement, truncated inputs, and
+600 deterministic input mutations. They passed with AddressSanitizer plus
+UndefinedBehaviorSanitizer and, in a separate build, ThreadSanitizer. The temporary C++23 harness used a native CMake build with the same libADLMIDI
+features as the port. It ran as `/tmp/doom-midi-sanitized` with
+`-fsanitize=address,undefined` and `/tmp/doom-midi-tsan` with `-fsanitize=thread`.
+These checks and their game-data fixtures are not committed or run by `ports.py test`.
+The existing PCM mixer checks also passed ThreadSanitizer on 2026-10-04.
 
-An aarch64 production QEMU run on 2026-10-04 used a temporary data volume,
-the shareware IWAD, 2560×1920 CPU drawing, and the WAV backend. It ran two
-sound-enabled launches with `-warp 1 1 --frames=240` and `--frames=120`, fired
-weapons in both, and ran a `-nosfx --frames=30` launch between them. All three
-exited with status 0; the capture contained nonzero PCM, and `sound-tone 1`
-subsequently reused the output device successfully. This checks guest playback,
-thread startup/shutdown, and host capture; it does not establish speaker output
-or real-hardware scheduling.
+Production QEMU checks on 2026-10-05 used private disk images, four virtual CPUs,
+CPU drawing, 48 kHz stereo output and the WAV backend. The aarch64 run used
+2560×1920 output and five launches: MUS-only E1M1 (`-nosfx -warp 1 1 --frames=180`),
+a private shareware IWAD with a generated MIDI replacement for `D_E1M1` (also
+180 frames), title music with effects (120 frames), `-nomusic` in E1M1 (120 frames),
+and `-nosound` (30 frames). All five exited with status 0. The MUS-only portion
+of the capture contained 748,228 nonzero samples with a peak magnitude of 831,
+and `sound-tone 1` subsequently reused the output device.
 
-The OS's headless x86_64 HDA and aarch64 Virtio audio suites passed through
-power-off on 2026-10-04. The updated port still needs audible validation on the
-laptop. The independent producer removes game-thread scheduling from PCM
-refills, but neither the port nor Audio promises real-time scheduling.
+The x86_64 run used 1280×960 output and the same five launches, with 90 frames
+for each music-only launch, 60 frames for title and effects-only launches, and
+30 frames with `-nosound`. All five exited with status 0. Its MUS-only capture
+contained 3,428,403 nonzero samples with a peak magnitude of 831; the generated
+MIDI track also played, and `sound-tone 1` reused the device afterward. Both runs
+used `log=info`, Virtio sound and private boot/system/data images. The aarch64
+private boot archive carried the seal matching its system-volume snapshot.
+
+These checks establish guest PCM production and capture, initialization, independent
+stream selection, and shutdown. They do not establish speaker output, real-hardware
+scheduling, or uninterrupted playback. Audible validation on the laptop remains
+untested; neither the port nor Audio promises real-time scheduling.

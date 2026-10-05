@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 4 Oct 2026 12:00:00 -0400
-Subject: [PATCH 1/5] Exit normally and report errors through the platform
+Subject: [PATCH 1/6] Exit normally and report errors through the platform
 
 I_Quit exits rather than leaving the process to SDL, and I_Error hands its
 message to DG_ReportError in place of the Unix zenity helper, so errors go

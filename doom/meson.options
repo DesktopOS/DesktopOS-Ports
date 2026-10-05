@@ -1,1 +1,3 @@
 option('upstream', type: 'string', value: '', description: 'the patched copy of DoomGeneric')
+option('adlmidi', type: 'string', value: '', description: 'the pinned libADLMIDI source')
+option('adlmidi_library', type: 'string', value: '', description: 'the SDK-built static libADLMIDI archive')

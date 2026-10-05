@@ -9,6 +9,8 @@ void DG_SetMouseCapture(int enabled);
 int DG_GetMouse(int *buttons, int *dx, int *dy);
 int DG_OpenSound(int prefix);
 void DG_CloseSound(void);
+int DG_OpenMusic(void);
+void DG_CloseMusic(void);
 #ifdef __cplusplus
 }
 #endif

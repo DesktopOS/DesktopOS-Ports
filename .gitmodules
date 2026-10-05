@@ -1,3 +1,6 @@
 [submodule "external/doomgeneric"]
 	path = external/doomgeneric
 	url = https://github.com/ozkl/doomgeneric.git
+[submodule "external/libadlmidi"]
+	path = external/libadlmidi
+	url = https://github.com/Wohlstand/libADLMIDI.git
