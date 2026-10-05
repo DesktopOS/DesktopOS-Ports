@@ -1,7 +1,10 @@
+#include "buffering.h"
 #include "mixer.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 namespace {
 using desktop::doom::Mixer;
@@ -104,7 +107,8 @@ int main() {
   require(value(render(mixer, 1), 0) == -32768, "negative saturation");
   mixer.clear();
 
-  // A ramp at half output rate has an exact midpoint between its first two source samples.
+  // A ramp at half output rate has an exact midpoint between its first two
+  // source samples.
   auto ramp = Sample::decode(lump(24000, {128, 132, 136, 140, 144, 148, 152, 156, 160, 164, 168,
                                           172, 176, 180, 184, 188, 192}));
   mixer.setRate(48000);
@@ -134,7 +138,65 @@ int main() {
       actual.insert(actual.end(), packet.begin(), packet.end());
     }
     require(actual == expected && !whole.playing(0) && !split.playing(0),
-            "rational resampling and completion are independent of packet boundaries");
+            "rational resampling and completion are independent of packet "
+            "boundaries");
   }
-  std::puts("Doom PCM mixing passed.");
+  // The producer refills completed packets between whole output-period renders.
+  // Model the remaining partial packet, not just the initial reservoir, across
+  // rational rate pairs.
+  for (uint32_t rate : {8000u, 11025u, 44100u, 48000u, 96000u, 192000u}) {
+    for (uint32_t outputRate : {44100u, 48000u, 96000u}) {
+      for (uint32_t period : {128u, 256u, 1024u}) {
+        auto plan = desktop::doom::buffering(rate, outputRate, period, 1024, 8);
+        if (uint64_t{2} * period * rate > uint64_t{outputRate} * 1024 * 8) {
+          require(!plan.frames, "a reservoir larger than the pool is rejected");
+          continue;
+        }
+        require(plan.frames && plan.frames <= 1024 && plan.depth && plan.depth <= 8,
+                "queue plan fits the shared pool");
+        uint64_t queued = uint64_t{plan.frames} * plan.depth;
+        uint64_t phase = 0, partial = 0;
+        for (unsigned turn = 0; turn < 1000; ++turn) {
+          phase += uint64_t{period} * rate;
+          uint64_t used = phase / outputRate;
+          phase %= outputRate;
+          require(queued >= used, "period rendering must not starve between packet refills");
+          queued -= used;
+          partial += used;
+          queued += partial / plan.frames * plan.frames;
+          partial %= plan.frames;
+        }
+      }
+    }
+  }
+  auto defaultPlan = desktop::doom::buffering(48000, 48000, 1024, 1024, 8);
+  require(uint64_t{defaultPlan.frames} * defaultPlan.depth >= 2048,
+          "default input lookahead spans two mixing periods");
+  require(!desktop::doom::buffering(192000, 8000, 1024, 1024, 8).frames,
+          "insufficient pool capacity is rejected");
+  require(!desktop::doom::buffering(48000, 0, 1024, 1024, 8).frames,
+          "invalid output metadata is rejected");
+
+  // Playback advances independently while the engine thread waits. Then exercise simultaneous
+  // channel replacement and rendering with immutable shared samples.
+  Mixer threaded;
+  threaded.setRate(11025);
+  threaded.start(sample, 0, 127, 127);
+  std::thread playback([&] { render(threaded, 17); });
+  playback.join();
+  require(!threaded.playing(0), "playback completes without engine polling");
+  std::atomic<bool> finished = false;
+  playback = std::thread([&] {
+    for (unsigned turn = 0; turn < 10000; ++turn)
+      render(threaded, 48);
+    finished = true;
+  });
+  while (!finished) {
+    threaded.start(sample, 0, 127, 127);
+    threaded.params(0, 64, 254);
+    (void)threaded.playing(0);
+    threaded.stop(0);
+  }
+  playback.join();
+  std::puts("Doom PCM mixing and producer buffering passed.");
 }

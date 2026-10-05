@@ -1,4 +1,5 @@
 #include "audio.h"
+#include "buffering.h"
 #include <algorithm>
 #include <atomic>
 #include <base/log.h>
@@ -16,7 +17,79 @@ extern "C" {
 
 namespace desktop::doom {
 static Sound *sound = nullptr;
-Sound::Sound(base::Executor &executor) : executor_(executor) { sound = this; }
+Sound::Sound() { sound = this; }
+Sound::~Sound() { shutdown(); }
+
+bool Sound::open(bool prefix) {
+  shutdown();
+  prefix_ = prefix;
+  started_ = opened_ = false;
+  auto rate = static_cast<uint32_t>(std::clamp(snd_samplerate, 8000, 192000));
+  try {
+    auto events = base::Event::create();
+    stopSender_ = std::move(events.first);
+    stopReceiver_ = std::move(events.second);
+    executor_ = std::make_unique<base::Executor>();
+    if (!executor_->valid()) {
+      base::logWarning("Doom: cannot allocate sound executor.");
+      return false;
+    }
+    thread_ = std::thread([this, rate] {
+      executor_->spawn(run(rate));
+      executor_->run();
+      // Cancel all producer continuations while their RPC and mapped-pool
+      // dependencies exist.
+      cancel();
+      executor_->drain();
+      audio_.reset();
+      transport_.reset();
+      pool_ = nullptr;
+      mapping_ = {};
+      pages_ = {};
+      executor_.reset();
+    });
+  } catch (const std::exception &error) {
+    base::logWarning("Doom: cannot start sound thread: %s", error.what());
+    return false;
+  }
+  std::unique_lock lock(startupMutex_);
+  startupChanged_.wait(lock, [this] { return started_; });
+  return opened_;
+}
+
+void Sound::shutdown() {
+  if (thread_.joinable()) {
+    // Wake the owning executor rather than accessing its unsynchronized state
+    // from this thread.
+    stopSender_.signalPeer(0, 1);
+    thread_.join();
+  }
+  stopSender_ = {};
+  stopReceiver_ = {};
+  mixer_.clear();
+  cache_.clear();
+  cacheBytes_ = 0;
+}
+
+base::Task Sound::run(uint32_t rate) {
+  bool okay = false;
+  try {
+    if (executor_->valid())
+      okay = co_await connect(rate);
+  } catch (const std::exception &error) {
+    failed(error.what());
+  }
+  {
+    std::lock_guard lock(startupMutex_);
+    opened_ = okay;
+    started_ = true;
+  }
+  startupChanged_.notify_one();
+  if (okay)
+    (void)co_await base::Awaitable(*executor_, stopReceiver_.handle(), 1);
+  (void)co_await disconnect();
+  executor_->stop();
+}
 
 void Sound::failed(const char *message) {
   base::logWarning("Doom: sound effects disabled: %s", message);
@@ -25,14 +98,13 @@ void Sound::failed(const char *message) {
   cancel();
 }
 
-base::Async<bool> Sound::open(bool prefix) {
-  prefix_ = prefix;
+base::Async<bool> Sound::connect(uint32_t rate) {
   auto registry = base::connectRegistry();
   if (!registry.valid()) {
     failed("no service registry.");
     co_return false;
   }
-  base::rpc::Client registryTransport(executor_, registry.handle(),
+  base::rpc::Client registryTransport(*executor_, registry.handle(),
                                       rpc::ServiceRegistry::kInterfaceId);
   rpc::ServiceRegistry::Client services(registryTransport);
   registryTransport.start();
@@ -45,25 +117,27 @@ base::Async<bool> Sound::open(bool prefix) {
   }
   channel_ = base::Channel{base::ChannelRef(opened.handles.service)};
   transport_ =
-      std::make_unique<base::rpc::Client>(executor_, channel_.handle(), rpc::Audio::kInterfaceId);
+      std::make_unique<base::rpc::Client>(*executor_, channel_.handle(), rpc::Audio::kInterfaceId);
   audio_ = std::make_unique<rpc::Audio::Client>(*transport_);
   transport_->start();
-  uint32_t rate = std::clamp(snd_samplerate, 8000, 192000);
   auto configure = audio_->configureRequest();
   configure.setSampleRate(rate);
   configure.setChannels(2);
   auto configured = co_await configure.send();
   if (!configured.ok()) {
-    failed("cannot configure playback; attach a sound device with --audio coreaudio.");
+    failed("cannot configure playback; attach a sound device with --audio "
+           "coreaudio.");
     co_return false;
   }
   configured_ = true;
   poolSize_ = configured.results().getSize();
   pages_ =
       base::Pageset{base::PagesetRef(configured.handles.pages, static_cast<size_t>(poolSize_))};
-  // Two roughly 10 ms packets keep application lookahead short; device pacing belongs to Audio.
-  frames_ = std::min<uint32_t>(rate / 100, configured.results().getMaxFrames());
-  depth_ = std::min<unsigned>(2, configured.results().getQueueBuffers());
+  auto plan = buffering(
+      rate, configured.results().getOutputRate(), configured.results().getOutputPeriodFrames(),
+      configured.results().getMaxFrames(), configured.results().getQueueBuffers());
+  frames_ = plan.frames;
+  depth_ = plan.depth;
   if (!poolSize_ || poolSize_ > SIZE_MAX || !frames_ || !depth_) {
     failed("invalid PCM pool.");
     co_return false;
@@ -80,7 +154,7 @@ base::Async<bool> Sound::open(bool prefix) {
   mixer_.setRate(rate);
   active_ = true;
   base::logInfo("Doom: PCM sound effects at %u Hz.", rate);
-  executor_.spawn(produce());
+  executor_->spawn(produce());
   co_return true;
 }
 
@@ -125,17 +199,16 @@ base::Task Sound::produce() {
   }
 }
 
-base::Async<bool> Sound::shutdown() {
+base::Async<bool> Sound::disconnect() {
   active_ = false;
   mixer_.clear();
-  cache_.clear();
-  cacheBytes_ = 0;
   if (configured_ && transport_ && !transport_->finished()) {
     (void)co_await audio_->stopRequest().send();
   }
   configured_ = false;
   cancel();
-  // No producer can touch the pool after active_ is cleared, including a pending acquire.
+  // No producer can touch the pool after active_ is cleared, including a
+  // pending acquire.
   pool_ = nullptr;
   mapping_ = {};
   pages_ = {};
@@ -200,7 +273,8 @@ extern "C" {
 static boolean initSound(boolean prefix) { return DG_OpenSound(prefix) != 0; }
 static void shutdownSound() { DG_CloseSound(); }
 static int soundLump(sfxinfo_t *sfx) { return desktop::doom::sound->lump(sfx); }
-static void updateSound() {} // The executor's producer follows Audio consumption, not game ticks.
+// The playback thread follows Audio consumption independently of engine ticks.
+static void updateSound() {}
 static void soundParams(int channel, int volume, int separation) {
   desktop::doom::sound->mixer().params(channel, volume, separation);
 }

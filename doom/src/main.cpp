@@ -140,13 +140,9 @@ public:
   bool quitting() const { return quitting_; }
   int result() const { return result_; }
 
-  bool openSound(bool prefix) {
-    soundOpened_ = false;
-    pump(initSound(prefix));
-    return soundOpened_;
-  }
+  bool openSound(bool prefix) { return sound_.open(prefix); }
 
-  void closeSound() { pump(shutdownSound()); }
+  void closeSound() { sound_.shutdown(); }
 
   void capture(bool enabled) {
     if (enabled != mouseWanted_) {
@@ -189,7 +185,7 @@ public:
 
   void close() {
     quitting_ = true;
-    sound_.cancel();
+    sound_.shutdown();
     window_.stop();
     timer_.close();
     executor_.stop();
@@ -201,16 +197,6 @@ public:
   }
 
 private:
-  base::Task initSound(bool prefix) {
-    soundOpened_ = co_await sound_.open(prefix);
-    complete();
-  }
-
-  base::Task shutdownSound() {
-    (void)co_await sound_.shutdown();
-    complete();
-  }
-
   struct KeyEvent {
     unsigned char key;
     bool pressed;
@@ -455,8 +441,7 @@ private:
   }
 
   base::Executor executor_;
-  Sound sound_{executor_};
-  bool soundOpened_ = false;
+  Sound sound_;
   window::Window window_{executor_};
   base::Timer timer_;
   std::deque<KeyEvent> keys_;

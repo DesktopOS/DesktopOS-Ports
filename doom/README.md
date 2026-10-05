@@ -135,12 +135,16 @@ on total playback memory. Invalid or missing effects do not start a channel.
 
 One stereo S16 stream uses the [Audio service contract](../../DesktopOS/services/audio.md).
 `snd_samplerate` defaults to 48,000 Hz and is clamped to the service's 8,000–192,000
-Hz range. The producer keeps two packets of at most 10 ms queued (also bounded by
-the service's buffer capacity); `snd_maxslicetime_ms` and `snd_musiccmd` have no native
-effect. It runs during native executor waits, including
-presentation and sleep, rather than producing one packet per game tick. Lengthy
-engine work can still starve it. The service adds its own output buffering; no
-measured latency or uninterrupted-playback guarantee is made. Channel queries and
+Hz range. The producer sizes its queue from `outputPeriodFrames` and `outputRate` to keep
+at least two service mixing periods of input ahead. Packets are normally at most
+10 ms, bounded by the service's buffer capacity, and can grow when the queue
+capacity requires it; `snd_maxslicetime_ms` and `snd_musiccmd` have no native
+effect. A dedicated playback thread owns its executor, RPC transport, and shared
+mapping, so presentation, sleep, and engine work do not suspend PCM production.
+Engine hooks and playback synchronize only the mixer state; WAD lookup and
+sample-cache work stay on the engine thread. Shutdown signals the playback
+executor and joins the thread before releasing its state. The service adds its
+own output buffering; no measured latency or uninterrupted-playback guarantee is made. Channel queries and
 parameter changes refer to input being mixed; already queued PCM can still play.
 The in-game effects slider controls engine volume; OS master volume applies in
 the service. Normal quit stops the stream and releases the shared pool. It does
@@ -186,9 +190,10 @@ checks, then capture title/level music alongside effects on both architectures.
 ## Integration and smoke checks
 
 [The adapter](src/main.cpp) runs Doom outside a single-threaded executor.
-Its drawing, sleep and audio lifecycle hooks run the executor until their own operation completes,
-servicing input, configuration watches and PCM production at the same time. Engine entry points
-are never called from those watches. Every acquired frame is fully initialized,
+Its drawing and sleep hooks run the window executor until their own operation
+completes, servicing input and configuration watches. Audio initialization waits
+for the separate playback thread to configure its stream; shutdown wakes and
+joins that thread. Engine entry points are never called from those watches. Every acquired frame is fully initialized,
 and borrowed Skia resources are destroyed before committing its lease. Resizing
 retries presentation with a new frame under the [window contract](../../DesktopOS/services/windows.md#client-frames).
 
@@ -205,39 +210,31 @@ requiring a WAD. Doom is not integrated into the OS test suite.
 
 `./ports.py test doom` builds the port, then runs host checks without a WAD for
 DMX validation and padding, signed output, panning and volume, channel replacement
-and completion, saturation after summation, and resampling across packet boundaries.
+and completion, saturation after summation, resampling across packet boundaries,
+queue sizing and refill across output periods, and concurrent engine/playback access to the mixer.
 The OS suite exercises the Audio service separately; it does not launch Doom.
 
-On 2026-10-04, against OS commit 6eadf7af, `./ports.py test doom --arch all` built both
-architectures and passed the mixer checks. An aarch64 production QEMU run with the bundle
-and the shareware IWAD placed by `mkdesktopfs.py --update` and no audio device ran
-`/User/Apps/Doom/Doom -warp 1 1 --frames=200` from Console: it found the IWAD in
-`/Home/Doom`, drew the level, logged the expected sound warning and exited with status 0.
+On 2026-10-04, `./ports.py test doom --arch all` and
+`./ports.py build --all --arch all` built both architectures against OS commit
+`d75d30dd` and passed the host checks. The mixer and concurrent access checks also
+passed ThreadSanitizer with:
 
-The checks below were made on 2026-10-02 and 2026-10-03 with the same sources built in
-the OS tree, before the port moved here.
+```sh
+/opt/homebrew/opt/llvm/bin/clang++ -std=c++23 -g -O1 -fsanitize=thread -pthread \
+  doom/src/mixer.cpp doom/src/mixer_test.cpp -o /tmp/doom-mixer-tsan
+/tmp/doom-mixer-tsan
+```
 
-On 2026-10-03, both production architecture builds linked successfully, the mixer
-host checks passed (also under AddressSanitizer and UndefinedBehaviorSanitizer),
-and `tools/run.py test <arch> --headless --audio none` passed on aarch64 and x86_64
-through machine power-off. The aarch64 suite passed on a rerun after a shell
-pipeline exit-status assertion failed before the audio checks on the first run.
-An aarch64 production QEMU smoke with a temporary home volume and the shareware
-IWAD used the WAV backend, fired weapons in two launches, and checked a `-nosfx`
-launch between them. The runs used `-warp 1 1` and frame limits of 360, 60 and 180;
-all three exited with status 0. The capture contained nonzero PCM before a final
-`sound-tone 1` reused the device. This checks guest playback and host capture,
-not speaker output or real hardware. A separate QEMU run without an audio device
-completed a 120-frame launch with the expected warning and a subsequent 60-frame
-`-nosound` launch without initialization; both exited with status 0.
+An aarch64 production QEMU run on 2026-10-04 used a temporary data volume,
+the shareware IWAD, 2560×1920 CPU drawing, and the WAV backend. It ran two
+sound-enabled launches with `-warp 1 1 --frames=240` and `--frames=120`, fired
+weapons in both, and ran a `-nosfx --frames=30` launch between them. All three
+exited with status 0; the capture contained nonzero PCM, and `sound-tone 1`
+subsequently reused the output device successfully. This checks guest playback,
+thread startup/shutdown, and host capture; it does not establish speaker output
+or real-hardware scheduling.
 
-On 2026-10-02, a brief aarch64 QEMU smoke check used the shareware WAD in a temporary home volume,
-discovered it automatically, entered a level, saved through keyboard menu input,
-then reopened that save in a second launch. Both launches exited with status 0;
-configuration and the save file were present afterwards. This does not establish
-hardware behavior or compatibility with other WADs. A separate aarch64 production
-smoke with a virtio relative mouse, CPU drawing at 2560×1920 and the same WAD checked
-turning, firing, menu release, Super+Escape, click recapture and tab focus changes,
-then quit through the menu with status 0. It used QMP input on a temporary home
-volume, equivalent to the relative device selected by `--relative-pointer`.
-The macOS SPICE viewer compiled; its host capture interaction remains for manual use.
+The OS's headless x86_64 HDA and aarch64 Virtio audio suites passed through
+power-off on 2026-10-04. The updated port still needs audible validation on the
+laptop. The independent producer removes game-thread scheduling from PCM
+refills, but neither the port nor Audio promises real-time scheduling.

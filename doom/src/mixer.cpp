@@ -17,36 +17,48 @@ std::shared_ptr<const Sample> Sample::decode(std::span<const uint8_t> lump) {
 }
 
 int Mixer::start(std::shared_ptr<const Sample> sample, int channel, int volume, int separation) {
+  std::lock_guard lock(mutex_);
   if (!valid(channel))
     return -1;
-  stop(channel);
+  channels_[channel] = {};
   if (!sample || !sample->rate || sample->pcm.empty())
     return -1;
   channels_[channel].sample = std::move(sample);
-  params(channel, volume, separation);
+  paramsLocked(channel, volume, separation);
   return channel;
 }
 
 void Mixer::stop(int channel) {
+  std::lock_guard lock(mutex_);
   if (valid(channel))
     channels_[channel] = {};
 }
 void Mixer::clear() {
+  std::lock_guard lock(mutex_);
   for (auto &channel : channels_)
     channel = {};
 }
-bool Mixer::playing(int channel) const { return valid(channel) && bool(channels_[channel].sample); }
+bool Mixer::playing(int channel) const {
+  std::lock_guard lock(mutex_);
+  return valid(channel) && bool(channels_[channel].sample);
+}
 void Mixer::params(int channel, int volume, int separation) {
+  std::lock_guard lock(mutex_);
+  paramsLocked(channel, volume, separation);
+}
+void Mixer::paramsLocked(int channel, int volume, int separation) {
   if (!valid(channel))
     return;
   volume = std::clamp(volume, 0, 127);
   separation = std::clamp(separation, 0, 254);
-  // Match DoomGeneric's digital backend panning: full-volume center is roughly half gain per ear.
+  // Match DoomGeneric's digital backend panning: full-volume center is roughly
+  // half gain per ear.
   channels_[channel].left = (254 - separation) * volume / 127;
   channels_[channel].right = separation * volume / 127;
 }
 
 void Mixer::render(uint8_t *pcm, uint32_t frames) {
+  std::lock_guard lock(mutex_);
   for (uint32_t frame = 0; frame < frames; ++frame) {
     int64_t left = 0, right = 0;
     for (auto &channel : channels_) {
