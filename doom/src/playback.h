@@ -44,7 +44,6 @@ private:
   std::mutex startupMutex_;
   std::condition_variable startupChanged_;
   bool started_ = false, opened_ = false;
-  base::Channel channel_;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Audio::Client> audio_;
   base::Pageset pages_;

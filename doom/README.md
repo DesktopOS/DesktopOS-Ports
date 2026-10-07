@@ -225,7 +225,7 @@ The OS suite exercises the Audio service separately; it does not launch Doom.
 
 On 2026-10-07, `./ports.py test doom --arch all` and
 `./ports.py build --all --arch all` passed against SDKs exported from OS commit
-`9be5e933c7ae` on both architectures.
+`b376597ace8c` on both architectures.
 
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,

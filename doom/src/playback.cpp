@@ -87,7 +87,7 @@ base::Async<bool> Playback::connect(uint32_t rate) {
     failed("no service registry.");
     co_return false;
   }
-  base::rpc::Client registryTransport(*executor_, registry.handle(),
+  base::rpc::Client registryTransport(*executor_, std::move(registry),
                                       rpc::ServiceRegistry::kInterfaceId);
   rpc::ServiceRegistry::Client services(registryTransport);
   registryTransport.start();
@@ -98,9 +98,8 @@ base::Async<bool> Playback::connect(uint32_t rate) {
     failed("cannot open Audio service.");
     co_return false;
   }
-  channel_ = opened.handles.service.take();
-  transport_ =
-      std::make_unique<base::rpc::Client>(*executor_, channel_.handle(), rpc::Audio::kInterfaceId);
+  transport_ = std::make_unique<base::rpc::Client>(*executor_, opened.handles.service.take(),
+                                                   rpc::Audio::kInterfaceId);
   audio_ = std::make_unique<rpc::Audio::Client>(*transport_);
   transport_->start();
   auto configure = audio_->configureRequest();
@@ -199,8 +198,7 @@ base::Async<bool> Playback::disconnect() {
 void Playback::cancel() {
   active_ = false;
   if (transport_)
-    transport_->stop();
-  channel_.close();
+    transport_->close();
 }
 
 } // namespace desktop::doom
