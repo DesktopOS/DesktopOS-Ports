@@ -98,7 +98,7 @@ base::Async<bool> Playback::connect(uint32_t rate) {
     failed("cannot open Audio service.");
     co_return false;
   }
-  channel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+  channel_ = opened.handles.service.take();
   transport_ =
       std::make_unique<base::rpc::Client>(*executor_, channel_.handle(), rpc::Audio::kInterfaceId);
   audio_ = std::make_unique<rpc::Audio::Client>(*transport_);
@@ -114,8 +114,8 @@ base::Async<bool> Playback::connect(uint32_t rate) {
   }
   configured_ = true;
   poolSize_ = configured.results().getSize();
-  pages_ =
-      base::Pageset{base::PagesetRef(configured.handles.pages, static_cast<size_t>(poolSize_))};
+  pages_ = base::Pageset{
+      base::PagesetRef(configured.handles.pages.release(), static_cast<size_t>(poolSize_))};
   auto plan = buffering(
       rate, configured.results().getOutputRate(), configured.results().getOutputPeriodFrames(),
       configured.results().getMaxFrames(), configured.results().getQueueBuffers());

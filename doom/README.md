@@ -223,11 +223,9 @@ and completion, saturation after summation, resampling across packet boundaries,
 queue sizing and refill across output periods, and concurrent engine/playback access to the mixer.
 The OS suite exercises the Audio service separately; it does not launch Doom.
 
-On 2026-10-05, `./ports.py test doom --arch all` and
-`./ports.py build --all --arch all` passed. The aarch64 SDK reports OS commit
-`d75d30dd83ab`; the re-exported x86_64 SDK reports `822d3752e00b-dirty`.
-The dirty suffix records the OS checkout's in-progress work at export time;
-this music implementation changes no OS source.
+On 2026-10-07, `./ports.py test doom --arch all` and
+`./ports.py build --all --arch all` passed against SDKs exported from OS commit
+`9be5e933c7ae` on both architectures.
 
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,
