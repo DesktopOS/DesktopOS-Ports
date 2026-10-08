@@ -228,14 +228,22 @@ class Port:
         shadows: list[str] = (),
         files: dict[str, Path] | None = None,
     ) -> None:
-        """Writes the bundle: `program`, a file in the build directory, named after the bundle, and each of
-        `libraries` in its Libraries directory under its soname. A library whose soname the SDK exports
-        would replace the system's copy in this bundle, so it is refused unless `shadows` names it."""
+        """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
+        `libraries` in its Libraries directory under its soname, and a Manifest.json declaring the recipe's
+        USES, the services the program opens beyond the OS's baseline. A library whose soname the SDK
+        exports would replace the system's copy in this bundle, so it is refused unless `shadows` names
+        it."""
         staged = self.bundle.with_name(self.bundle.name + ".new")
         shutil.rmtree(staged, ignore_errors=True)
         staged.mkdir(parents=True)
         shutil.copyfile(self.build / program, staged / self.bundle.name)
         (staged / self.bundle.name).chmod(0o755)
+
+        # Without one the program may open only the baseline, which is the same as declaring nothing.
+        uses = list(getattr(self.recipe, "USES", []))
+        if uses:
+            manifest = {"program": self.bundle.name, "uses": uses}
+            (staged / "Manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
         exported = self.sdk.exports()
         for library in libraries:

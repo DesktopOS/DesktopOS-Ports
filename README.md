@@ -89,7 +89,9 @@ a patch that no longer applies.
 ## Recipes
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, `BUNDLE`, the bundle's name,
-and `build(port)`. `port` provides:
+`USES`, the services the program opens beyond the OS's baseline (optional; see
+[declared use](../DesktopOS/library/loader.md#declared-use)), and `build(port)`. `port`
+provides:
 
 - `port.source`, the patched copy of upstream; `port.directory`, the recipe's
   directory; `port.build`, the build directory; `port.architecture`; and `port.sdk`.
@@ -99,8 +101,9 @@ and `build(port)`. `port` provides:
   the SDK toolchain in `build/<arch>/<port>-<name>/` and returns that directory. SDK
   changes clear this dependency build, as they do the port build.
 - `port.stage(program, libraries=[...], shadows=[...], files={...})` writes the bundle: `program`, a
-  path in the build directory, named after the bundle, and each library in its
-  `Libraries` under its soname. A library whose soname the SDK exports would replace the
+  path in the build directory, named after the bundle, each library in its
+  `Libraries` under its soname, and a `Manifest.json` declaring `USES` when it is not
+  empty. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
   `files` maps bundle-relative paths to source files for data or license notices.
 

@@ -3,6 +3,9 @@
 UPSTREAM = "external/doomgeneric"
 BUNDLE = "Doom"
 
+# A window, and sound and music through the Audio service.
+USES = ["windows", "audio"]
+
 
 def build(port):
     adlmidi = port.directory.parent / "external" / "libadlmidi"
