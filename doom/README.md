@@ -224,11 +224,12 @@ and completion, saturation after summation, resampling across packet boundaries,
 queue sizing and refill across output periods, and concurrent engine/playback access to the mixer.
 The OS suite exercises the Audio service separately; it does not launch Doom.
 
-On 2026-10-08, `./ports.py test doom --arch all` and
+On 2026-10-09, `./ports.py test doom --arch all` and
 `./ports.py build --all --arch all` passed against SDKs exported from OS commit
-`694f0112997d` on both architectures. Launched from the panel in a production aarch64
-QEMU run with no WAD installed, the bundle started under its manifest, opened its window
-without a refusal, and stopped with the no-IWAD error; sound was not reached.
+`784bc3118401` on both architectures. The last launch was on 2026-10-08, against
+`694f0112997d`: from the panel in a production aarch64 QEMU run with no WAD installed, the
+bundle started under its manifest, opened its window without a refusal, and stopped with
+the no-IWAD error; sound was not reached.
 
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,
