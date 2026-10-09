@@ -112,8 +112,8 @@ base::Async<bool> Playback::connect(uint32_t rate) {
     co_return false;
   }
   configured_ = true;
-  poolSize_ = configured.results().getSize();
   pages_ = base::Pageset{configured.handles.pages.release()};
+  poolSize_ = pages_.size();
   auto plan = buffering(
       rate, configured.results().getOutputRate(), configured.results().getOutputPeriodFrames(),
       configured.results().getMaxFrames(), configured.results().getQueueBuffers());

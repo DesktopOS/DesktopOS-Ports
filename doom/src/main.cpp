@@ -29,9 +29,9 @@ extern "C" {
 namespace desktop::doom {
 
 static uint64_t milliseconds() {
-  uint64_t seconds = 0, nanos = 0;
-  base::check(base::clockGet(kSystemCallClockMonotonic, &seconds, &nanos));
-  return seconds * 1000 + nanos / 1000000;
+  uint64_t nanoseconds = 0;
+  base::check(base::clockGet(Clock::kMonotonic, &nanoseconds));
+  return nanoseconds / 1000000;
 }
 
 static unsigned char translate(Key key) {
@@ -435,7 +435,7 @@ private:
 
   base::Task wait(uint32_t ms) {
     timer_ = base::Timer::create();
-    timer_.set(kSystemCallTimerRelative, uint64_t(ms ? ms : 1) * 1000);
+    timer_.setAfter(std::chrono::milliseconds(ms ? ms : 1));
     auto status = co_await base::Awaitable(executor_, timer_.handle());
     timer_.close();
     if (!quitting_ && status != SystemCallError::kSuccess) {
