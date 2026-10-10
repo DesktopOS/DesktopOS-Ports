@@ -44,7 +44,7 @@ Put a conventionally named WAD, such as `doom1.wad`, `doom.wad` or `doom2.wad`, 
 `/Home/Doom`, then launch `Doom` from the desktop bar. Names are case-insensitive
 when identifying the game, but filesystem lookup uses the actual filename.
 
-zsh does not search bundles, so from Console the program is named by path:
+zsh does not search bundles, so from Terminal the program is named by path:
 
 ```sh
 /User/Apps/Doom/Doom -iwad /Home/Doom/doom1.wad
@@ -108,7 +108,7 @@ releases with Control+Option+G; Super+Escape releases the guest capture independ
 Multiplayer is unavailable. The current
 keyboard protocol does not supply function keys or Pause, so their original Doom
 shortcuts cannot be used. Save/load remain available through the menu. The caption
-is always `Doom`; the window API has no title-update operation. `-gfxmode` accepts
+is always `Doom`. `-gfxmode` accepts
 only `rgba8888`, the engine's default 32-bit format used by the native window.
 Vanilla engine limits and WAD compatibility still apply; this is not a modern
 limit-removing source port.
@@ -119,7 +119,7 @@ Attach an audio device when launching QEMU, then start Doom normally:
 
 ```sh
 tools/run.py production aarch64 --audio coreaudio
-# In Console:
+# In Terminal:
 /User/Apps/Doom/Doom -iwad /Home/Doom/doom1.wad
 ```
 
@@ -226,8 +226,8 @@ The OS suite exercises the Audio service separately; it does not launch Doom.
 
 On 2026-10-09, `./ports.py test doom --arch all` and
 `./ports.py build --all --arch all` passed against SDKs exported from OS commit
-`c58e0afd16ed` on both architectures. The last launch was the same day against that
-commit: typed into the panel's launcher in a production aarch64 QEMU run with no WAD
+`58bf9e5c1422` on both architectures. The last launch was the same day against
+`c58e0afd16ed`: typed into the panel's launcher in a production aarch64 QEMU run with no WAD
 installed, the bundle started under its manifest, initialized, and stopped with the
 no-IWAD error; sound was not reached.
 
