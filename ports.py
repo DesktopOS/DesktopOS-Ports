@@ -327,14 +327,14 @@ def install(options: argparse.Namespace) -> None:
                 fail(f"{image} is open in process {', '.join(users.split())}; stop the machine first")
 
         command = [sys.executable, tool, "--update", image]
-        for port in built:
-            if port.architecture == architecture:
-                where = f"/Apps/{port.bundle.name}"
-                command += ["--remove", where, "--tree", where, port.bundle]
+        here = [port for port in built if port.architecture == architecture]
+        for port in here:
+            where = f"/Apps/{port.bundle.name}"
+            command += ["--remove", where, "--tree", where, port.bundle]
         for image_path, file in options.entry:
             command += ["--entry", image_path, file]
         run(command)
-        print(f"ports: installed {', '.join(port.bundle.name for port in built)} in {image}")
+        print(f"ports: installed {', '.join(port.bundle.name for port in here)} in {image}")
 
 
 def work(name: str) -> Path:
