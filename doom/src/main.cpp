@@ -540,7 +540,7 @@ extern "C" void DG_SetMouseCapture(int enabled) { desktop::doom::application->ca
 extern "C" int DG_GetMouse(int *buttons, int *dx, int *dy) {
   return desktop::doom::application->mouse(buttons, dx, dy);
 }
-// The current window API sets its caption at creation; Doom uses the fixed native title.
+// Doom keeps the fixed native title rather than the engine's.
 extern "C" void DG_SetWindowTitle(const char *) {}
 extern "C" void DG_ReportError(const char *message) {
   desktop::base::logError("Doom: %s", message);
