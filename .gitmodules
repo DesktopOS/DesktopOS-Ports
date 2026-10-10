@@ -4,3 +4,6 @@
 [submodule "external/libadlmidi"]
 	path = external/libadlmidi
 	url = https://github.com/Wohlstand/libADLMIDI.git
+[submodule "external/libvncserver"]
+	path = external/libvncserver
+	url = https://github.com/LibVNC/libvncserver.git

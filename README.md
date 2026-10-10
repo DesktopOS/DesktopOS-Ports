@@ -12,6 +12,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | Port | Bundle | Upstream |
 |---|---|---|
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
+| [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 
 ## Layout
 

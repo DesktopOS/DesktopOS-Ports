@@ -1,0 +1,2 @@
+option('upstream', type: 'string', value: '', description: 'the patched copy of LibVNCServer')
+option('libvncserver_build', type: 'string', value: '', description: 'its SDK-built CMake build directory')
