@@ -3,8 +3,8 @@
 UPSTREAM = "external/libvncserver"
 BUNDLE = "VNC"
 
-# Sockets.
-USES = ["network"]
+# Sockets, and a window.
+USES = ["network", "windows"]
 
 
 def build(port):

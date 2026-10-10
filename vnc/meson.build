@@ -15,6 +15,9 @@ endif
 executable(
   'VNC',
   'src/main.cpp',
+  'src/connection.cpp',
+  'src/viewer.cpp',
+  'src/keys.cpp',
   # For getpass.
   cpp_args: ['-D_DEFAULT_SOURCE=1'],
   # rfbconfig.h is generated into the build's include directory.
@@ -24,6 +27,15 @@ executable(
   ),
   link_args: [library],
   link_depends: [library],
-  dependencies: [dependency('zlib'), dependency('libjpeg'), dependency('openssl')],
+  dependencies: [
+    dependency('zlib'),
+    dependency('libjpeg'),
+    dependency('openssl'),
+    dependency('window'),
+    dependency('drawing'),
+    dependency('skia'),
+    dependency('capnp-keyboard'),
+    dependency('capnp-pointer'),
+  ],
   override_options: ['werror=true'],
 )

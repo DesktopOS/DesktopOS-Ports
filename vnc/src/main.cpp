@@ -1,36 +1,33 @@
-// VNC: connects to a server with libvncclient, waits for the first complete framebuffer update and
-// reports the desktop it describes. There is no window yet; see README.md.
-#include <chrono>
+// VNC: a viewer over libvncclient. It connects and authenticates on the terminal it was started
+// from, then shows the remote screen in a window and sends it the window's keyboard and pointer
+// input. See README.md.
+#include "connection.h"
+#include "viewer.h"
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <rfb/rfbclient.h>
-#include <string>
 #include <unistd.h>
 
 namespace desktop::vnc {
 
-// How long the first update may take to arrive, and each wait for part of it.
-static constexpr auto kUpdateTimeout = std::chrono::seconds(30);
-static constexpr unsigned kWaitMicroseconds = 1000000;
-
-struct Update {
-  bool finished = false;
-  unsigned rectangles = 0;
-  uint64_t pixels = 0;
-};
-
-// The client's own data, under a tag of this file's.
-static int updateTag;
-
-static Update &update(rfbClient *client) { return *static_cast<Update *>(rfbClientGetClientData(client, &updateTag)); }
-
-static void received(rfbClient *client, int, int, int width, int height) {
-  update(client).rectangles++;
-  update(client).pixels += uint64_t(width) * uint64_t(height);
+// libvncclient's own log puts a timestamp before each line with no space after it; these leave it
+// out, and keep errors on standard error.
+static void report(const char *format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  std::vfprintf(stdout, format, arguments);
+  va_end(arguments);
+  std::fflush(stdout);
 }
 
-static void finished(rfbClient *client) { update(client).finished = true; }
+static void reportError(const char *format, ...) {
+  va_list arguments;
+  va_start(arguments, format);
+  std::vfprintf(stderr, format, arguments);
+  va_end(arguments);
+}
 
 // libvncclient frees what these return.
 static char *password(rfbClient *) {
@@ -56,17 +53,18 @@ static rfbCredential *credential(rfbClient *, int type) {
     result->userCredential.username = strdup(name);
     result->userCredential.password = strdup(typed ? typed : "");
   }
-  // A VeNCrypt X509 credential left empty verifies the server against OpenSSL's default trust store.
+  // A VeNCrypt X509 credential left empty verifies the server against OpenSSL's default trust
+  // store.
   return result;
 }
 
 static void usage() {
   std::printf(
-      "usage: VNC [libvncclient options] host[:display]\n"
-      "       VNC [libvncclient options] host::port\n"
+      "usage: VNC [libvncclient options] host[:number]\n"
       "\n"
-      "Connects, waits for the first complete framebuffer update and reports the desktop.\n"
-      "A password or user name is asked for on the terminal when the server wants one.\n");
+      "A number below 5900 is a display, port 5900 plus the number; any other is a port.\n"
+      "Connects, asking on this terminal for a password or user name if the server wants one,\n"
+      "then shows the remote screen in a window until the window is closed.\n");
 }
 
 static int run(int argc, char **argv) {
@@ -80,17 +78,19 @@ static int run(int argc, char **argv) {
     usage();
     return 2;
   }
+  rfbClientLog = report;
+  rfbClientErr = reportError;
 
-  // 32 bits per pixel, 8 bits each of red, green and blue.
+  // 32 bits per pixel with 8 per channel, laid out as window surfaces are (BGRA in memory), so a
+  // screen at the window's size is copied rather than converted.
   rfbClient *client = rfbGetClient(8, 3, 4);
   if (!client) {
     std::fprintf(stderr, "VNC: could not allocate the client\n");
     return 1;
   }
-  Update progress;
-  rfbClientSetClientData(client, &updateTag, &progress);
-  client->GotFrameBufferUpdate = received;
-  client->FinishedFrameBufferUpdate = finished;
+  client->format.redShift = 16;
+  client->format.greenShift = 8;
+  client->format.blueShift = 0;
   client->GetPassword = password;
   client->GetCredential = credential;
 
@@ -100,34 +100,18 @@ static int run(int argc, char **argv) {
     std::fprintf(stderr, "VNC: could not connect\n");
     return 1;
   }
-  auto connected = std::chrono::steady_clock::now();
-  const rfbPixelFormat &format = client->si.format;
-  std::printf(
-      "VNC: connected to \"%s\" at %s:%d, RFB %d.%d, %dx%d, server format %d bpp depth %d\n",
-      client->desktopName ? client->desktopName : "", client->serverHost, client->serverPort, client->major,
-      client->minor, client->width, client->height, format.bitsPerPixel, format.depth);
+  std::printf("VNC: connected to \"%s\", %dx%d\n", client->desktopName ? client->desktopName : "",
+              client->width, client->height);
 
-  // rfbInitClient asked for the whole screen.
-  int status = 0;
-  while (!progress.finished) {
-    if (std::chrono::steady_clock::now() - connected > kUpdateTimeout) {
-      std::fprintf(stderr, "VNC: no complete update in %lld seconds\n", (long long)kUpdateTimeout.count());
-      status = 1;
-      break;
-    }
-    int waited = WaitForMessage(client, kWaitMicroseconds);
-    if (waited < 0 || (waited > 0 && !HandleRFBServerMessage(client))) {
-      std::fprintf(stderr, "VNC: the connection failed\n");
-      status = 1;
-      break;
-    }
+  Connection connection(client);
+  base::Executor executor;
+  if (!executor.valid() || !connection.start()) {
+    std::fprintf(stderr, "VNC: could not start\n");
+    return 1;
   }
-  if (progress.finished) {
-    auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - connected);
-    std::printf("VNC: first update: %u rectangle(s), %llu pixels, in %lld ms\n", progress.rectangles,
-                (unsigned long long)progress.pixels, (long long)elapsed.count());
-  }
-  rfbClientCleanup(client);
+  Viewer viewer(executor, connection);
+  const int status = viewer.run();
+  connection.stop();
   return status;
 }
 
