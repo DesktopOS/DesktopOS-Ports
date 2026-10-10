@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 10 Oct 2026 08:37:06 -0400
+Subject: [PATCH 1/2] libvncclient: follow ExtendedDesktopSize screens with any
+ id
+
+QEMU's VNC server reports its one screen with id 0, which the client
+took for an invalid screen: it neither followed the server's size nor
+learned the screen it needs before sending SetDesktopSize. Any screen
+with a size is accepted now.
+
+SetDesktopSize sent the screen with uninitialized id, position and
+flags; it now sends the server's screen at the new size. A size change
+reported by ExtendedDesktopSize asks for the whole framebuffer, as one
+reported by NewFBSize does, after ending the resize that blocked
+update requests.
+---
+ src/libvncclient/rfbclient.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/src/libvncclient/rfbclient.c b/src/libvncclient/rfbclient.c
+index 9c2f3497..de813d96 100644
+--- a/src/libvncclient/rfbclient.c
++++ b/src/libvncclient/rfbclient.c
+@@ -1711,10 +1711,15 @@ SendExtDesktopSize(rfbClient* client, uint16_t width, uint16_t height)
+ 
+   if (client->screen.width != rfbClientSwap16IfLE(width) || client->screen.height != rfbClientSwap16IfLE(height)) {
+     rfbClientLog("Sending dimensions %dx%d\n", width, height);
++    memset(&sdm, 0, sizeof(sdm));
+     sdm.type = rfbSetDesktopSize;
+     sdm.width = rfbClientSwap16IfLE(width);
+     sdm.height = rfbClientSwap16IfLE(height);
+     sdm.numberOfScreens = 1;
++    /* The server's screen, keeping its id and flags, at the new size. */
++    screen = client->screen;
++    screen.x = 0;
++    screen.y = 0;
+     screen.width = rfbClientSwap16IfLE(width);
+     screen.height = rfbClientSwap16IfLE(height);
+ 
+@@ -2162,20 +2167,22 @@ HandleRFBServerMessage(rfbClient* client)
+           if (!ReadFromRFBServer(client, ((char *)&screen), sz_rfbExtDesktopScreen)) {
+             return FALSE;
+           }
+-          if (screen.id != 0 && screen.width && screen.height) {
++          /* Any id is valid; QEMU's screen is 0. */
++          if (screen.width && screen.height) {
+             client->screen = screen;
+           } else {
+             invalidScreen = TRUE;
+           }
+         }
+ 
++        client->requestedResize = FALSE;
+         if (!invalidScreen && (client->width != rect.r.w || client->height != rect.r.h)) {
+           if(!ResizeClientBuffer(client, rect.r.w, rect.r.h)) {
+             return FALSE;
+           }
++          SendFramebufferUpdateRequest(client, 0, 0, rect.r.w, rect.r.h, FALSE);
+           rfbClientLog("Updated desktop size: %dx%d\n", rect.r.w, rect.r.h);
+         }
+-        client->requestedResize = FALSE;
+ 
+         continue;
+       }

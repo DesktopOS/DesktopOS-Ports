@@ -17,9 +17,9 @@ executable(
   'src/main.cpp',
   'src/connection.cpp',
   'src/viewer.cpp',
+  'src/form.cpp',
   'src/keys.cpp',
-  # For getpass.
-  cpp_args: ['-D_DEFAULT_SOURCE=1'],
+  'src/text.cpp',
   # rfbconfig.h is generated into the build's include directory.
   include_directories: include_directories(
     get_option('upstream') / 'include',
@@ -33,6 +33,7 @@ executable(
     dependency('openssl'),
     dependency('window'),
     dependency('drawing'),
+    dependency('ui'),
     dependency('skia'),
     dependency('capnp-keyboard'),
     dependency('capnp-pointer'),

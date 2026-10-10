@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 10 Oct 2026 08:37:21 -0400
+Subject: [PATCH 2/2] libvncclient: report an empty cursor shape
+
+A cursor pseudo-encoding with no width or height is how a server hides
+its cursor, which the client dropped without telling the application,
+so a viewer kept showing the last shape. GotCursorShape is now called
+with a width and height of 0.
+---
+ include/rfb/rfbclient.h   | 3 ++-
+ src/libvncclient/cursor.c | 6 +++++-
+ 2 files changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/include/rfb/rfbclient.h b/include/rfb/rfbclient.h
+index a974ff5f..fd28c1ec 100644
+--- a/include/rfb/rfbclient.h
++++ b/include/rfb/rfbclient.h
+@@ -222,7 +222,8 @@ typedef void (*BellProc)(struct _rfbClient* client);
+ /**
+     Called when a cursor shape update was received from the server. The decoded cursor shape
+     will be in client->rcSource. It's up to the application to do something with this, e.g. draw
+-    into a viewer's window. If you want the server to draw the cursor into the framebuffer, be
++    into a viewer's window. A width and height of 0 mean the server hides its cursor; rcSource and
++    rcMask then still hold the previous shape. If you want the server to draw the cursor into the framebuffer, be
+     careful not to announce remote cursor support, i.e. not include rfbEncodingXCursor or
+     rfbEncodingRichCursor in SetFormatAndEncodings().
+ */
+diff --git a/src/libvncclient/cursor.c b/src/libvncclient/cursor.c
+index 0df9f636..a94598df 100644
+--- a/src/libvncclient/cursor.c
++++ b/src/libvncclient/cursor.c
+@@ -53,8 +53,12 @@ rfbBool HandleCursorShape(rfbClient* client,int xhot, int yhot, int width, int h
+   bytesPerRow = (width + 7) / 8;
+   bytesMaskData = bytesPerRow * height;
+ 
+-  if (width * height == 0)
++  /* An empty shape hides the cursor. The previous shape's data is left in place. */
++  if (width * height == 0) {
++    if (client->GotCursorShape != NULL)
++      client->GotCursorShape(client, xhot, yhot, 0, 0, bytesPerPixel);
+     return TRUE;
++  }
+ 
+   if (width >= MAX_CURSOR_SIZE || height >= MAX_CURSOR_SIZE)
+     return FALSE;

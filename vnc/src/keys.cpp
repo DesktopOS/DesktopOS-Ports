@@ -43,11 +43,24 @@ static uint32_t character(Key key, bool shifted, bool capsLock) {
   }
 }
 
-uint32_t keysym(uint16_t value, bool shifted, bool capsLock) {
+// The keypad's keys with Num Lock off, from 0 to 9 and then the decimal point.
+static constexpr uint32_t kKeypadEditing[] = {
+    XK_KP_Insert, XK_KP_End,   XK_KP_Down, XK_KP_Next, XK_KP_Left, XK_KP_Begin,
+    XK_KP_Right,  XK_KP_Home,  XK_KP_Up,   XK_KP_Prior,
+};
+
+uint32_t keysym(uint16_t value, bool shifted, const Locks &locks) {
   const auto key = static_cast<Key>(value);
   // Printable ASCII keysyms are the characters themselves.
-  if (const auto printable = character(key, shifted, capsLock)) {
+  if (const auto printable = character(key, shifted, locks.capsLock)) {
     return printable;
+  }
+  if (key >= Key::F1 && key <= Key::F24) {
+    return XK_F1 + (value - static_cast<unsigned>(Key::F1));
+  }
+  if (key >= Key::KP0 && key <= Key::KP9) {
+    const auto digit = value - static_cast<unsigned>(Key::KP0);
+    return locks.numLock ? XK_KP_0 + digit : kKeypadEditing[digit];
   }
   switch (key) {
   case Key::ENTER:
@@ -92,8 +105,36 @@ uint32_t keysym(uint16_t value, bool shifted, bool capsLock) {
     return XK_Page_Up;
   case Key::PAGE_DOWN:
     return XK_Page_Down;
+  case Key::LEFT_SUPER:
+    return XK_Super_L;
+  case Key::RIGHT_SUPER:
+    return XK_Super_R;
+  case Key::MENU:
+    return XK_Menu;
+  case Key::PRINT_SCREEN:
+    return XK_Print;
+  case Key::SCROLL_LOCK:
+    return XK_Scroll_Lock;
+  case Key::PAUSE:
+    return XK_Pause;
+  case Key::NUM_LOCK:
+    return XK_Num_Lock;
+  case Key::KP_DIVIDE:
+    return XK_KP_Divide;
+  case Key::KP_MULTIPLY:
+    return XK_KP_Multiply;
+  case Key::KP_SUBTRACT:
+    return XK_KP_Subtract;
+  case Key::KP_ADD:
+    return XK_KP_Add;
+  case Key::KP_ENTER:
+    return XK_KP_Enter;
+  case Key::KP_DECIMAL:
+    return locks.numLock ? XK_KP_Decimal : XK_KP_Delete;
+  case Key::KP_EQUAL:
+    return XK_KP_Equal;
   default:
-    // Brightness, volume and Super never reach windows; unknown keys have no meaning to send.
+    // Brightness and volume never reach windows; unknown keys have no meaning to send.
     return 0;
   }
 }
@@ -103,6 +144,13 @@ bool isShift(uint16_t value) {
   return key == Key::LEFT_SHIFT || key == Key::RIGHT_SHIFT;
 }
 
-bool isCapsLock(uint16_t value) { return static_cast<Key>(value) == Key::CAPS_LOCK; }
+void toggle(uint16_t value, Locks &locks) {
+  const auto key = static_cast<Key>(value);
+  if (key == Key::CAPS_LOCK) {
+    locks.capsLock = !locks.capsLock;
+  } else if (key == Key::NUM_LOCK) {
+    locks.numLock = !locks.numLock;
+  }
+}
 
 } // namespace desktop::vnc
