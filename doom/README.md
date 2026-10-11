@@ -224,12 +224,14 @@ and completion, saturation after summation, resampling across packet boundaries,
 queue sizing and refill across output periods, and concurrent engine/playback access to the mixer.
 The OS suite exercises the Audio service separately; it does not launch Doom.
 
-On 2026-10-09, `./ports.py test doom --arch all` and
+On 2026-10-11, `./ports.py test doom --arch all` and
 `./ports.py build --all --arch all` passed against SDKs exported from OS commit
-`58bf9e5c1422` on both architectures. The last launch was the same day against
-`c58e0afd16ed`: typed into the panel's launcher in a production aarch64 QEMU run with no WAD
-installed, the bundle started under its manifest, initialized, and stopped with the
-no-IWAD error; sound was not reached.
+`4cf08135b0d6` on both architectures. The same day, in a production aarch64 QEMU run
+of that commit with Virtio sound and the WAV backend, `sound-tone 1` played, then
+`/User/Apps/Doom/Doom -iwad /Home/Doom/doom1.wad --frames=300` with the shareware
+1.9 IWAD opened both streams, presented 300 frames and exited without an abort.
+The capture held 2,101,228 samples, 1,897,422 of them nonzero, with a peak magnitude
+of 5,408. x86_64 was built but not launched.
 
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,

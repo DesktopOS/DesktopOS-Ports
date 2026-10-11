@@ -7,6 +7,11 @@
 #include <service_registry.rpc.h>
 
 namespace desktop::doom {
+namespace {
+// Set on the playback thread's end of the event to stop the stream.
+constexpr uint32_t kStop = userSignal(0);
+} // namespace
+
 Playback::~Playback() { shutdown(); }
 
 bool Playback::open(uint32_t rate) {
@@ -48,7 +53,7 @@ void Playback::shutdown() {
   if (thread_.joinable()) {
     // Wake the owning executor rather than accessing its unsynchronized state
     // from this thread.
-    stopSender_.signalPeer(0, 1);
+    stopSender_.signalPeer(0, kStop);
     thread_.join();
   }
   stopSender_ = {};
@@ -69,8 +74,10 @@ base::Task Playback::run(uint32_t rate) {
     started_ = true;
   }
   startupChanged_.notify_one();
-  if (okay)
-    (void)co_await base::Awaitable(*executor_, stopReceiver_.handle(), 1);
+  if (okay &&
+      co_await base::Awaitable(*executor_, stopReceiver_.handle(), kStop) !=
+          SystemCallError::kSuccess)
+    failed("cannot wait for shutdown.");
   (void)co_await disconnect();
   executor_->stop();
 }
