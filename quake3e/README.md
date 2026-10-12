@@ -1,0 +1,150 @@
+# Quake 3
+
+This port builds [Quake3e](../external/quake3e), a Quake III Arena engine, as the `Quake3`
+bundle for x86_64 only. The game draws with Quake3e's Vulkan renderer and presents into a native
+window through `VK_DESKTOP_window_surface`, which only the compositor's GPU path offers: today
+that is the AMD laptop under RADV, x86_64 only (see
+[Buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)). Elsewhere the
+client stops while starting its renderer: in QEMU, where that has been tried, and presumably
+under UTM's Venus, where it has not. The same program runs a
+dedicated server anywhere, since a server draws nothing.
+
+## Building and installing
+
+```sh
+./ports.py build quake3e --arch x86_64
+```
+
+stages `out/x86_64/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
+`audio` and `network` (see `USES` in [port.py](port.py)). `devices:gpu` is how a program reaches
+a GPU to draw with; bundles may declare it and no other device access
+([application bundles](../../DesktopOS/library/loader.md#application-bundles)). `ARCHITECTURES`
+in the recipe limits it to x86_64, so `--arch all` and `--all` skip aarch64. Copying the `Quake3`
+directory into `/User/Apps` installs it.
+
+The [build](meson.build) compiles upstream's engine, server, bot library and Vulkan renderer, the
+renderer linked into the program rather than loaded at run time, with upstream's Unix system layer
+(`unix_main.c` and `unix_shared.c`) and its SSE mixing loop. JPEG decoding uses the SDK's
+libjpeg-turbo. Upstream's CMake and Makefile choose only SDL, X11 or Win32 for the window, input
+and sound, so the recipe has its own Meson build, and [src](src) replaces that layer:
+
+- [platform.c](src/platform.c) has the engine's hooks: the Vulkan loader, `libvulkan.so.1`,
+  opened at run time; the window surface; input; the clipboard; and the sound device.
+- [window.cpp](src/window.cpp) runs the window on a thread of its own, translating its input into
+  Quake's key numbers and queueing it for the engine's frame, and serves capture and clipboard
+  requests.
+- [sound.cpp](src/sound.cpp) and [playback.cpp](src/playback.cpp), the latter Doom's, feed the
+  engine's mixing ring to an Audio stream from a thread of its own.
+
+Three [patches](patches) change upstream: DesktopOS is named as a platform, game data and
+configuration are found in `$HOME/Quake3`, and `__WORDSIZE`, which mlibc does not define, is
+defined, since the bytecode interpreter passes system call arguments by it.
+
+Downloads through libcurl, Ogg Vorbis music and the OpenGL renderers are not built. The bundle
+includes upstream's GPL license text in `Licenses/`.
+
+## Game data
+
+Supply the game's data separately; none is bundled or downloaded. Quake3e reads `pak0.pk3` to
+`pak8.pk3` of the retail game, with the 1.32 point release, from `$HOME/Quake3/baseq3`, or
+`/Home/Quake3/baseq3` when `HOME` is absent or empty. The same directory is the home path, where
+`q3config.cfg`, screenshots and demos are written; it is made if it is missing. Mods go beside
+`baseq3`, as elsewhere.
+
+`pak0.pk3` is 479 MB, more than the OS build's 64 MiB `Data.img` holds, so `ports.py install
+--entry` cannot place it there. For a QEMU run, a larger data volume can be made with the OS
+checkout's `tools/mkdesktopfs.py --output` (label `Data` and the data volume's UUID from its
+`meson.build`) and booted in place of `Data.img`. On a machine, copying `baseq3` from a USB
+volume under `/Volumes` should work; it has not been tried.
+
+## Running
+
+From the panel, type `Quake3` and press Enter. zsh does not search bundles, so from Terminal the
+program is named by path, and takes Quake3e's usual `+set` and `+` commands:
+
+```sh
+/User/Apps/Quake3/Quake3
+/User/Apps/Quake3/Quake3 +set dedicated 1 +set bot_minplayers 3 +map q3dm17
+```
+
+Quake3e's console output goes to standard error: the Terminal's when started from one, and the
+log otherwise. From a Terminal, a dedicated server reads console commands from it (upstream's tty
+console; `+set ttycon 0` reads whole lines instead). `--version` prints the build.
+
+## The window
+
+The window is titled after `cl_title`, `Quake 3: Arena` by default, and the renderer draws at the
+window's size in pixels. The window asks for 1280×960, which it has when floating; tiled, the
+layout decides. When the window's size changes and then holds for 300 ms, the client runs
+`vid_restart` for the new size, but not while connecting or loading a map. A renderer restart
+keeps the window. Presentation is first in, first out at the compositor's pace, the only mode
+the window surface offers, so `r_swapInterval` has no effect.
+
+There is no hardware gamma ramp. The renderer applies `r_gamma` itself: in a post-processing pass
+with `r_fbo 1`, and otherwise to textures as they load.
+
+## Input
+
+Keys arrive as Quake's key numbers, with letters, digits and punctuation named by their unshifted
+US-layout characters for binding. Typed characters follow the US layout, Shift and Caps Lock;
+Control with a letter types its control character, as the console's editing expects. F1 to F15,
+the keypad, Print Screen, Scroll Lock, Pause and Menu are their Quake keys. Held keys repeat in
+the console and menus, not in play. **`** or **~**, or whatever `cl_consoleKeys` names, opens the
+console and types nothing. Super+V pastes into a console field, as Control+V does; Quake3e reads
+the clipboard's first line.
+
+The pointer is captured while the window has focus, the console is closed, `in_mouse` is 1 and
+`in_nograb` is 0, menus included, since Quake's menus move their cursor by relative motion.
+Captured motion is device counts. Left, right and middle are `MOUSE1` to `MOUSE3`, and each wheel
+detent presses and releases `MWHEELUP` or `MWHEELDOWN`; there are no side buttons.
+**Super+Escape** releases the pointer, and it stays released until a left click in the window or
+a change of focus, as it does after any other end of capture, such as a dialog
+([relative pointer capture](../../DesktopOS/services/windows.md#relative-pointer-capture)).
+Losing focus releases held keys and buttons.
+
+## Sound
+
+Effects and music go to one stereo stream of 16-bit samples through the Audio service, at the
+rate `s_khz` names: 22,050 Hz by default, or 8, 11, 44 or 48 kHz. The engine mixes ahead into a
+ring of between half and three quarters of a second; the stream's thread copies each packet the
+service asks for out of it, under the lock the engine's mixing takes. Without an output device,
+sound is off with a message and the game goes on. A failed stream is not reopened by itself;
+`snd_restart` closes it and opens it again.
+
+## Limits
+
+- The client needs `VK_DESKTOP_window_surface`, so it runs only where the compositor composes on
+  the AMD GPU. Elsewhere it stops with `vkEnumeratePhysicalDevices returned
+  VK_ERROR_INITIALIZATION_FAILED` where there is no Vulkan device, and should stop while choosing a
+  device where there is one that cannot present to windows, as under UTM's Venus.
+- No IPv6 multicast, which DesktopOS's sockets do not offer, so IPv6 LAN server discovery is off
+  (`NET_JoinMulticast6` says so). The sockets offer IPv4 broadcast, which LAN discovery also
+  uses; LAN discovery has not been tried.
+- zsh cannot run jobs in the background, so a server and anything else need two Terminals.
+- The tty console misdraws its first line: `Started tty console` begins at the right edge of the
+  line before.
+
+## Testing
+
+On 2026-10-12, `./ports.py test quake3e --arch all` and `./ports.py build --all --arch all`
+passed against SDKs exported from OS commit `2fd707abf4f8`, which added what the port needed:
+`devices:gpu` in bundle manifests, the Khronos Vulkan headers in the SDK, `getifaddrs` and
+nonblocking standard streams.
+
+The runs were the same day, against a production build of those sources before they were
+committed, in x86_64 QEMU with four processors, 2 GiB, no GPU, user networking
+forwarding UDP port 27960, and a private 1.5 GiB data volume holding the bundle and a retail
+`baseq3` (`pak0.pk3` to `pak8.pk3`):
+
+- `/User/Apps/Quake3/Quake3 +set dedicated 1 +set bot_minplayers 3 +map q3dm17` loaded 4,073 files
+  from the nine pk3 files, listed the guest's IPv4 and IPv6 addresses through `getifaddrs`,
+  compiled `qagame.qvm` with the x86_64 JIT and ran the map with three bots. A `getstatus` query
+  from the Mac through the forwarded port answered with the server's settings and the bots, whose
+  scores changed between queries. The bytecode interpreter (`+set vm_game 1`) has not run a map
+  since the word size was defined.
+- The tty console read typed commands without holding up the server's frames.
+- `/User/Apps/Quake3/Quake3` opened its window, made the window surface and stopped with
+  `vkEnumeratePhysicalDevices returned VK_ERROR_INITIALIZATION_FAILED`, as there is no GPU.
+
+Drawing, presentation, input, capture, resizing, the clipboard and sound have not been run: they
+need the laptop. Nothing has been played. `./ports.py test quake3e` has no host checks to run.

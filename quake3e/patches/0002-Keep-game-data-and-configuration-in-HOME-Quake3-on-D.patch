@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 12 Oct 2026 09:12:01 -0400
+Subject: [PATCH 2/3] Keep game data and configuration in $HOME/Quake3 on
+ DesktopOS
+
+---
+ code/unix/unix_main.c   |  5 +++++
+ code/unix/unix_shared.c | 15 ++++++++++++---
+ 2 files changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/code/unix/unix_main.c b/code/unix/unix_main.c
+index 1f30a137..57b46924 100644
+--- a/code/unix/unix_main.c
++++ b/code/unix/unix_main.c
+@@ -914,7 +914,12 @@ const char *Sys_DefaultBasePath( void )
+ 		return installPath;
+ 	else
+ #endif
++#ifdef DESKTOPOS
++		// Game data is beside the configuration, not in the bundle or the working directory.
++		return Sys_DefaultHomePath();
++#else
+ 		return Sys_Pwd();
++#endif
+ }
+ 
+ 
+diff --git a/code/unix/unix_shared.c b/code/unix/unix_shared.c
+index 70903526..1094215a 100644
+--- a/code/unix/unix_shared.c
++++ b/code/unix/unix_shared.c
+@@ -389,16 +389,25 @@ const char *Sys_DefaultHomePath( void )
+ 	// Used to determine where to store user-specific files
+ 	static char homePath[ MAX_OSPATH ];
+ 
+-	const char *p;
++	const char *p = getenv( "HOME" );
+ 
+ 	if ( *homePath )
+ 		return homePath;
+-            
+-	if ( (p = getenv("HOME")) != NULL ) 
++
++#ifdef DESKTOPOS
++	// One directory holds the game's data and everything it writes: $HOME/Quake3, or /Home/Quake3
++	// when HOME is absent or empty. It is also the base path; see Sys_DefaultBasePath.
++	if ( p == NULL || *p == '\0' )
++		p = "/Home";
++#endif
++
++	if ( p != NULL )
+ 	{
+ 		Q_strncpyz( homePath, p, sizeof( homePath ) );
+ #ifdef MACOS_X
+ 		Q_strcat( homePath, sizeof(homePath), "/Library/Application Support/Quake3" );
++#elif defined( DESKTOPOS )
++		Q_strcat( homePath, sizeof( homePath ), "/Quake3" );
+ #else
+ 		Q_strcat( homePath, sizeof( homePath ), "/.q3a" );
+ #endif

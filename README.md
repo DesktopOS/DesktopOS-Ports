@@ -12,6 +12,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | Port | Bundle | Upstream |
 |---|---|---|
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
+| [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 
 ## Layout
@@ -91,7 +92,9 @@ a patch that no longer applies.
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, `BUNDLE`, the bundle's name,
 `USES`, the services the program opens beyond the OS's baseline (optional; see
-[declared use](../DesktopOS/library/loader.md#declared-use)), and `build(port)`. `port`
+[declared use](../DesktopOS/library/loader.md#declared-use)), `ARCHITECTURES`, the
+architectures it is built for (optional; every one by default, and `--arch all` and `--all`
+skip the others), and `build(port)`. `port`
 provides:
 
 - `port.source`, the patched copy of upstream; `port.directory`, the recipe's

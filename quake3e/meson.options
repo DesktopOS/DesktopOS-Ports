@@ -1,0 +1,1 @@
+option('upstream', type: 'string', value: '', description: 'the patched copy of Quake3e')

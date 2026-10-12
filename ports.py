@@ -294,6 +294,12 @@ def build(options: argparse.Namespace) -> list[Port]:
         sdk = sdk_for(options, architecture)
         for name in selected(options):
             module = recipe(name)
+            supported = getattr(module, "ARCHITECTURES", ARCHITECTURES)
+            if architecture not in supported:
+                if options.all or options.arch == "all":
+                    print(f"ports: {name} is built only for {', '.join(supported)}; skipping {architecture}")
+                    continue
+                fail(f"{name} is built only for {', '.join(supported)}")
             port = Port(name, module, sdk)
             module.build(port)
             built.append(port)

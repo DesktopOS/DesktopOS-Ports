@@ -7,3 +7,6 @@
 [submodule "external/libvncserver"]
 	path = external/libvncserver
 	url = https://github.com/LibVNC/libvncserver.git
+[submodule "external/quake3e"]
+	path = external/quake3e
+	url = https://github.com/ec-/quake3e.git

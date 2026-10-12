@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 12 Oct 2026 09:42:25 -0400
+Subject: [PATCH 3/3] Define the word size on DesktopOS, whose C library does
+ not
+
+---
+ code/qcommon/q_platform.h | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/code/qcommon/q_platform.h b/code/qcommon/q_platform.h
+index da8c7bd2..6d62f6fe 100644
+--- a/code/qcommon/q_platform.h
++++ b/code/qcommon/q_platform.h
+@@ -194,6 +194,16 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+ #define OS_STRING "desktopos"
+ #define ID_INLINE inline
+ 
++// glibc's word size, which mlibc does not define; the bytecode interpreter chooses how it passes
++// system call arguments by it.
++#ifndef __WORDSIZE
++#ifdef __LP64__
++#define __WORDSIZE 64
++#else
++#define __WORDSIZE 32
++#endif
++#endif
++
+ #endif // DESKTOPOS
+ 
+ // ================================ APPLE ===================================

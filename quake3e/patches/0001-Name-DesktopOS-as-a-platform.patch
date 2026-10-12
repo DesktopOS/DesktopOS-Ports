@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 12 Oct 2026 09:06:23 -0400
+Subject: [PATCH 1/3] Name DesktopOS as a platform
+
+---
+ code/qcommon/q_platform.h | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/code/qcommon/q_platform.h b/code/qcommon/q_platform.h
+index e4c18640..da8c7bd2 100644
+--- a/code/qcommon/q_platform.h
++++ b/code/qcommon/q_platform.h
+@@ -185,6 +185,17 @@ Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA  02110-1301  USA
+ 
+ #endif // __FreeBSD__ || __NetBSD__ || __OpenBSD__
+ 
++// =============================== DesktopOS ===============================
++
++// Built with the DesktopOS SDK, whose compiler names no operating system; the port's build defines
++// DESKTOPOS. Its C library is mlibc, with the POSIX interfaces the Unix code uses.
++#ifdef DESKTOPOS
++
++#define OS_STRING "desktopos"
++#define ID_INLINE inline
++
++#endif // DESKTOPOS
++
+ // ================================ APPLE ===================================
+ 
+ #ifdef __APPLE__
