@@ -17,9 +17,8 @@ ui::Element Form::view() const {
   switch (mode) {
   case Mode::kServer: {
     children.push_back(ui::label("heading", "Connect to a VNC server", ui::LabelStyle::Heading));
-    auto field = ui::field("server", "Host, host:display or host:port", server.bind(), true);
-    field.maxLength = 255;
-    children.push_back(std::move(field));
+    children.push_back(ui::field("server", "Host, host:display or host:port", server.bind(),
+                                 {.compact = true, .maxLength = 255}));
     break;
   }
   case Mode::kConnecting:
@@ -30,14 +29,11 @@ ui::Element Form::view() const {
   case Mode::kCredential: {
     children.push_back(ui::label("heading", host + " asks for a password", ui::LabelStyle::Heading));
     if (mode == Mode::kCredential) {
-      auto name = ui::field("user", "User name", user.bind(), true);
-      name.maxLength = 255;
-      children.push_back(std::move(name));
+      children.push_back(
+          ui::field("user", "User name", user.bind(), {.compact = true, .maxLength = 255}));
     }
-    auto secret = ui::field("password", "Password", password.bind(), true);
-    secret.secret = true;
-    secret.maxLength = 255;
-    children.push_back(std::move(secret));
+    children.push_back(ui::field("password", "Password", password.bind(),
+                                 {.compact = true, .secret = true, .maxLength = 255}));
     break;
   }
   }

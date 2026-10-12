@@ -144,6 +144,10 @@ Input:
 
 ## Testing
 
+On 2026-10-12 the port built for both architectures against SDKs exported from OS commit
+`2fd707abf4f8`, whose text fields take their options as `ui::FieldOptions`. It was not run
+against that commit.
+
 On 2026-10-10 the port built for both architectures against SDKs exported from OS commit
 `47f26bdb299a`. Its runs were the same day, against production builds of that commit's
 sources, in QEMU 11.1.1 machines with their usual user-mode network, started from
