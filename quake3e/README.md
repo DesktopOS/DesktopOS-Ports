@@ -77,8 +77,13 @@ console; `+set ttycon 0` reads whole lines instead). `--version` prints the buil
 ## The window
 
 The window is titled after `cl_title`, `Quake 3: Arena` by default, and the renderer draws at the
-window's size in pixels. The window asks for 1280×960, which it has when floating; tiled, the
-layout decides. When the window's size changes and then holds for 300 ms, the client runs
+window's size in pixels. It asks to open fullscreen while `r_fullscreen` is 1, its default; set
+it to 0 for a tiled window. The request is read once, when the window first opens, so changing
+`r_fullscreen` later, as Alt+Enter does, has no effect; Super+Enter takes the window in and out of
+fullscreen instead. Where the window was when Quake 3 last closed outweighs the request
+([where windows go back to](../../DesktopOS/services/windows.md#where-windows-go-back-to)): one
+taken out of fullscreen opens that way next time. The window asks for 1280×960, which it has when
+floating; tiled, the layout decides. When the window's size changes and then holds for 300 ms, the client runs
 `vid_restart` for the new size, but not while connecting or loading a map. A renderer restart
 keeps the window. Presentation is first in, first out at the compositor's pace, the only mode
 the window surface offers, so `r_swapInterval` has no effect.

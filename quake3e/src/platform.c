@@ -115,7 +115,7 @@ void VKimp_Init( glconfig_t *config )
 			Com_Error( ERR_FATAL, "VKimp_Init: could not load the Vulkan loader, libvulkan.so.1" );
 	}
 
-	if ( desktop_window_open( cl_title[0] ? cl_title : window_title ) != 0 )
+	if ( desktop_window_open( cl_title[0] ? cl_title : window_title, r_fullscreen->integer ) != 0 )
 		Com_Error( ERR_FATAL, "VKimp_Init: could not open a window" );
 
 	desktop_window_size( &width, &height );

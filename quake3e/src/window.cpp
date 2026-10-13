@@ -179,7 +179,7 @@ int keyNumber(Key key) {
 class Thread {
 public:
   // Opens the window once. Later calls answer whether it is still open.
-  bool open(const char *title) {
+  bool open(const char *title, bool fullscreen) {
     if (thread_.joinable()) {
       std::lock_guard lock(mutex_);
       return opened_ && !ended_;
@@ -192,6 +192,7 @@ public:
     requests_ = std::move(events.first);
     received_ = std::move(events.second);
     title_ = title;
+    fullscreen_ = fullscreen;
     thread_ = std::thread([this] {
       executor_.spawn(run());
       executor_.run();
@@ -293,7 +294,9 @@ private:
   }
 
   base::Task run() {
-    if (!co_await window_.open(title_.c_str())) {
+    auto presentation =
+        fullscreen_ ? window::Presentation::kFullscreen : window::Presentation::kNormal;
+    if (!co_await window_.open(title_.c_str(), window::Role::kTiled, presentation)) {
       base::logError("Quake3: could not open a window.");
       ended();
       co_return;
@@ -618,6 +621,7 @@ private:
   std::thread thread_;
   base::Event requests_, received_;
   std::string title_;
+  bool fullscreen_ = false;
 
   std::mutex mutex_;
   std::condition_variable changed_;
@@ -659,7 +663,9 @@ Thread *thread() {
 
 using desktop::quake::thread;
 
-extern "C" int desktop_window_open(const char *title) { return thread()->open(title) ? 0 : -1; }
+extern "C" int desktop_window_open(const char *title, int fullscreen) {
+  return thread()->open(title, fullscreen != 0) ? 0 : -1;
+}
 extern "C" void desktop_window_size(int *width, int *height) { thread()->size(width, height); }
 extern "C" uint32_t desktop_window_surface(void) { return thread()->surface(); }
 extern "C" void desktop_window_close(void) { thread()->close(); }

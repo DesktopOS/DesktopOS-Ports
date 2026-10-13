@@ -269,7 +269,7 @@ private:
   }
 
   base::Task open() {
-    if (!co_await window_.open("Doom")) {
+    if (!co_await window_.open("Doom", window::Role::kTiled, window::Presentation::kFullscreen)) {
       fail("could not open a window.");
     } else if (!quitting_) {
       // Remember a useful size if the user floats the initially tiled window.

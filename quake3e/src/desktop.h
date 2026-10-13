@@ -13,9 +13,9 @@ extern "C" {
 // The window, its input and its clipboard, which a thread of window.cpp's own serves. Every
 // function here is called on the engine's thread.
 
-// Opens the window with `title` on first use, then waits for its first configuration. 0 on
-// success; -1 if it could not be opened.
-int desktop_window_open(const char *title);
+// Opens the window with `title` on first use, asking for it to be fullscreen when `fullscreen` is
+// nonzero, then waits for its first configuration. 0 on success; -1 if it could not be opened.
+int desktop_window_open(const char *title, int fullscreen);
 
 // The window's size in pixels, from its latest configuration.
 void desktop_window_size(int *width, int *height);

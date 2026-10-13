@@ -64,6 +64,12 @@ get their own saves. `-config` and `-extraconfig` retain upstream's explicit-fil
 behavior. Configuration is written on normal quit, including the window's close
 button. Closing a window does not automatically save the current level.
 
+The window asks to open fullscreen. Super+Enter takes it in and out of fullscreen,
+and where it was when Doom last closed outweighs the request
+([where windows go back to](../../DesktopOS/services/windows.md#where-windows-go-back-to)):
+a window taken out of fullscreen opens that way next time. Floating, it asks for
+960×720.
+
 ## Controls and limits
 
 | Key | Default action |
