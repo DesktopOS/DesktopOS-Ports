@@ -244,6 +244,9 @@ On 2026-10-13, `./ports.py test doom --arch all` passed against SDKs exported fr
 Doom's remembered place removed, launching `Doom` from the panel opened its window fullscreen,
 and Super+Enter returned it to its tile.
 
+On 2026-10-13, `./ports.py build --all --arch all` also passed against SDKs exported from OS
+commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been launched.
+
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,
 looping, restart and completion, deterministic pause/resume, a muted sample clock,

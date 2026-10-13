@@ -146,10 +146,12 @@ forwarding UDP port 27960, and a private 1.5 GiB data volume holding the bundle 
 
 - `/User/Apps/Quake3/Quake3 +set dedicated 1 +set bot_minplayers 3 +map q3dm17` loaded 4,073 files
   from the nine pk3 files, listed the guest's IPv4 and IPv6 addresses through `getifaddrs`,
-  compiled `qagame.qvm` with the x86_64 JIT and ran the map with three bots. A `getstatus` query
-  from the Mac through the forwarded port answered with the server's settings and the bots, whose
-  scores changed between queries. The bytecode interpreter (`+set vm_game 1`) has not run a map
-  since the word size was defined.
+  and ran the map with three bots. A `getstatus` query from the Mac through the forwarded port
+  answered with the server's settings and the bots, whose scores changed between queries. That
+  was the bytecode interpreter, not the JIT: `vm_game` is an archived cvar, and an earlier
+  `+set vm_game 1` run had left `seta vm_game "1"` in that volume's `q3config.cfg`. None of the
+  logs left on the volume has the JIT's `compiled to ... bytes of code` line (found on
+  2026-10-13 by searching the image's strings).
 - The tty console read typed commands without holding up the server's frames.
 - `/User/Apps/Quake3/Quake3` opened its window, made the window surface and stopped with
   `vkEnumeratePhysicalDevices returned VK_ERROR_INITIALIZATION_FAILED`, as there is no GPU.
@@ -157,11 +159,16 @@ forwarding UDP port 27960, and a private 1.5 GiB data volume holding the bundle 
 On the AMD laptop the same day, a build against OS commit `e56a9d737979` opened its window at
 1912×1010, chose the Vega 8 under RADV with FIFO presentation, finished `R_Init`, opened its sound
 stream and compiled `ui.qvm`, then ended with a page fault fetching from the heap: the JIT's code,
-then in `malloc`ed memory. The `mmap` patch and the larger stack followed and have not run yet.
+then in `malloc`ed memory. The `mmap` patch and the larger stack followed and have not run yet,
+so the JIT has not run anywhere. The OS's test suite checks that read/write memory faults when
+called, in QEMU on both architectures.
 
 On 2026-10-13, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
 `cc1b5913`, the first with the fullscreen request. Opening fullscreen has not run, since QEMU has no
 GPU the port can draw with.
+
+On 2026-10-13, `./ports.py build --all --arch all` also passed against SDKs exported from OS
+commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been launched.
 
 Drawing past the first frames, input, capture, resizing, the clipboard and sound have not been
 run. Nothing has been played. `./ports.py test quake3e` has no host checks to run.
