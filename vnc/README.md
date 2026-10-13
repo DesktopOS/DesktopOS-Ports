@@ -146,6 +146,11 @@ Input:
 
 ## Testing
 
+On 2026-10-13, `./ports.py build --all --arch all` and `./ports.py test vnc --arch all` passed
+against SDKs exported from OS commit `84fc3626`, whose `Compositor.createWindow` takes a
+`presentation` in place of its `fullscreen` flag; `window::Presentation` keeps its names, so the
+port needed no change. That build has not been launched.
+
 On 2026-10-13 the port built for both architectures against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a production
 aarch64 QEMU run of that tree, the launcher's **Apps** listed VNC with its icon, and choosing it
 opened the form, with the icon in the window's caption. x86_64 was built but not launched.

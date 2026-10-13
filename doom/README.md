@@ -242,6 +242,11 @@ of that commit with Virtio sound and the WAV backend, `sound-tone 1` played, the
 The capture held 2,101,228 samples, 1,897,422 of them nonzero, with a peak magnitude
 of 5,408. x86_64 was built but not launched.
 
+On 2026-10-13, `./ports.py build --all --arch all` and `./ports.py test doom --arch all` passed
+against SDKs exported from OS commit `84fc3626`, whose `Compositor.createWindow` takes a
+`presentation` in place of its `fullscreen` flag; `window::Presentation` keeps its names, so the
+port needed no change. That build has not been launched.
+
 On 2026-10-13, `./ports.py test doom --arch all` passed against SDKs exported from OS commit
 `cc1b5913`. In a production aarch64 QEMU run of that commit, from a copy of the data volume with
 Doom's remembered place removed, launching `Doom` from the panel opened its window fullscreen,

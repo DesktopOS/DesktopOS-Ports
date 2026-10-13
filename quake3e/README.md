@@ -166,6 +166,11 @@ then in `malloc`ed memory. The `mmap` patch and the larger stack followed and ha
 so the JIT has not run anywhere. The OS's test suite checks that read/write memory faults when
 called, in QEMU on both architectures.
 
+On 2026-10-13, `./ports.py build --all --arch all` and `./ports.py test quake3e --arch all` passed
+against SDKs exported from OS commit `84fc3626`, whose `Compositor.createWindow` takes a
+`presentation` in place of its `fullscreen` flag; `window::Presentation` keeps its names, so the
+port needed no change. That build has not been launched.
+
 On 2026-10-13, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
 `cc1b5913`, the first with the fullscreen request. Opening fullscreen has not run, since QEMU has no
 GPU the port can draw with.
