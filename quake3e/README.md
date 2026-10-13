@@ -159,5 +159,9 @@ On the AMD laptop the same day, a build against OS commit `e56a9d737979` opened 
 stream and compiled `ui.qvm`, then ended with a page fault fetching from the heap: the JIT's code,
 then in `malloc`ed memory. The `mmap` patch and the larger stack followed and have not run yet.
 
+On 2026-10-13, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
+`cc1b5913`, the first with the fullscreen request. Opening fullscreen has not run, since QEMU has no
+GPU the port can draw with.
+
 Drawing past the first frames, input, capture, resizing, the clipboard and sound have not been
 run. Nothing has been played. `./ports.py test quake3e` has no host checks to run.

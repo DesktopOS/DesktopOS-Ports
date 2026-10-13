@@ -239,6 +239,11 @@ of that commit with Virtio sound and the WAV backend, `sound-tone 1` played, the
 The capture held 2,101,228 samples, 1,897,422 of them nonzero, with a peak magnitude
 of 5,408. x86_64 was built but not launched.
 
+On 2026-10-13, `./ports.py test doom --arch all` passed against SDKs exported from OS commit
+`cc1b5913`. In a production aarch64 QEMU run of that commit, from a copy of the data volume with
+Doom's remembered place removed, launching `Doom` from the panel opened its window fullscreen,
+and Super+Enter returned it to its tile.
+
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,
 looping, restart and completion, deterministic pause/resume, a muted sample clock,
