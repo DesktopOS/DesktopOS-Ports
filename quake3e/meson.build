@@ -84,6 +84,10 @@ executable(
   c_args: engine_args,
   cpp_args: engine_args,
   include_directories: include_directories(code),
+  # The engine runs on the first thread, whose stack is 1 MiB unless the program asks for more.
+  # Some of its frames are hundreds of KiB, as R_SubdividePatchToGrid's 717 KiB for a map's curves
+  # (-fstack-usage); upstream has 8 MiB on Linux and reserves 4 MiB on Windows.
+  link_args: ['-Wl,-z,stack-size=8388608'],
   link_with: [engine, botlib],
   dependencies: [
     jpeg,
