@@ -36,9 +36,12 @@ and sound, so the recipe has its own Meson build, and [src](src) replaces that l
 - [sound.cpp](src/sound.cpp) and [playback.cpp](src/playback.cpp), the latter Doom's, feed the
   engine's mixing ring to an Audio stream from a thread of its own.
 
-Three [patches](patches) change upstream: DesktopOS is named as a platform, game data and
-configuration are found in `$HOME/Quake3`, and `__WORDSIZE`, which mlibc does not define, is
-defined, since the bytecode interpreter passes system call arguments by it.
+Four [patches](patches) change upstream: DesktopOS is named as a platform; game data and
+configuration are found in `$HOME/Quake3`; `__WORDSIZE`, which mlibc does not define, is
+defined, since the bytecode interpreter passes system call arguments by it; and the x86_64 JIT
+writes its code into `mmap`ed pages that `mprotect` makes executable, as on Linux, since the heap
+it uses otherwise is not executable. The program asks for an 8 MiB main stack, as upstream has on
+Linux, where the Loader's default is 1 MiB: some of the engine's frames are hundreds of KiB.
 
 Downloads through libcurl, Ogg Vorbis music and the OpenGL renderers are not built. The bundle
 includes upstream's GPL license text in `Licenses/`.
@@ -146,5 +149,10 @@ forwarding UDP port 27960, and a private 1.5 GiB data volume holding the bundle 
 - `/User/Apps/Quake3/Quake3` opened its window, made the window surface and stopped with
   `vkEnumeratePhysicalDevices returned VK_ERROR_INITIALIZATION_FAILED`, as there is no GPU.
 
-Drawing, presentation, input, capture, resizing, the clipboard and sound have not been run: they
-need the laptop. Nothing has been played. `./ports.py test quake3e` has no host checks to run.
+On the AMD laptop the same day, a build against OS commit `e56a9d737979` opened its window at
+1912×1010, chose the Vega 8 under RADV with FIFO presentation, finished `R_Init`, opened its sound
+stream and compiled `ui.qvm`, then ended with a page fault fetching from the heap: the JIT's code,
+then in `malloc`ed memory. The `mmap` patch and the larger stack followed and have not run yet.
+
+Drawing past the first frames, input, capture, resizing, the clipboard and sound have not been
+run. Nothing has been played. `./ports.py test quake3e` has no host checks to run.
