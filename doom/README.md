@@ -13,7 +13,9 @@ image to a centered 4:3 rectangle with nearest-neighbor sampling and black bars.
 ```
 
 stages `out/<arch>/Doom/Doom`, with a `Manifest.json` declaring the services it opens,
-`windows` and `audio` (see `USES` in [port.py](port.py)). Copying the `Doom` directory
+`windows` and `audio` (see `USES` in [port.py](port.py)), and its launcher entry
+(`APPLICATION`), and `Icons.icons`, compiled from [icons/doom.svg](icons/doom.svg), a one-eyed
+red demon after the cacodemon. Copying the `Doom` directory
 into `/User/Apps` installs it. For a QEMU run, with the machine stopped, this installs it and a WAD in the
 production build's data volume:
 
@@ -41,7 +43,8 @@ The bundle includes license texts in `Licenses/`; game data is separate.
 
 Supply a Doom IWAD separately. No game data is bundled or downloaded by the build.
 Put a conventionally named WAD, such as `doom1.wad`, `doom.wad` or `doom2.wad`, in
-`/Home/Doom`, then launch `Doom` from the desktop bar. Names are case-insensitive
+`/Home/Doom`, then open the launcher (Super+Space), type `Doom` and press Enter, or choose
+it under **Apps**. Names are case-insensitive
 when identifying the game, but filesystem lookup uses the actual filename.
 
 zsh does not search bundles, so from Terminal the program is named by path:
@@ -246,6 +249,10 @@ and Super+Enter returned it to its tile.
 
 On 2026-10-13, `./ports.py build --all --arch all` also passed against SDKs exported from OS
 commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been launched.
+
+On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
+production aarch64 QEMU run of that tree, the launcher's **Apps** listed Doom with its icon, choosing
+it started the game, and its window's caption showed the icon. x86_64 was built but not launched.
 
 Temporary host checks on 2026-10-05 exercised every music lump in the supplied
 shareware IWAD, generated MIDI types 0 and 1, tempo changes and merged tracks,

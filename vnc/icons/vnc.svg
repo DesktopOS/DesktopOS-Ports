@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Another computer's screen on this one: a grey screen behind, and in front a screen showing a
+       blue desktop with a pointer on it. -->
+  <rect x="0.5" y="0.5" width="9" height="7" fill="#808080"/>
+  <rect x="1.5" y="1.5" width="7" height="5" fill="#c0c0c0"/>
+  <rect x="4.5" y="4.5" width="11" height="9" fill="#404040"/>
+  <rect x="5.5" y="5.5" width="9" height="7" fill="#2060c0"/>
+  <path d="M8.5 7 V11.5 L9.6 10.4 L10.6 12.3 L11.4 11.9 L10.4 10 H12 Z" fill="#ffffff" stroke="#000000" stroke-width="0.4" stroke-linejoin="round"/>
+  <rect x="8" y="13.5" width="4" height="1" fill="#404040"/>
+  <rect x="6.5" y="14.5" width="7" height="1" fill="#808080"/>
+</svg>

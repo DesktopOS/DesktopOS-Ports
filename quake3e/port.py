@@ -10,6 +10,17 @@ ARCHITECTURES = ["x86_64"]
 # A window drawn on the GPU, sound through the Audio service, and the network for multiplayer.
 USES = ["windows", "devices:gpu", "audio", "network"]
 
+# The launcher's row, with the icon from icons.json.
+APPLICATION = {
+    "launch": [
+        {
+            "name": "Quake 3",
+            "keywords": ["quake3", "quake iii arena", "game", "shooter", "fps"],
+            "icon": "quake3",
+        }
+    ],
+}
+
 
 def build(port):
     port.meson(options={"upstream": str(port.source)})

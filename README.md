@@ -23,6 +23,7 @@ external/<upstream>             one submodule per upstream, never modified
 <port>/port.py                  the recipe: how to build and stage the port
 <port>/patches/*.patch          changes to upstream, applied to a copy
 <port>/src/                     DesktopOS-specific code, such as Doom's adapter
+<port>/icons.json, icons/       the bundle's icon set: its manifest and SVGs
 <port>/meson.build              only when upstream's build cannot be used
 <port>/README.md                the port, and the OS commit it last built and ran against
 build/source/<port>/            the patched copy of upstream
@@ -92,7 +93,8 @@ a patch that no longer applies.
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, `BUNDLE`, the bundle's name,
 `USES`, the services the program opens beyond the OS's baseline (optional; see
-[declared use](../DesktopOS/library/loader.md#declared-use)), `ARCHITECTURES`, the
+[declared use](../DesktopOS/library/loader.md#declared-use)), `APPLICATION`, its
+[launcher entries](#launcher-entries), `ARCHITECTURES`, the
 architectures it is built for (optional; every one by default, and `--arch all` and `--all`
 skip the others), and `build(port)`. `port`
 provides:
@@ -106,8 +108,8 @@ provides:
   changes clear this dependency build, as they do the port build.
 - `port.stage(program, libraries=[...], shadows=[...], files={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
-  `Libraries` under its soname, and a `Manifest.json` declaring `USES` when it is not
-  empty. A library whose soname the SDK exports would replace the
+  `Libraries` under its soname, a `Manifest.json` declaring `USES` and `APPLICATION`
+  when either is not empty, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
   `files` maps bundle-relative paths to source files for data or license notices.
 
@@ -115,3 +117,24 @@ Upstream's build system comes first. A Meson or CMake project configures with th
 cross or toolchain file unchanged, and autotools or a plain Makefile takes
 `CC=desktop-cc`. A recipe writes its own `meson.build` only when upstream's build cannot
 be driven that way, as DoomGeneric's cannot. `ports.py` wraps Meson builds and CMake dependency builds.
+
+## Launcher entries
+
+The desktop's launcher lists a bundle only through the `application` section of its
+`Manifest.json` ([launcher.md](../DesktopOS/apps/shell/launcher.md#application-entries)),
+and draws each row, and the caption of each of the program's windows, with an icon from
+the bundle's own `Icons.icons`. A port gives both:
+
+- `APPLICATION` in `port.py` is that section, such as
+  `{"launch": [{"name": "Doom", "keywords": ["game"], "icon": "doom"}]}`. Every recipe
+  declares it; one whose program the launcher should not list declares `None`. Staging
+  fails when it is missing, malformed, or names an icon `icons.json` does not hold. The
+  OS's parser is stricter (lengths, counts, control characters), and a bundle it rejects
+  still runs but is not listed, with the reason in the log.
+- `icons.json` beside it, with the SVGs in `icons/`, is an icon set manifest in the
+  format of the OS's [icons/README.md](../DesktopOS/icons/README.md#manifest), compiled
+  at staging with the SDK's `share/mkicons.py`
+  ([sdk.md](../DesktopOS/library/sdk.md#bundle-icons)). Draw on a 16-unit `viewBox`, the
+  size the launcher draws, in the classic colors of the system's own app icons in
+  `../DesktopOS/icons/apps`, outlined or on a dark ground so it holds on a light face or
+  a dark one.

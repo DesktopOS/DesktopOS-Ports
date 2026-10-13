@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A ring with a nail driven down through it, after the Quake mark, in rust on a dark disc so it
+       holds on a light face or a dark one. -->
+  <circle cx="8" cy="8" r="7.5" fill="#2a1a12"/>
+  <path d="M3.4 4.2 A5.5 5.5 0 1 0 12.6 4.2" fill="none" stroke="#c8622a" stroke-width="1.8"/>
+  <path d="M5 2.5 H11 L9 4 H7 Z" fill="#c8622a"/>
+  <path d="M7 4 H9 V11 L8 14.5 L7 11 Z" fill="#c8622a"/>
+</svg>

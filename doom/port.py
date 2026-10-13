@@ -6,6 +6,11 @@ BUNDLE = "Doom"
 # A window, and sound and music through the Audio service.
 USES = ["windows", "audio"]
 
+# The launcher's row, with the icon from icons.json.
+APPLICATION = {
+    "launch": [{"name": "Doom", "keywords": ["game", "shooter", "fps", "wad"], "icon": "doom"}],
+}
+
 
 def build(port):
     adlmidi = port.directory.parent / "external" / "libadlmidi"

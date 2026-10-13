@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A one-eyed demon after Doom's cacodemon: a red head with horns, a green eye and a fanged mouth,
+       outlined dark so it holds on a light face or a dark one. -->
+  <path d="M3 5.5 L1.5 1 L5.5 3.5 Z" fill="#401010"/>
+  <path d="M13 5.5 L14.5 1 L10.5 3.5 Z" fill="#401010"/>
+  <circle cx="8" cy="8.75" r="6.75" fill="#401010"/>
+  <circle cx="8" cy="8.75" r="5.75" fill="#c02020"/>
+  <circle cx="8" cy="7" r="2.25" fill="#ffffff"/>
+  <circle cx="8" cy="7" r="1.25" fill="#30b030"/>
+  <circle cx="8" cy="7" r="0.5" fill="#000000"/>
+  <path d="M4.5 10.5 H11.5 L10.5 13 H5.5 Z" fill="#401010"/>
+  <path d="M5.5 10.5 L6.25 12 L7 10.5 Z M9 10.5 L9.75 12 L10.5 10.5 Z" fill="#ffffff"/>
+</svg>

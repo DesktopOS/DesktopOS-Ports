@@ -6,6 +6,11 @@ BUNDLE = "VNC"
 # Sockets, and a window.
 USES = ["network", "windows"]
 
+# The launcher's row, with the icon from icons.json. The window asks for the server.
+APPLICATION = {
+    "launch": [{"name": "VNC", "keywords": ["remote desktop", "screen sharing", "viewer"], "icon": "vnc"}],
+}
+
 
 def build(port):
     # The client and server libraries, statically, with the SDK's zlib, libjpeg-turbo and OpenSSL. Every

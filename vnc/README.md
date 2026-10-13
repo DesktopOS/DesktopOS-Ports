@@ -14,7 +14,9 @@ clipboard, and the window's size.
 ```
 
 stages `out/<arch>/VNC/VNC` with a `Manifest.json` declaring `network` and `windows`, the
-services it opens beyond the baseline (see `USES` in [port.py](port.py)). For a QEMU run,
+services it opens beyond the baseline (see `USES` in [port.py](port.py)), its launcher entry
+(`APPLICATION`), and `Icons.icons`, compiled from [icons/vnc.svg](icons/vnc.svg), a screen showing
+another screen. For a QEMU run,
 with the machine stopped, `./ports.py install vnc` puts it in the production build's data
 volume.
 
@@ -44,7 +46,7 @@ The bundle includes upstream's GPL license text in `Licenses/`.
 
 ## Running
 
-From the panel, type `VNC` and press Enter. The window asks for a server: a host, or a
+Open the launcher (Super+Space), type `VNC` and press Enter, or choose it under **Apps**. The window asks for a server: a host, or a
 host followed by a number after a colon. A number below 5900 is a display, adding 5900;
 any other is a port; without one the port is 5900. `host::port` is not understood. If the
 connection fails or later ends, the form comes back with the reason and the host.
@@ -143,6 +145,10 @@ Input:
   dropped.
 
 ## Testing
+
+On 2026-10-13 the port built for both architectures against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a production
+aarch64 QEMU run of that tree, the launcher's **Apps** listed VNC with its icon, and choosing it
+opened the form, with the icon in the window's caption. x86_64 was built but not launched.
 
 On 2026-10-13 the port built for both architectures against SDKs exported from OS commit
 `b472fde4`, whose builtins add `__clear_cache`. It was not run against that commit.

@@ -229,8 +229,9 @@ class Port:
         files: dict[str, Path] | None = None,
     ) -> None:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
-        `libraries` in its Libraries directory under its soname, and a Manifest.json declaring the recipe's
-        USES, the services the program opens beyond the OS's baseline. A library whose soname the SDK
+        `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
+        USES, the services the program opens beyond the OS's baseline, and its APPLICATION, its launcher
+        entries, and Icons.icons compiled from the port's icons.json. A library whose soname the SDK
         exports would replace the system's copy in this bundle, so it is refused unless `shadows` names
         it."""
         staged = self.bundle.with_name(self.bundle.name + ".new")
@@ -239,11 +240,17 @@ class Port:
         shutil.copyfile(self.build / program, staged / self.bundle.name)
         (staged / self.bundle.name).chmod(0o755)
 
-        # Without one the program may open only the baseline, which is the same as declaring nothing.
-        uses = list(getattr(self.recipe, "USES", []))
-        if uses:
-            manifest = {"program": self.bundle.name, "uses": uses}
+        # Without one the program may open only the baseline and is not in the launcher, the same as
+        # declaring nothing.
+        manifest = {"program": self.bundle.name}
+        if uses := list(getattr(self.recipe, "USES", [])):
+            manifest["uses"] = uses
+        if application := self.application():
+            manifest["application"] = application
+        if len(manifest) > 1:
             (staged / "Manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        if (self.directory / "icons.json").is_file():
+            self.icons(staged / "Icons.icons")
 
         exported = self.sdk.exports()
         for library in libraries:
@@ -264,6 +271,42 @@ class Port:
         shutil.rmtree(self.bundle, ignore_errors=True)
         staged.rename(self.bundle)
         print(f"ports: staged {self.bundle.relative_to(ROOT)} against {self.sdk.description['commit']}")
+
+    def application(self) -> dict | None:
+        """The recipe's APPLICATION, the manifest's launcher entries, checked for what the OS's parser
+        would leave the bundle unlisted over and for icons the port's icons.json does not hold. Every
+        recipe declares it, as None for a program the launcher should not list, so a port is not left
+        out by omission."""
+        if not hasattr(self.recipe, "APPLICATION"):
+            fail(f"{self.name}/port.py declares no APPLICATION; see README.md#launcher-entries")
+        application = self.recipe.APPLICATION
+        if application is None:
+            return None
+        launch = application.get("launch") if isinstance(application, dict) else None
+        if set(application) != {"launch"} or not isinstance(launch, list) or not launch:
+            fail(f"{self.name}: APPLICATION is {{'launch': [entries]}}")
+        icons = self.directory / "icons.json"
+        held = set(json.loads(icons.read_text())["icons"]) if icons.is_file() else set()
+        names = set()
+        for entry in launch:
+            if not isinstance(entry, dict) or not isinstance(entry.get("name"), str) or not entry["name"]:
+                fail(f"{self.name}: every launch entry has a name")
+            if unknown := set(entry) - {"name", "arguments", "keywords", "icon"}:
+                fail(f"{self.name}: launch entry {entry['name']} has unknown keys {sorted(unknown)}")
+            if entry["name"] in names:
+                fail(f"{self.name}: two launch entries are named {entry['name']}")
+            names.add(entry["name"])
+            if "icon" in entry and entry["icon"] not in held:
+                fail(f"{self.name}: {entry['name']}'s icon {entry['icon']} is not in {self.name}/icons.json")
+        return application
+
+    def icons(self, output: Path) -> None:
+        """Compiles the port's icons.json, in the format of the OS's icons/README.md, into the bundle's
+        icon set with the SDK's compiler."""
+        compiler = self.sdk.path / "share" / "mkicons.py"
+        if not compiler.is_file():
+            fail(f"{self.sdk.path} has no share/mkicons.py; export the SDK again")
+        run([sys.executable, "-I", compiler, "--manifest", self.directory / "icons.json", "--output", output])
 
 
 def sdk_for(options: argparse.Namespace, architecture: str) -> SDK:

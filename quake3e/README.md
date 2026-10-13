@@ -16,7 +16,9 @@ dedicated server anywhere, since a server draws nothing.
 ```
 
 stages `out/x86_64/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
-`audio` and `network` (see `USES` in [port.py](port.py)). `devices:gpu` is how a program reaches
+`audio` and `network` (see `USES` in [port.py](port.py)), its launcher entry, `Quake 3`
+(`APPLICATION`), and `Icons.icons`, compiled from [icons/quake3.svg](icons/quake3.svg), a ring with
+a nail through it after the Quake mark. `devices:gpu` is how a program reaches
 a GPU to draw with; bundles may declare it and no other device access
 ([application bundles](../../DesktopOS/library/loader.md#application-bundles)). `ARCHITECTURES`
 in the recipe limits it to x86_64, so `--arch all` and `--all` skip aarch64. Copying the `Quake3`
@@ -62,7 +64,8 @@ volume under `/Volumes` should work; it has not been tried.
 
 ## Running
 
-From the panel, type `Quake3` and press Enter. zsh does not search bundles, so from Terminal the
+Open the launcher (Super+Space), type `Quake` and press Enter, or choose **Quake 3** under
+**Apps**. zsh does not search bundles, so from Terminal the
 program is named by path, and takes Quake3e's usual `+set` and `+` commands:
 
 ```sh
@@ -169,6 +172,10 @@ GPU the port can draw with.
 
 On 2026-10-13, `./ports.py build --all --arch all` also passed against SDKs exported from OS
 commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been launched.
+
+On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
+production x86_64 QEMU run of that tree, typing `quake` in the launcher offered **Quake 3** with its
+icon. It was not launched, so its caption's icon has not been seen.
 
 Drawing past the first frames, input, capture, resizing, the clipboard and sound have not been
 run. Nothing has been played. `./ports.py test quake3e` has no host checks to run.
