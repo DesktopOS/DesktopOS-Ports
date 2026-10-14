@@ -199,7 +199,9 @@ class Port:
             previous = {}
         current = {"sdk": str(self.sdk.path), "fingerprint": self.sdk.fingerprint()}
 
-        configured = (self.build / "build.ninja").is_file() and previous.get("sdk") == current["sdk"]
+        # A new export starts the build over, as the CMake builds above do: Meson keeps pkg-config's
+        # answers across a reconfigure, so a library the SDK no longer has would stay on the link line.
+        configured = (self.build / "build.ninja").is_file() and previous == current
         if not configured:
             shutil.rmtree(self.build, ignore_errors=True)
             run(
@@ -213,8 +215,6 @@ class Port:
                     source,
                 ]
             )
-        elif previous.get("fingerprint") != current["fingerprint"]:
-            run([find("ninja"), "-C", self.build, "-t", "clean"])
 
         if configured and options:
             run([find("meson"), "configure", *[f"-D{key}={value}" for key, value in options.items()], self.build])
