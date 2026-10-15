@@ -106,12 +106,15 @@ provides:
 - `port.cmake(source, name, options=...)` builds an upstream CMake dependency with
   the SDK toolchain in `build/<arch>/<port>-<name>/` and returns that directory. SDK
   changes clear this dependency build, as they do the port build.
-- `port.stage(program, libraries=[...], shadows=[...], files={...})` writes the bundle: `program`, a
+- `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
   `Libraries` under its soname, a `Manifest.json` declaring `USES` and `APPLICATION`
   when either is not empty, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
-  `files` maps bundle-relative paths to source files for data or license notices.
+  `files` maps bundle-relative paths to source files for data, license notices or other
+  programs, copied with their modes, and `links` maps bundle-relative paths to symbolic link
+  targets, relative to the link and inside the bundle. A bundle with links runs only from a
+  volume that holds them, which FAT does not.
 
 Upstream's build system comes first. A Meson or CMake project configures with the SDK's
 cross or toolchain file unchanged, and autotools or a plain Makefile takes

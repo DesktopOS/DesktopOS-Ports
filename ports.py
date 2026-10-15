@@ -118,6 +118,14 @@ def patched(name: str, module: ModuleType) -> Path:
     return copy
 
 
+def inside(name: str) -> Path:
+    """A bundle-relative path, refused if it is absolute or climbs out of the bundle."""
+    relative = Path(name)
+    if relative.is_absolute() or ".." in relative.parts:
+        fail(f"bundle file must have a relative path: {name}")
+    return relative
+
+
 class SDK:
     def __init__(self, path: Path) -> None:
         self.path = path.resolve()
@@ -227,13 +235,15 @@ class Port:
         libraries: list[str] = (),
         shadows: list[str] = (),
         files: dict[str, Path] | None = None,
+        links: dict[str, str] | None = None,
     ) -> None:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
         USES, the services the program opens beyond the OS's baseline, and its APPLICATION, its launcher
         entries, and Icons.icons compiled from the port's icons.json. A library whose soname the SDK
         exports would replace the system's copy in this bundle, so it is refused unless `shadows` names
-        it."""
+        it. `files` are copied in with their modes, and `links` are symbolic links, each naming a
+        target relative to the link that stays inside the bundle."""
         staged = self.bundle.with_name(self.bundle.name + ".new")
         shutil.rmtree(staged, ignore_errors=True)
         staged.mkdir(parents=True)
@@ -261,12 +271,18 @@ class Port:
             shutil.copyfile(self.build / library, staged / "Libraries" / soname)
 
         for name, source in (files or {}).items():
-            relative = Path(name)
-            if relative.is_absolute() or ".." in relative.parts:
-                fail(f"bundle file must have a relative path: {name}")
-            destination = staged / relative
+            destination = staged / inside(name)
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, destination)
+            shutil.copymode(source, destination)
+
+        for name, target in (links or {}).items():
+            link = inside(name)
+            resolved = os.path.normpath(link.parent / target)
+            if Path(target).is_absolute() or resolved.startswith(".."):
+                fail(f"bundle link {name} must name a target inside the bundle: {target}")
+            (staged / link).parent.mkdir(parents=True, exist_ok=True)
+            (staged / link).symlink_to(target)
 
         shutil.rmtree(self.bundle, ignore_errors=True)
         staged.rename(self.bundle)
