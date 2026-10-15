@@ -12,6 +12,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | Port | Bundle | Upstream |
 |---|---|---|
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
+| [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 

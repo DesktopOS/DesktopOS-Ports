@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 15 Oct 2026 13:37:38 -0400
+Subject: [PATCH 2/2] Start children with posix_spawn() where there is no
+ fork()
+
+With NO_FORK, start_command() starts the child with posix_spawn(), its
+standard streams arranged with file actions as the forked child arranges
+them and its directory with a chdir action. The system starts only ELF
+images, so anything else is given to the shell, as a file execve()
+refuses with ENOEXEC is. The shell is started as "sh", which makes zsh
+emulate one.
+
+sane_execvp() runs the program to its end and exits with its status, as
+Git for Windows does, since no process can become another.
+---
+ run-command.c | 139 +++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 138 insertions(+), 1 deletion(-)
+
+diff --git a/run-command.c b/run-command.c
+index ce84db8..24d7ef7 100644
+--- a/run-command.c
++++ b/run-command.c
+@@ -2,6 +2,7 @@
+ 
+ #include "git-compat-util.h"
+ #include "run-command.h"
++#include "abspath.h"
+ #include "environment.h"
+ #include "exec-cmd.h"
+ #include "gettext.h"
+@@ -18,6 +19,10 @@
+ #include "packfile.h"
+ #include "compat/nonblock.h"
+ 
++#ifdef NO_FORK
++#include <spawn.h>
++#endif
++
+ void child_process_init(struct child_process *child)
+ {
+ 	struct child_process blank = CHILD_PROCESS_INIT;
+@@ -231,6 +236,24 @@ int exists_in_PATH(const char *command)
+ 
+ int sane_execvp(const char *file, char * const argv[])
+ {
++#ifdef NO_FORK
++	/*
++	 * A process cannot become another program here, so the program is
++	 * run to its end and its exit status becomes this process's, as Git
++	 * for Windows does in mingw_execvp(). Failing to start it fails like
++	 * execvp() would.
++	 */
++	struct child_process cmd = CHILD_PROCESS_INIT;
++	int status;
++
++	strvec_push(&cmd.args, file);
++	strvec_pushv(&cmd.args, (const char **)argv + 1);
++	cmd.silent_exec_failure = 1;
++	status = run_command(&cmd);
++	if (status < 0)
++		return -1;
++	exit(status);
++#else
+ #ifndef GIT_WINDOWS_NATIVE
+ 	/*
+ 	 * execvp() doesn't return, so we all we can do is tell trace2
+@@ -272,6 +295,7 @@ int sane_execvp(const char *file, char * const argv[])
+ 	else if (errno == ENOTDIR && !strchr(file, '/'))
+ 		errno = ENOENT;
+ 	return -1;
++#endif /* NO_FORK */
+ }
+ 
+ char *git_shell_path(void)
+@@ -309,6 +333,7 @@ static const char **prepare_shell_cmd(struct strvec *out, const char **argv)
+ }
+ 
+ #ifndef GIT_WINDOWS_NATIVE
++#ifndef NO_FORK
+ static int child_notifier = -1;
+ 
+ enum child_errcode {
+@@ -406,6 +431,7 @@ static void child_err_spew(struct child_process *cmd, struct child_err *cerr)
+ 	}
+ 	set_error_routine(old_errfn);
+ }
++#endif /* NO_FORK */
+ 
+ static int prepare_cmd(struct strvec *out, const struct child_process *cmd)
+ {
+@@ -496,6 +522,7 @@ static char **prep_childenv(const char *const *deltaenv)
+ 	return childenv;
+ }
+ 
++#ifndef NO_FORK
+ struct atfork_state {
+ #ifndef NO_PTHREADS
+ 	int cs;
+@@ -545,6 +572,28 @@ static void atfork_parent(struct atfork_state *as)
+ 		"restoring signal mask");
+ #endif
+ }
++#endif /* NO_FORK */
++
++#ifdef NO_FORK
++/*
++ * Whether the system can start the file itself: it starts ELF images only.
++ * Anything else is a script for the shell, as a file execve() refuses with
++ * ENOEXEC is elsewhere. One that cannot be read is left for posix_spawn() to
++ * report on.
++ */
++static int is_elf_image(const char *path)
++{
++	char magic[4];
++	ssize_t got;
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++
++	if (fd < 0)
++		return 1;
++	got = read_in_full(fd, magic, sizeof(magic));
++	close(fd);
++	return got == sizeof(magic) && !memcmp(magic, "\177ELF", 4);
++}
++#endif /* NO_FORK */
+ 
+ #endif /* GIT_WINDOWS_NATIVE */
+ 
+@@ -745,7 +794,95 @@ int start_command(struct child_process *cmd)
+ 	if (cmd->odb_to_close)
+ 		odb_close(cmd->odb_to_close);
+ 
+-#ifndef GIT_WINDOWS_NATIVE
++#ifdef NO_FORK
++{
++	/*
++	 * Without fork(), the child is started with posix_spawn(): its
++	 * standard streams are arranged with file actions as the forked child
++	 * below arranges them, and its directory with a chdir action.
++	 */
++	posix_spawn_file_actions_t actions;
++	struct strvec argv = STRVEC_INIT;
++	struct strvec spawned = STRVEC_INIT;
++	const char **program;
++	char **childenv;
++	int null_fd = -1;
++	int err;
++
++	if (prepare_cmd(&argv, cmd) < 0) {
++		failed_errno = errno;
++		cmd->pid = -1;
++		if (!cmd->silent_exec_failure)
++			error_errno("cannot run %s", cmd->args.v[0]);
++		goto end_of_spawn;
++	}
++
++	/*
++	 * A script is run by the shell prepare_cmd() put first. The shell is
++	 * started under the name "sh", as it is where /bin/sh is a link to
++	 * it, since that is what makes zsh emulate sh.
++	 */
++	program = is_elf_image(argv.v[1]) ? argv.v + 1 : argv.v;
++	strvec_push(&spawned, strcmp(program[0], SHELL_PATH) ? program[0] : "sh");
++	strvec_pushv(&spawned, program + 1);
++	trace_argv_printf(program, "trace: start_command:");
++
++	if (cmd->no_stdin || cmd->no_stdout || cmd->no_stderr)
++		null_fd = xopen("/dev/null", O_RDWR | O_CLOEXEC);
++
++	posix_spawn_file_actions_init(&actions);
++	if (cmd->no_stdin)
++		posix_spawn_file_actions_adddup2(&actions, null_fd, 0);
++	else if (need_in)
++		posix_spawn_file_actions_adddup2(&actions, fdin[0], 0);
++	else if (cmd->in)
++		posix_spawn_file_actions_adddup2(&actions, cmd->in, 0);
++
++	if (cmd->no_stderr)
++		posix_spawn_file_actions_adddup2(&actions, null_fd, 2);
++	else if (need_err)
++		posix_spawn_file_actions_adddup2(&actions, fderr[1], 2);
++	else if (cmd->err > 1)
++		posix_spawn_file_actions_adddup2(&actions, cmd->err, 2);
++
++	if (cmd->no_stdout)
++		posix_spawn_file_actions_adddup2(&actions, null_fd, 1);
++	else if (cmd->stdout_to_stderr)
++		posix_spawn_file_actions_adddup2(&actions, 2, 1);
++	else if (need_out)
++		posix_spawn_file_actions_adddup2(&actions, fdout[1], 1);
++	else if (cmd->out > 1)
++		posix_spawn_file_actions_adddup2(&actions, cmd->out, 1);
++
++	if (cmd->dir)
++		posix_spawn_file_actions_addchdir(&actions, cmd->dir);
++
++	childenv = prep_childenv(cmd->env.v);
++	err = posix_spawn(&cmd->pid, program[0], &actions, NULL,
++			  (char *const *)spawned.v, childenv);
++	posix_spawn_file_actions_destroy(&actions);
++	if (err) {
++		failed_errno = err;
++		cmd->pid = -1;
++		errno = err;
++		if (cmd->dir && !is_directory(cmd->dir))
++			error_errno("exec '%s': cd to '%s' failed",
++				    cmd->args.v[0], cmd->dir);
++		else if (!cmd->silent_exec_failure || err != ENOENT)
++			error_errno("cannot exec '%s'", cmd->args.v[0]);
++	} else if (cmd->clean_on_exit) {
++		mark_child_for_cleanup(cmd->pid, cmd);
++	}
++
++	if (null_fd >= 0)
++		close(null_fd);
++	strvec_clear(&spawned);
++	strvec_clear(&argv);
++	free(childenv);
++}
++end_of_spawn:
++
++#elif !defined(GIT_WINDOWS_NATIVE)
+ {
+ 	int notify_pipe[2];
+ 	int null_fd = -1;

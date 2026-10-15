@@ -1,0 +1,176 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 15 Oct 2026 13:35:53 -0400
+Subject: [PATCH 1/2] Find a DesktopOS bundle's files from the program's path
+
+DesktopOS has no /bin, no fork() and no exec(). Its shell is zsh at
+/Desktop/Apps/zsh. A program learns the path it was started by from
+AT_EXECFN, and a bundle's program sits at the top of the bundle, so the
+runtime prefix is the program's directory unless the program was started
+from the exec path.
+---
+ exec-cmd.c            | 40 ++++++++++++++++++++++++++++++++++++++++
+ meson.build           | 30 ++++++++++++++++++++++++++++--
+ templates/meson.build |  2 +-
+ 3 files changed, 69 insertions(+), 3 deletions(-)
+
+diff --git a/exec-cmd.c b/exec-cmd.c
+index 507e67d..d70625f 100644
+--- a/exec-cmd.c
++++ b/exec-cmd.c
+@@ -15,6 +15,10 @@
+ #include <mach-o/dyld.h>
+ #endif
+ 
++#if defined(HAVE_AUXV_EXECFN)
++#include <sys/auxv.h>
++#endif
++
+ #if defined(HAVE_BSD_KERN_PROC_SYSCTL)
+ #include <sys/param.h>
+ #include <sys/types.h>
+@@ -50,6 +54,15 @@ static const char *system_prefix(void)
+ 	assert(executable_dirname);
+ 	assert(is_absolute_path(executable_dirname));
+ 
++#ifdef RUNTIME_PREFIX_EXECUTABLE_DIR
++	/*
++	 * The program is at the top of its installation, as in a DesktopOS
++	 * bundle, unless it was started from the exec path.
++	 */
++	if (!prefix &&
++	    !(prefix = strip_path_suffix(executable_dirname, GIT_EXEC_PATH)))
++		prefix = executable_dirname;
++#else
+ 	if (!prefix &&
+ 	    !(prefix = strip_path_suffix(executable_dirname, GIT_EXEC_PATH)) &&
+ 	    !(prefix = strip_path_suffix(executable_dirname, BINDIR)) &&
+@@ -59,6 +72,7 @@ static const char *system_prefix(void)
+ 				"but prefix computation failed.  "
+ 				"Using static fallback '%s'.\n", prefix);
+ 	}
++#endif
+ 	return prefix;
+ }
+ 
+@@ -102,6 +116,28 @@ static int git_get_exec_path_procfs(struct strbuf *buf)
+ }
+ #endif /* PROCFS_EXECUTABLE_PATH */
+ 
++#ifdef HAVE_AUXV_EXECFN
++/*
++ * Resolves the executable path from AT_EXECFN in the auxiliary vector, the
++ * path the program was started by, if it is absolute.
++ *
++ * Returns 0 on success, -1 on failure.
++ */
++static int git_get_exec_path_auxv(struct strbuf *buf)
++{
++	const char *path = (const char *)getauxval(AT_EXECFN);
++
++	if (path && is_absolute_path(path)) {
++		trace_printf(
++			"trace: resolved executable path from AT_EXECFN: %s\n",
++			path);
++		strbuf_addstr(buf, path);
++		return 0;
++	}
++	return -1;
++}
++#endif /* HAVE_AUXV_EXECFN */
++
+ #ifdef HAVE_BSD_KERN_PROC_SYSCTL
+ /*
+  * Resolves the executable path using KERN_PROC_PATHNAME BSD sysctl.
+@@ -209,6 +245,10 @@ static int git_get_exec_path(struct strbuf *buf, const char *argv0)
+ 	 * after the first successful method.
+ 	 */
+ 	if (
++#ifdef HAVE_AUXV_EXECFN
++		git_get_exec_path_auxv(buf) &&
++#endif /* HAVE_AUXV_EXECFN */
++
+ #ifdef HAVE_BSD_KERN_PROC_SYSCTL
+ 		git_get_exec_path_bsd_sysctl(buf) &&
+ #endif /* HAVE_BSD_KERN_PROC_SYSCTL */
+diff --git a/meson.build b/meson.build
+index 0a95d90..5f1ec22 100644
+--- a/meson.build
++++ b/meson.build
+@@ -264,6 +264,14 @@ wish = find_program('wish', required: get_option('git_gui').enabled() or get_opt
+ # Makefile. This lookup can be overridden via `program_path`.
+ target_shell = find_program('/bin/sh', 'sh', dirs: program_path, native: false)
+ 
++# DesktopOS has no /bin. Its shell is zsh, which run-command.c starts under
++# the name "sh" so that it emulates one.
++if host_machine.system() == 'desktopos'
++  target_shell_path = '/Desktop/Apps/zsh'
++else
++  target_shell_path = fs.as_posix(target_shell.full_path())
++endif
++
+ # Sanity-check that programs required for the build exist.
+ foreach tool : ['cat', 'cut', 'grep', 'sort', 'tr', 'uname']
+   find_program(tool, dirs: program_path, native: true)
+@@ -819,7 +827,7 @@ libgit_c_args = [
+   '-DGIT_LOCALE_PATH="' + get_option('localedir') + '"',
+   '-DGIT_MAN_PATH="' + get_option('mandir') + '"',
+   '-DPAGER_ENV="' + get_option('pager_environment') + '"',
+-  '-DSHELL_PATH="' + fs.as_posix(target_shell.full_path()) + '"',
++  '-DSHELL_PATH="' + target_shell_path + '"',
+ ]
+ 
+ system_attributes = get_option('gitattributes')
+@@ -1351,6 +1359,15 @@ elif host_machine.system() == 'windows'
+   endif
+ endif
+ 
++# DesktopOS starts programs with posix_spawn(), and has neither fork() nor
++# exec(), so nothing can daemonize.
++if host_machine.system() == 'desktopos'
++  libgit_c_args += [
++    '-DNO_FORK',
++    '-DNO_POSIX_GOODIES',
++  ]
++endif
++
+ if host_machine.system() == 'linux'
+   compat_sources += 'compat/linux/procinfo.c'
+ elif host_machine.system() == 'windows'
+@@ -1739,6 +1756,15 @@ if get_option('runtime_prefix')
+     libgit_c_args += '-DHAVE_NS_GET_EXECUTABLE_PATH'
+   endif
+ 
++  # A DesktopOS program learns the path it was started by from AT_EXECFN, and
++  # sits at the top of its bundle.
++  if host_machine.system() == 'desktopos'
++    libgit_c_args += [
++      '-DHAVE_AUXV_EXECFN',
++      '-DRUNTIME_PREFIX_EXECUTABLE_DIR',
++    ]
++  endif
++
+   if host_machine.system() == 'linux'
+     libgit_c_args += '-DPROCFS_EXECUTABLE_PATH="/proc/self/exe' + '"'
+   elif host_machine.system() == 'openbsd'
+@@ -2316,7 +2342,7 @@ foreach key, value : {
+   'PAGER_ENV': get_option('pager_environment'),
+   'PERL_PATH': target_perl.found() ? target_perl.full_path() : '',
+   'PYTHON_PATH': target_python.found () ? target_python.full_path() : '',
+-  'SHELL_PATH': target_shell.full_path(),
++  'SHELL_PATH': target_shell_path,
+   'TAR': tar.full_path(),
+   'TEST_OUTPUT_DIRECTORY': test_output_directory,
+   'TEST_SHELL_PATH': shell.full_path(),
+diff --git a/templates/meson.build b/templates/meson.build
+index 02e6eeb..f117c87 100644
+--- a/templates/meson.build
++++ b/templates/meson.build
+@@ -1,6 +1,6 @@
+ template_config = configuration_data()
+ template_config.set('PERL_PATH', target_perl.found() ? fs.as_posix(target_perl.full_path()) : '')
+-template_config.set('SHELL_PATH', fs.as_posix(target_shell.full_path()))
++template_config.set('SHELL_PATH', target_shell_path)
+ template_config.set('GITWEBDIR', fs.as_posix(get_option('prefix') / get_option('datadir') / 'gitweb'))
+ 
+ configure_file(

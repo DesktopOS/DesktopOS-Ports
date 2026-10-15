@@ -10,3 +10,6 @@
 [submodule "external/quake3e"]
 	path = external/quake3e
 	url = https://github.com/ec-/quake3e.git
+[submodule "external/git"]
+	path = external/git
+	url = https://github.com/git/git.git

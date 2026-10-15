@@ -1,0 +1,115 @@
+# git
+
+This port builds [Git 2.56.0](../external/git), the command line, as the `git` bundle for
+aarch64 and x86_64, with upstream's own Meson build.
+
+## Building and installing
+
+```sh
+./ports.py build git --arch all
+```
+
+stages `out/<arch>/git`, laid out as upstream installs Git with the bundle as its prefix:
+
+```
+git/git                                  the program, every builtin command
+git/libexec/git-core/git                 links to ../../git, where Git starts itself
+git/libexec/git-core/git-upload-pack     and the builtins started by their dashed names
+git/libexec/git-core/git-receive-pack
+git/libexec/git-core/git-upload-archive
+git/libexec/git-core/git-remote-http     the HTTP, HTTPS and FTP remote helper (remote-curl)
+git/libexec/git-core/git-remote-https    links to git-remote-http, as are -ftp and -ftps
+git/share/git-core/templates/            what `git init` copies into a new repository
+git/Manifest.json                        declares `network`, for every program in the bundle
+git/Licenses/Git.txt
+```
+
+The links are symbolic, so the bundle runs from a desktopfs volume, not from FAT. For a QEMU
+run, with the machine stopped, `./ports.py install git` puts it in the production build's data
+volume as `/User/Apps/git`.
+
+[port.py](port.py) configures upstream's `meson.build` with the SDK's cross file and turns off
+everything the SDK does not export or the system cannot run: Rust, Perl, Python, gettext,
+iconv, PCRE2, Expat (so no `git http-push`), gitk, git-gui, gitweb, the tests and contrib. zlib,
+libcurl and OpenSSL come from the SDK. The runtime prefix is on, so Git finds its exec path and
+templates from where it was started. The default pager is toybox's `more` and the default editor
+toybox's `vi`.
+
+Two [patches](patches) change Git:
+
+- [Finding the bundle](patches/0001-Find-a-DesktopOS-bundle-s-files-from-the-program-s-p.patch):
+  for `host_machine.system() == 'desktopos'`, `meson.build` sets the shell to
+  `/Desktop/Apps/zsh` and defines `NO_FORK` and `NO_POSIX_GOODIES`. `exec-cmd.c` reads the
+  program's path from `AT_EXECFN`, and takes the program's own directory as the prefix unless it
+  was started from the exec path.
+- [Starting children](patches/0002-Start-children-with-posix_spawn-where-there-is-no-fo.patch):
+  with `NO_FORK`, `start_command()` starts each child with `posix_spawn()`, its standard streams
+  set with `dup2` actions and its directory with a `chdir` action. Only ELF images can be
+  started, so any other file, a hook script for instance, is run by the shell, as a file
+  `execve()` refuses with `ENOEXEC` is elsewhere. The shell is started under the name `sh`, which
+  makes zsh emulate one. `sane_execvp()`, which `git notes show` uses, runs the program to its end
+  and exits with its status, since no process can become another. `NO_POSIX_GOODIES` makes
+  `daemonize()` fail, so automatic maintenance runs in the foreground.
+
+## Running
+
+zsh does not search bundles, so put the bundle on the path, in `/Home/.zshrc` to keep it:
+
+```sh
+path=(/User/Apps/git $path)
+```
+
+Then `git` works from Terminal. Other programs should be able to start it as `git`, since the
+Loader resolves a bare name to `/User/Apps/git/git` first; that has not been tried. It has no launcher entry: `APPLICATION` is `None`, since a
+command run without arguments from the launcher would only print its usage.
+
+Git starts more Git as it works: `git` itself for subcommands, maintenance and aliases, the
+helpers in `libexec/git-core`, and zsh for hooks, shell aliases and the local transport. Every
+program in the bundle has the bundle's `network` grant.
+
+## Limitations
+
+- **No cross-directory rename.** desktopfs renames only within a directory
+  ([storage.md](../../DesktopOS/services/storage.md#metadata-and-images)). Pushing to a repository
+  on this machine fails, because `receive-pack` moves the pushed objects out of its quarantine
+  directory into `objects/`, and so does `git mv` into another directory. Pushing to a server
+  runs `receive-pack` there and is not affected.
+- **No shell scripts.** zsh here cannot fork, so subshells, command substitution and background
+  jobs fail in hooks and `!` aliases, and Git's own shell-script commands are not installed:
+  `git submodule`, `filter-branch`, `mergetool`, `difftool`, `quiltimport`, `request-pull`, and
+  the `octopus` and `resolve` merge strategies. The interpreter a script's `#!` names is ignored:
+  every script runs in zsh as `sh`.
+- **Not built:** commands written in Perl or Python (`send-email`, `svn`, `p4`), `http-push`,
+  `grep -P`, translations, and re-encoding of commit messages (no iconv).
+- **Signals.** Git cannot end its children, since `kill()` reaches only its own process; one Git
+  would end at exit runs to its end. Ctrl-C in Terminal ends the program without running its
+  handlers ([zsh](../../DesktopOS/ports/zsh/README.md#foreground-control)), so Git's cleanup does
+  not run and a lock file such as `.git/index.lock` can be left behind. Not tried.
+- No manual pages are installed; `git <command> -h` prints usage.
+
+## Testing
+
+On 2026-10-15, `./ports.py build --all --arch all` and `./ports.py test git --arch all` passed
+against SDKs exported from OS commit `9daba9e3`. `./ports.py test git` builds the port; it has no
+host checks (upstream's tests are off, and need a POSIX shell to run).
+
+The runs were the same day, against production builds of that commit in QEMU 11.1.1 with the
+usual user-mode network, started from `qemu-command.txt` with `-display none` and QMP, and driven
+by QMP keys and screenshots. A zsh script installed as `/Home/gittest.zsh` (not committed) was run
+from Terminal with its output written to a file, which was read back from `Data.img` with
+`mkdesktopfs.py --read`.
+
+- **aarch64**: `git --version` and `--exec-path` (`/User/Apps/git/libexec/git-core`);
+  `config --global`; `init`; `add`, `commit -m`, `diff`, `status --short`, `log`; `switch -c`
+  and a fast-forward `merge`; a `pre-commit` hook ran in the work tree, and one exiting 1
+  refused the commit; a `!` alias and a plain alias; `notes add` and `notes show`; `clone` of a
+  local repository; `gc` and `fsck`; `clone` of `https://github.com/octocat/Hello-World.git`;
+  `fetch` and `pull` with a merge from the local clone's origin; `stash` and `stash pop`;
+  `rebase`; `mv` within a directory. Interactively: `log` in color, `help -a` paged by `more`
+  and left with `q`, and `commit` without `-m` opening `vi`, whose message was committed. Pushing
+  to the local repository and `mv` into a subdirectory failed with `EXDEV`, and `submodule` is
+  not a command, as described above.
+- **x86_64**, which QEMU emulates: the same script, with the same results. The interactive
+  checks were not repeated.
+
+Not tried: SSH remotes, pushing to a server, credential helpers, and anything large.
