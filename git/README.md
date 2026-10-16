@@ -69,11 +69,6 @@ program in the bundle has the bundle's `network` grant.
 
 ## Limitations
 
-- **No cross-directory rename.** desktopfs renames only within a directory
-  ([storage.md](../../DesktopOS/services/storage.md#metadata-and-images)). Pushing to a repository
-  on this machine fails, because `receive-pack` moves the pushed objects out of its quarantine
-  directory into `objects/`, and so does `git mv` into another directory. Pushing to a server
-  runs `receive-pack` there and is not affected.
 - **No shell scripts.** zsh here cannot fork, so subshells, command substitution and background
   jobs fail in hooks and `!` aliases, and Git's own shell-script commands are not installed:
   `git submodule`, `filter-branch`, `mergetool`, `difftool`, `quiltimport`, `request-pull`, and
@@ -88,6 +83,15 @@ program in the bundle has the bundle's `network` grant.
 - No manual pages are installed; `git <command> -h` prints usage.
 
 ## Testing
+
+On 2026-10-16, against SDKs and production builds of OS commit `5181ebd2`, which moves names
+between directories ([files.md](../../DesktopOS/services/files.md#renaming-and-moving)):
+`./ports.py build --all --arch all` and `./ports.py test git --arch all` passed. In QEMU 11.1.2,
+started and driven as below with the output read from Terminal's screen, a zsh script pushed a
+commit from a repository in `/Home` to a bare repository beside it, ran `git mv a sub/a`,
+committed and pushed again, then cloned the bare repository. On aarch64 and x86_64 both pushes
+and `mv` succeeded, `fsck` of the bare repository found nothing, the clone held `sub/a` with a
+commit recording the rename, and the work tree was clean.
 
 On 2026-10-15, `./ports.py build --all --arch all` and `./ports.py test git --arch all` passed
 against SDKs exported from OS commit `9daba9e3`. `./ports.py test git` builds the port; it has no
@@ -106,9 +110,8 @@ from Terminal with its output written to a file, which was read back from `Data.
   local repository; `gc` and `fsck`; `clone` of `https://github.com/octocat/Hello-World.git`;
   `fetch` and `pull` with a merge from the local clone's origin; `stash` and `stash pop`;
   `rebase`; `mv` within a directory. Interactively: `log` in color, `help -a` paged by `more`
-  and left with `q`, and `commit` without `-m` opening `vi`, whose message was committed. Pushing
-  to the local repository and `mv` into a subdirectory failed with `EXDEV`, and `submodule` is
-  not a command, as described above.
+  and left with `q`, and `commit` without `-m` opening `vi`, whose message was committed.
+  `submodule` is not a command, as described above.
 - **x86_64**, which QEMU emulates: the same script, with the same results. The interactive
   checks were not repeated.
 
