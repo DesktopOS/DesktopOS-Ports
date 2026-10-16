@@ -21,7 +21,7 @@ int desktop_window_open(const char *title, int fullscreen);
 void desktop_window_size(int *width, int *height);
 
 // The channel VK_DESKTOP_window_surface takes, from Window.connect. Valid while the window is open.
-uint32_t desktop_window_surface(void);
+uint64_t desktop_window_surface(void);
 
 // Ends the window's thread and closes the window. The engine's exit calls it.
 void desktop_window_close(void);

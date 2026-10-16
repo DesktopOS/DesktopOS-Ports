@@ -212,9 +212,9 @@ public:
     *height = static_cast<int>(height_);
   }
 
-  uint32_t surface() {
+  uint64_t surface() {
     std::lock_guard lock(mutex_);
-    return static_cast<uint32_t>(static_cast<uint64_t>(surface_.handle()));
+    return static_cast<uint64_t>(surface_.handle());
   }
 
   int take(desktop_input *into, int capacity) {
@@ -667,7 +667,7 @@ extern "C" int desktop_window_open(const char *title, int fullscreen) {
   return thread()->open(title, fullscreen != 0) ? 0 : -1;
 }
 extern "C" void desktop_window_size(int *width, int *height) { thread()->size(width, height); }
-extern "C" uint32_t desktop_window_surface(void) { return thread()->surface(); }
+extern "C" uint64_t desktop_window_surface(void) { return thread()->surface(); }
 extern "C" void desktop_window_close(void) { thread()->close(); }
 extern "C" int desktop_window_input(desktop_input *events, int capacity) {
   return thread()->take(events, capacity);
