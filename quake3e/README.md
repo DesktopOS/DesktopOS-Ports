@@ -39,12 +39,15 @@ and sound, so the recipe has its own Meson build, and [src](src) replaces that l
 - [sound.cpp](src/sound.cpp) and [playback.cpp](src/playback.cpp), the latter Doom's, feed the
   engine's mixing ring to an Audio stream from a thread of its own.
 
-Four [patches](patches) change upstream: DesktopOS is named as a platform; game data and
+Five [patches](patches) change upstream: DesktopOS is named as a platform; game data and
 configuration are found in `$HOME/Quake3`; `__WORDSIZE`, which mlibc does not define, is
-defined, since the bytecode interpreter passes system call arguments by it; and the x86_64 JIT
+defined, since the bytecode interpreter passes system call arguments by it; the x86_64 JIT
 writes its code into `mmap`ed pages that `mprotect` makes executable, as on Linux, since the heap
-it uses otherwise is not executable. The program asks for an 8 MiB main stack, as upstream has on
-Linux, where the Loader's default is 1 MiB: some of the engine's frames are hundreds of KiB.
+it uses otherwise is not executable; and the Vulkan renderer's shutdown releases its resources
+only once it has a device, since a renderer that failed before making one would otherwise call
+`vkDeviceWaitIdle` before loading it and fault at address zero instead of reporting the error.
+The program asks for an 8 MiB main stack, as upstream has on Linux, where the Loader's default
+is 1 MiB: some of the engine's frames are hundreds of KiB.
 
 Downloads through libcurl, Ogg Vorbis music and the OpenGL renderers are not built. The bundle
 includes upstream's GPL license text in `Licenses/`.
@@ -182,6 +185,13 @@ commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been l
 On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
 production x86_64 QEMU run of that tree, typing `quake` in the launcher offered **Quake 3** with its
 icon. It was not launched, so its caption's icon has not been seen.
+
+On 2026-10-16, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
+`7ac5a3800507`, whose handles are 64 bits; the window surface's channel is passed with all of them.
+That build has not run on the AMD laptop, so the window surface has not been tried with it. In a
+production x86_64 QEMU run of that commit, with only a `default.cfg` and `+set fs_game x` to pass
+the pak checks, `/User/Apps/Quake3/Quake3` opened its window and exited with `Sys_Error:
+vkEnumeratePhysicalDevices returned VK_ERROR_INITIALIZATION_FAILED`, with no fault in the log.
 
 Drawing past the first frames, input, capture, resizing, the clipboard and sound have not been
 run. Nothing has been played. `./ports.py test quake3e` has no host checks to run.

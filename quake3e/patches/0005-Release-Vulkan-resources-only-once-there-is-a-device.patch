@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 16 Oct 2026 14:32:37 -0400
+Subject: [PATCH 5/5] Release Vulkan resources only once there is a device
+
+RE_Shutdown releases the renderer's resources whether or not vk_initialize
+got as far as creating a device. When it did not, as when no physical device
+can present, vkDeviceWaitIdle has not been loaded, and the call jumps to
+address zero instead of reaching the fatal error's report.
+---
+ code/renderervk/vk.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/code/renderervk/vk.c b/code/renderervk/vk.c
+index 3e30c02e..e65c15fd 100644
+--- a/code/renderervk/vk.c
++++ b/code/renderervk/vk.c
+@@ -4697,6 +4697,10 @@ void vk_queue_wait_idle( void )
+ void vk_release_resources( void ) {
+ 	int i, j;
+ 
++	if ( vk.device == VK_NULL_HANDLE ) { // initialization failed before creating a device
++		return;
++	}
++
+ 	vk_wait_idle();
+ 
+ 	for (i = 0; i < vk_world.num_image_chunks; i++)
