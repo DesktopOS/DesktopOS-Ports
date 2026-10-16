@@ -16,7 +16,8 @@ dedicated server anywhere, since a server draws nothing.
 ```
 
 stages `out/x86_64/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
-`audio` and `network` (see `USES` in [port.py](port.py)), its launcher entry, `Quake 3`
+`audio` and `network` (see `USES` in [port.py](port.py)), `jit` for the bytecode compiler (see
+[executable memory](../../DesktopOS/library/loader.md#executable-memory)), its launcher entry, `Quake 3`
 (`APPLICATION`), and `Icons.icons`, compiled from [icons/quake3.svg](icons/quake3.svg), a ring with
 a nail through it after the Quake mark. `devices:gpu` is how a program reaches
 a GPU to draw with; bundles may declare it and no other device access

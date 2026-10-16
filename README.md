@@ -94,7 +94,9 @@ a patch that no longer applies.
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, `BUNDLE`, the bundle's name,
 `USES`, the services the program opens beyond the OS's baseline (optional; see
-[declared use](../DesktopOS/library/loader.md#declared-use)), `APPLICATION`, its
+[declared use](../DesktopOS/library/loader.md#declared-use)), `JIT`, true for a program
+that makes memory executable, as a JIT compiler does (optional; see
+[executable memory](../DesktopOS/library/loader.md#executable-memory)), `APPLICATION`, its
 [launcher entries](#launcher-entries), `ARCHITECTURES`, the
 architectures it is built for (optional; every one by default, and `--arch all` and `--all`
 skip the others), and `build(port)`. `port`
@@ -109,8 +111,8 @@ provides:
   changes clear this dependency build, as they do the port build.
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
-  `Libraries` under its soname, a `Manifest.json` declaring `USES` and `APPLICATION`
-  when either is not empty, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
+  `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT` and
+  `APPLICATION` when any is given, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
   `files` maps bundle-relative paths to source files for data, license notices or other
   programs, copied with their modes, and `links` maps bundle-relative paths to symbolic link

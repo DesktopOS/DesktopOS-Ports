@@ -10,6 +10,9 @@ ARCHITECTURES = ["x86_64"]
 # A window drawn on the GPU, sound through the Audio service, and the network for multiplayer.
 USES = ["windows", "devices:gpu", "audio", "network"]
 
+# The x86_64 JIT compiles the game's bytecode into memory it then makes executable.
+JIT = True
+
 # The launcher's row, with the icon from icons.json.
 APPLICATION = {
     "launch": [
