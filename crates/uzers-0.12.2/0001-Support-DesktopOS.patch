@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 17 Oct 2026 10:18:35 -0400
+Subject: [PATCH] Support DesktopOS
+
+DesktopOS's C library gives passwd and group the fields Linux's does,
+so it takes the same unix module and extras.
+---
+ src/base.rs | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/src/base.rs b/src/base.rs
+index f56c2f4..9a35a97 100644
+--- a/src/base.rs
++++ b/src/base.rs
+@@ -1038,7 +1038,8 @@ pub mod os {
+         target_os = "solaris",
+         target_os = "illumos",
+         target_os = "haiku",
+-        target_os = "hurd"
++        target_os = "hurd",
++        target_os = "desktopos"
+     ))]
+     pub mod unix {
+         use std::ffi::{OsStr, OsString};
+@@ -1150,7 +1151,8 @@ pub mod os {
+             target_os = "solaris",
+             target_os = "illumos",
+             target_os = "haiku",
+-            target_os = "hurd"
++            target_os = "hurd",
++            target_os = "desktopos"
+         ))]
+         use super::super::User;
+ 
+@@ -1161,7 +1163,8 @@ pub mod os {
+             target_os = "solaris",
+             target_os = "illumos",
+             target_os = "haiku",
+-            target_os = "hurd"
++            target_os = "hurd",
++            target_os = "desktopos"
+         ))]
+         impl UserExt for User {
+             fn home_dir(&self) -> &Path {
+@@ -1359,7 +1362,8 @@ pub mod os {
+         target_os = "solaris",
+         target_os = "illumos",
+         target_os = "haiku",
+-        target_os = "hurd"
++        target_os = "hurd",
++        target_os = "desktopos"
+     ))]
+     pub type UserExtras = unix::UserExtras;
+ 
+@@ -1376,7 +1380,8 @@ pub mod os {
+         target_os = "solaris",
+         target_os = "illumos",
+         target_os = "haiku",
+-        target_os = "hurd"
++        target_os = "hurd",
++        target_os = "desktopos"
+     ))]
+     pub type GroupExtras = unix::GroupExtras;
+ }

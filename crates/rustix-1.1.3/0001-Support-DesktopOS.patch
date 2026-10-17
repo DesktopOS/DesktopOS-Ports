@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 17 Oct 2026 10:17:59 -0400
+Subject: [PATCH] Support DesktopOS
+
+DesktopOS's C library takes an ioctl request as an unsigned long, and
+has no terminal exclusive mode, so TIOCEXCL and TIOCNXCL are left out.
+---
+ src/ioctl/mod.rs     | 3 ++-
+ src/termios/ioctl.rs | 2 ++
+ 2 files changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/src/ioctl/mod.rs b/src/ioctl/mod.rs
+index 70c6905..d8a22ae 100644
+--- a/src/ioctl/mod.rs
++++ b/src/ioctl/mod.rs
+@@ -313,9 +313,10 @@ type _Opcode = c::c_int;
+ #[cfg(all(not(linux_raw), target_os = "android"))]
+ type _Opcode = c::c_int;
+ 
+-// BSD, Haiku, Hurd, Redox, and Vita use `unsigned long`.
++// BSD, DesktopOS, Haiku, Hurd, Redox, and Vita use `unsigned long`.
+ #[cfg(any(
+     bsd,
++    target_os = "desktopos",
+     target_os = "redox",
+     target_os = "haiku",
+     target_os = "horizon",
+diff --git a/src/termios/ioctl.rs b/src/termios/ioctl.rs
+index 2294556..b911683 100644
+--- a/src/termios/ioctl.rs
++++ b/src/termios/ioctl.rs
+@@ -23,6 +23,7 @@ use backend::c;
+ /// [OpenBSD]: https://man.openbsd.org/tty.4
+ #[cfg(not(any(
+     windows,
++    target_os = "desktopos",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "wasi"
+@@ -51,6 +52,7 @@ pub fn ioctl_tiocexcl<Fd: AsFd>(fd: Fd) -> io::Result<()> {
+ /// [OpenBSD]: https://man.openbsd.org/tty.4
+ #[cfg(not(any(
+     windows,
++    target_os = "desktopos",
+     target_os = "horizon",
+     target_os = "redox",
+     target_os = "wasi"

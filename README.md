@@ -12,6 +12,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | Port | Bundle | Upstream |
 |---|---|---|
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
+| [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
@@ -27,10 +28,13 @@ external/<upstream>             one submodule per upstream, never modified
 <port>/icons.json, icons/       the bundle's icon set: its manifest and SVGs
 <port>/meson.build              only when upstream's build cannot be used
 <port>/README.md                the port, and the OS commit it last built and ran against
+crates/<name>-<version>/*.patch changes to crates.io crates, for every Rust port that locks them
 build/source/<port>/            the patched copy of upstream
 build/<arch>/<port>/            the port's build
+build/crates/<port>/            a Rust port's crates, vendored from its Cargo.lock
 out/<arch>/<Bundle>/            the staged bundles
 work/<port>/                    an upstream checkout being edited
+work/crates/<name>-<version>/   a crate being edited
 ```
 
 `build/`, `out/` and `work/` are not tracked.
@@ -109,6 +113,9 @@ provides:
 - `port.cmake(source, name, options=...)` builds an upstream CMake dependency with
   the SDK toolchain in `build/<arch>/<port>-<name>/` and returns that directory. SDK
   changes clear this dependency build, as they do the port build.
+- `port.cargo(manifest=..., features=[...], default_features=True)` builds a cargo package,
+  upstream's `Cargo.toml` by default, with the SDK's `desktop-cargo` in `build/<arch>/<port>`,
+  and returns the directory its release programs are in. See [Rust ports](#rust-ports).
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
   `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT` and
@@ -122,7 +129,40 @@ provides:
 Upstream's build system comes first. A Meson or CMake project configures with the SDK's
 cross or toolchain file unchanged, and autotools or a plain Makefile takes
 `CC=desktop-cc`. A recipe writes its own `meson.build` only when upstream's build cannot
-be driven that way, as DoomGeneric's cannot. `ports.py` wraps Meson builds and CMake dependency builds.
+be driven that way, as DoomGeneric's cannot. `ports.py` wraps Meson builds, CMake dependency
+builds and cargo builds.
+
+## Rust ports
+
+A Rust port builds with cargo, through the SDK's `desktop-cargo`
+([sdk.md](../DesktopOS/library/sdk.md#rust)), from the lock file upstream ships, and offline:
+
+- **Vendoring.** `port.cargo` vendors the crates the port's `Cargo.lock` names into
+  `build/crates/<port>`, fetching them through cargo's registry cache the first time, which is the
+  one step that needs the network. It does so again when the lock file, a crate patch or the SDK's
+  libc changes, and a new vendoring or SDK export starts the port's build over, since cargo takes a
+  vendored crate never to change.
+- **libc.** Each vendored release of libc is replaced with the SDK's, which has DesktopOS's module,
+  keeping the release's version and checksum so the build still keeps to the lock file.
+- **Crate patches.** `crates/<name>-<version>/*.patch` changes a crates.io crate for every port
+  whose lock file names that release. Most only add `desktopos` to a list of operating systems.
+  To change one, or make one for a release no patch covers yet:
+
+  ```sh
+  ./ports.py crate-edit rustix-1.1.3     # work/crates/rustix-1.1.3: the release, the patches as commits
+  # edit, then commit in work/crates/rustix-1.1.3
+  ./ports.py crate-save rustix-1.1.3     # format-patch the commits back into crates/rustix-1.1.3
+  ```
+
+  `crate-edit` copies the release from cargo's registry cache, where vendoring a port that locks it
+  puts it. Delete `work/crates/<name>-<version>` afterwards.
+
+| Crate | Change |
+|---|---|
+| [chrono-0.4.43](crates/chrono-0.4.43) | Local time from the C library's `localtime_r`, which follows the system's zone; there is no `/etc/localtime` |
+| [errno-0.3.14](crates/errno-0.3.14) | errno is `__errno_location()` |
+| [rustix-1.1.3](crates/rustix-1.1.3) | ioctl requests are `unsigned long`; no terminal exclusive mode |
+| [uzers-0.12.2](crates/uzers-0.12.2) | The Linux fields of `passwd` and `group` |
 
 ## Launcher entries
 

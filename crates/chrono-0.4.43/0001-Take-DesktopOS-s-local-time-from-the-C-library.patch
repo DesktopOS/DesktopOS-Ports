@@ -1,0 +1,133 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 17 Oct 2026 10:34:14 -0400
+Subject: [PATCH] Take DesktopOS's local time from the C library
+
+DesktopOS keeps no /etc/localtime: the system's zone is the Time
+service's, which the C library follows when TZ is unset. So Local asks
+localtime_r for the offset at an instant, and for a local time tries the
+offsets a day either side, keeping those that agree with themselves: one
+for most times, none in a gap, two in a repeated hour.
+---
+ src/offset/local/desktopos.rs | 82 +++++++++++++++++++++++++++++++++++
+ src/offset/local/mod.rs       |  8 +++-
+ 2 files changed, 88 insertions(+), 2 deletions(-)
+ create mode 100644 src/offset/local/desktopos.rs
+
+diff --git a/src/offset/local/desktopos.rs b/src/offset/local/desktopos.rs
+new file mode 100644
+index 0000000..e0e6e08
+--- /dev/null
++++ b/src/offset/local/desktopos.rs
+@@ -0,0 +1,82 @@
++// This is a part of Chrono.
++// See README.md and LICENSE.txt for details.
++
++//! Local time on DesktopOS, from the C library's `localtime_r`.
++//!
++//! The system's time zone is the Time service's, which the C library follows: it reads `TZ` when
++//! set, and otherwise the zone the system is set to, under `/Desktop/Data/Zoneinfo`. There is no
++//! `/etc/localtime` to read the zone from, as `unix.rs` does.
++
++use std::ffi::{c_char, c_int, c_long};
++
++use crate::{FixedOffset, MappedLocalTime, NaiveDateTime};
++
++/// `struct tm` as the C library declares it.
++#[repr(C)]
++struct Tm {
++    tm_sec: c_int,
++    tm_min: c_int,
++    tm_hour: c_int,
++    tm_mday: c_int,
++    tm_mon: c_int,
++    tm_year: c_int,
++    tm_wday: c_int,
++    tm_yday: c_int,
++    tm_isdst: c_int,
++    tm_gmtoff: c_long,
++    tm_zone: *const c_char,
++}
++
++unsafe extern "C" {
++    fn localtime_r(time: *const i64, result: *mut Tm) -> *mut Tm;
++}
++
++/// The offset from UTC in effect at `timestamp`, seconds since the epoch.
++fn offset_at(timestamp: i64) -> Option<FixedOffset> {
++    let mut tm = Tm {
++        tm_sec: 0,
++        tm_min: 0,
++        tm_hour: 0,
++        tm_mday: 0,
++        tm_mon: 0,
++        tm_year: 0,
++        tm_wday: 0,
++        tm_yday: 0,
++        tm_isdst: 0,
++        tm_gmtoff: 0,
++        tm_zone: std::ptr::null(),
++    };
++    // SAFETY: both pointers are valid for the call, and localtime_r keeps neither.
++    if unsafe { localtime_r(&timestamp, &mut tm) }.is_null() {
++        return None;
++    }
++    FixedOffset::east_opt(i32::try_from(tm.tm_gmtoff).ok()?)
++}
++
++pub(super) fn offset_from_utc_datetime(utc: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
++    match offset_at(utc.and_utc().timestamp()) {
++        Some(offset) => MappedLocalTime::Single(offset),
++        None => MappedLocalTime::None,
++    }
++}
++
++/// A local time may name no instant, in a gap a transition skips, or two, in an hour a transition
++/// repeats. The offsets a day either side are the two in play; each candidate instant is one whose
++/// own offset agrees with the one it was made from.
++pub(super) fn offset_from_local_datetime(local: &NaiveDateTime) -> MappedLocalTime<FixedOffset> {
++    let wall = local.and_utc().timestamp();
++    let mut found: Vec<(i64, FixedOffset)> = Vec::new();
++    for probe in [wall - 86_400, wall + 86_400] {
++        let Some(offset) = offset_at(probe) else { continue };
++        let instant = wall - i64::from(offset.local_minus_utc());
++        if offset_at(instant) == Some(offset) && !found.iter().any(|(_, seen)| *seen == offset) {
++            found.push((instant, offset));
++        }
++    }
++    found.sort_by_key(|(instant, _)| *instant);
++    match found[..] {
++        [] => MappedLocalTime::None,
++        [(_, offset)] => MappedLocalTime::Single(offset),
++        [(_, earlier), (_, later), ..] => MappedLocalTime::Ambiguous(earlier, later),
++    }
++}
+diff --git a/src/offset/local/mod.rs b/src/offset/local/mod.rs
+index 5741d24..c7de42c 100644
+--- a/src/offset/local/mod.rs
++++ b/src/offset/local/mod.rs
+@@ -16,10 +16,14 @@ use crate::Date;
+ use crate::naive::{NaiveDate, NaiveDateTime, NaiveTime};
+ use crate::{DateTime, Utc};
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "desktopos")))]
+ #[path = "unix.rs"]
+ mod inner;
+ 
++#[cfg(target_os = "desktopos")]
++#[path = "desktopos.rs"]
++mod inner;
++
+ #[cfg(windows)]
+ #[path = "windows.rs"]
+ mod inner;
+@@ -95,7 +99,7 @@ mod inner {
+     }
+ }
+ 
+-#[cfg(unix)]
++#[cfg(all(unix, not(target_os = "desktopos")))]
+ mod tz_info;
+ 
+ /// The local timescale.
