@@ -11,6 +11,8 @@
                                                and a file of its own
     ports.py edit doom                         work/doom: upstream, with the patches as commits
     ports.py save doom                         work/doom's commits, written back as doom/patches
+    ports.py crate-edit rustix-1.1.3           work/crates/rustix-1.1.3: the crate, crates/ as commits
+    ports.py crate-save rustix-1.1.3           its commits, written back as crates/rustix-1.1.3
 
 The SDK is found in ../DesktopOS/build-<arch>-production/sdk unless --os, --build or --sdk says
 otherwise. See README.md."""
@@ -32,6 +34,8 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parent
 ARCHITECTURES = ("aarch64", "x86_64")
+# Changes to crates.io crates, shared by every Rust port: crates/<name>-<version>/*.patch.
+CRATE_PATCHES = ROOT / "crates"
 
 
 def fail(message: str) -> None:
@@ -86,14 +90,24 @@ def sync(source: Path, destination: Path) -> None:
     """Makes `destination` hold what `source` does, rewriting only files whose contents differ, so a build
     of the copy recompiles only what a patch or an upstream update reached."""
     wanted = set()
-    for parent, _, files in os.walk(source):
+    for parent, directories, files in os.walk(source):
         relative = Path(parent).relative_to(source)
         (destination / relative).mkdir(parents=True, exist_ok=True)
-        for file in files:
+        # Symbolic links, to files or directories, broken or not, are copied as links.
+        links = [name for name in directories if (Path(parent) / name).is_symlink()]
+        for file in [*files, *links]:
             wanted.add(relative / file)
+            origin = Path(parent) / file
             target = destination / relative / file
-            if not target.is_file() or not filecmp.cmp(Path(parent) / file, target, shallow=False):
-                shutil.copyfile(Path(parent) / file, target)
+            if origin.is_symlink():
+                if not target.is_symlink() or os.readlink(target) != os.readlink(origin):
+                    if target.is_symlink() or target.exists():
+                        target.unlink()
+                    target.symlink_to(os.readlink(origin))
+            elif target.is_symlink() or not target.is_file() or not filecmp.cmp(origin, target, shallow=False):
+                if target.is_symlink():
+                    target.unlink()
+                shutil.copyfile(origin, target)
     for parent, _, files in os.walk(destination, topdown=False):
         relative = Path(parent).relative_to(destination)
         for file in files:
@@ -124,6 +138,19 @@ def inside(name: str) -> Path:
     if relative.is_absolute() or ".." in relative.parts:
         fail(f"bundle file must have a relative path: {name}")
     return relative
+
+
+def replace_libc(vendored: Path, source: Path) -> None:
+    """Replaces a vendored release of the libc crate with `source`, keeping the release's version and package
+    checksum. Its files go unchecked."""
+    package = json.loads((vendored / ".cargo-checksum.json").read_text()).get("package")
+    version = re.search(r'^version = "([^"]+)"', (vendored / "Cargo.toml").read_text(), re.M).group(1)
+    shutil.rmtree(vendored)
+    shutil.copytree(source, vendored)
+    manifest = vendored / "Cargo.toml"
+    text = re.sub(r'^version = "[^"]+"', f'version = "{version}"', manifest.read_text(), count=1, flags=re.M)
+    manifest.write_text(text)
+    (vendored / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": package}))
 
 
 class SDK:
@@ -229,6 +256,104 @@ class Port:
         run([find("ninja"), "-C", self.build])
         marker.write_text(json.dumps(current))
 
+    def cargo(
+        self,
+        manifest: Path | None = None,
+        features: list[str] = (),
+        default_features: bool = True,
+    ) -> Path:
+        """Builds a cargo package, upstream's by default, with the SDK's desktop-cargo, and returns the directory its
+        release programs are in. Its crates.io dependencies are vendored from its Cargo.lock into
+        build/crates/<port>, with crates/ applied and the SDK's libc in place of crates.io's, and the build itself is
+        offline and keeps to the lock file."""
+        manifest = manifest or self.source / "Cargo.toml"
+        crates = self.vendor(manifest)
+
+        marker = self.build / "ports-sdk.json"
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        current = {
+            "sdk": str(self.sdk.path),
+            "fingerprint": self.sdk.fingerprint(),
+            "crates": crates.with_name(self.name + ".json").read_text(),
+        }
+        # A new export or new vendored crates start the build over: cargo tracks the compiler only by its version,
+        # not the base libraries every link takes from the SDK, and takes a vendored crate never to change.
+        if previous != current:
+            shutil.rmtree(self.build, ignore_errors=True)
+        self.build.mkdir(parents=True, exist_ok=True)
+
+        command = [
+            self.sdk.path / "bin" / "desktop-cargo",
+            "build",
+            "--release",
+            "--locked",
+            "--offline",
+            "--manifest-path",
+            manifest,
+            "--target-dir",
+            self.build,
+            "--config",
+            'source.crates-io.replace-with = "ports"',
+            "--config",
+            f"source.ports.directory = {json.dumps(str(crates))}",
+        ]
+        if not default_features:
+            command.append("--no-default-features")
+        if features:
+            command += ["--features", ",".join(features)]
+        # The vendored crates carry the SDK's libc in place of crates.io's; see vendor().
+        run(command, env=dict(os.environ, DESKTOP_CARGO_VENDORED_LIBC="1"))
+        marker.write_text(json.dumps(current))
+        return self.build / self.sdk.description["triple"] / "release"
+
+    def vendor(self, manifest: Path) -> Path:
+        """build/crates/<port>: the crates manifest's Cargo.lock names, fetched once, with crates/ applied to them,
+        and every release of libc replaced with the SDK's, the crate with DesktopOS's module. Cargo applies no [patch]
+        to vendored crates, so the replacement keeps the vendored release's version and package checksum, and the
+        lock file still holds. Done again when the lock file, a crate patch or the SDK's libc changes."""
+        directory = ROOT / "build" / "crates" / self.name
+        lock = manifest.with_name("Cargo.lock")
+        if not lock.is_file():
+            fail(f"{lock} is missing; a Rust port builds what its lock file names")
+        digest = hashlib.sha256(lock.read_bytes())
+        libc = self.sdk.path / "share" / "rust" / "libc"
+        for path in sorted([*CRATE_PATCHES.glob("*/*.patch"), *libc.rglob("*")]):
+            if path.is_file():
+                digest.update(str(path).encode() + b"\0" + path.read_bytes())
+        marker = directory.with_name(self.name + ".json")
+        if directory.is_dir() and marker.is_file() and marker.read_text() == digest.hexdigest():
+            return directory
+
+        # The toolchain's own cargo, without desktop-cargo's libc: vendoring fetches what the lock file names.
+        shutil.rmtree(directory, ignore_errors=True)
+        cargo = self.sdk.description["rust"]["cargo"]
+        run(
+            [cargo, "vendor", "--locked", "--versioned-dirs", "--quiet", "--manifest-path", manifest, directory],
+            stdout=subprocess.DEVNULL,
+        )
+
+        for patches in (
+            sorted(path for path in CRATE_PATCHES.iterdir() if path.is_dir()) if CRATE_PATCHES.is_dir() else []
+        ):
+            crate = directory / patches.name
+            if not crate.is_dir():
+                continue
+            environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(directory))
+            run(["git", "apply", *sorted(patches.glob("*.patch"))], cwd=crate, env=environment)
+            # Cargo checks a vendored crate's files against the sums recorded when it was fetched. The package's own
+            # sum stays, so the lock file still matches it.
+            checksums = crate / ".cargo-checksum.json"
+            recorded = json.loads(checksums.read_text())
+            checksums.write_text(json.dumps({"files": {}, "package": recorded.get("package")}))
+        for crate in sorted(directory.glob("libc-*")):
+            if re.fullmatch(r"libc-\d+\.\d+\.\d+", crate.name):
+                replace_libc(crate, libc)
+        marker.write_text(digest.hexdigest())
+        return directory
+
     def stage(
         self,
         program: str,
@@ -240,10 +365,10 @@ class Port:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
         USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT), and
-        its APPLICATION, its launcher entries, and Icons.icons compiled from the port's icons.json. A library whose soname the SDK
-        exports would replace the system's copy in this bundle, so it is refused unless `shadows` names
-        it. `files` are copied in with their modes, and `links` are symbolic links, each naming a
-        target relative to the link that stays inside the bundle."""
+        its APPLICATION, its launcher entries, and Icons.icons compiled from the port's icons.json. A
+        library whose soname the SDK exports would replace the system's copy in this bundle, so it is
+        refused unless `shadows` names it. `files` are copied in with their modes, and `links` are
+        symbolic links, each naming a target relative to the link that stays inside the bundle."""
         staged = self.bundle.with_name(self.bundle.name + ".new")
         shutil.rmtree(staged, ignore_errors=True)
         staged.mkdir(parents=True)
@@ -369,7 +494,9 @@ def build(options: argparse.Namespace) -> list[Port]:
 
 def test(options: argparse.Namespace) -> None:
     for port in build(options):
-        run([find("meson"), "test", "-C", port.build, "--print-errorlogs"])
+        # A cargo port's tests are programs for DesktopOS, which do not run here: building is its check.
+        if (port.build / "build.ninja").is_file():
+            run([find("meson"), "test", "-C", port.build, "--print-errorlogs"])
 
 
 def install(options: argparse.Namespace) -> None:
@@ -440,6 +567,54 @@ def save(options: argparse.Namespace) -> None:
         print(f"ports: wrote {len(patches(name))} patch(es) to {directory.relative_to(ROOT)}")
 
 
+def pristine(crate: str) -> Path:
+    """A crates.io crate as cargo unpacked it from the registry, which vendoring a port that locks it does."""
+    home = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo"))
+    found = sorted(home.glob(f"registry/src/*/{crate}"))
+    if not found:
+        fail(f"{crate} is not in cargo's registry cache; build a port whose Cargo.lock names it first")
+    return found[0]
+
+
+def crate_edit(options: argparse.Namespace) -> None:
+    for crate in options.crates:
+        tree = ROOT / "work" / "crates" / crate
+        if tree.exists():
+            fail(f"{tree.relative_to(ROOT)} exists; save it, or delete it to start again")
+        shutil.copytree(pristine(crate), tree, symlinks=True)
+        environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+        git = ["git", "-C", tree]
+        run([*git, "init", "--quiet", "--initial-branch", "desktopos"], env=environment)
+        run([*git, "add", "--all"], env=environment)
+        run([*git, "commit", "--quiet", "--no-verify", "-m", crate], env=environment)
+        run([*git, "tag", "upstream"], env=environment)
+        found = sorted((CRATE_PATCHES / crate).glob("*.patch"))
+        if found:
+            run([*git, "am", "--quiet", *found], env=environment)
+        print(f"ports: {tree.relative_to(ROOT)} holds {crate} with {len(found)} patch(es) as commits")
+
+
+def crate_save(options: argparse.Namespace) -> None:
+    for crate in options.crates:
+        tree = ROOT / "work" / "crates" / crate
+        if not tree.is_dir():
+            fail(f"{tree.relative_to(ROOT)} does not exist; `ports.py crate-edit {crate}` makes it")
+        environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+        status = run(["git", "-C", tree, "status", "--porcelain"], capture_output=True, text=True, env=environment)
+        if status.stdout.strip():
+            fail(f"{tree.relative_to(ROOT)} has uncommitted changes; commit them first")
+        directory = CRATE_PATCHES / crate
+        for old in directory.glob("*.patch"):
+            old.unlink()
+        directory.mkdir(parents=True, exist_ok=True)
+        export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", directory, "upstream"]
+        run(["git", "-C", tree, *export], env=environment)
+        count = len(list(directory.glob("*.patch")))
+        if not count:
+            directory.rmdir()
+        print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -471,6 +646,11 @@ def main() -> int:
 
     for command, text in (("edit", "check out upstream with the patches as commits"), ("save", "write them back")):
         commands.add_parser(command, help=text).add_argument("ports", nargs="+")
+    for command, text in (
+        ("crate-edit", "check out a crates.io crate with its patches as commits"),
+        ("crate-save", "write them back"),
+    ):
+        commands.add_parser(command, help=text).add_argument("crates", nargs="+", metavar="NAME-VERSION")
 
     options = parser.parse_args()
     if options.command == "list":
@@ -479,7 +659,15 @@ def main() -> int:
     elif options.command == "build":
         build(options)
     else:
-        {"test": test, "install": install, "edit": edit, "save": save}[options.command](options)
+        commands_by_name = {
+            "test": test,
+            "install": install,
+            "edit": edit,
+            "save": save,
+            "crate-edit": crate_edit,
+            "crate-save": crate_save,
+        }
+        commands_by_name[options.command](options)
     return 0
 
 

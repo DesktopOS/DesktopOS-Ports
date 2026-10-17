@@ -13,3 +13,6 @@
 [submodule "external/git"]
 	path = external/git
 	url = https://github.com/git/git.git
+[submodule "external/eza"]
+	path = external/eza
+	url = https://github.com/eza-community/eza.git

@@ -5,7 +5,8 @@
 
 ## Porting
 - Never modify `external/`. Upstream changes are `<port>/patches/*.patch`, made with `./ports.py edit <port>`, committed in `work/<port>`, and written back with `./ports.py save <port>`. Delete `work/<port>` afterwards. DesktopOS-specific code goes in `<port>/src`.
-- Upstream's build system first: Meson and CMake with the SDK's `share/meson-cross.ini` or `share/toolchain.cmake`, autotools or a Makefile with `CC=desktop-cc`. Write a `<port>/meson.build` only when upstream's build cannot be driven that way. `ports.py` wraps only Meson so far; extend `Port` in `ports.py` rather than scripting another build system in a recipe.
+- Upstream's build system first: Meson and CMake with the SDK's `share/meson-cross.ini` or `share/toolchain.cmake`, autotools or a Makefile with `CC=desktop-cc`. Write a `<port>/meson.build` only when upstream's build cannot be driven that way. Rust packages build with `port.cargo`, through the SDK's `desktop-cargo`. `ports.py` wraps Meson, CMake dependencies and cargo; extend `Port` in `ports.py` rather than scripting another build system in a recipe.
+- A crates.io crate that needs a change for DesktopOS gets `crates/<name>-<version>/*.patch`, made with `./ports.py crate-edit <name>-<version>`, committed in `work/crates/<name>-<version>`, and written back with `./ports.py crate-save <name>-<version>`. Never edit `build/crates`. A crate patch belongs to every port that locks that release, so keep it to what DesktopOS needs.
 - Upstream's bundled dependencies are built as their own targets of the port. Don't bundle a library the SDK exports; `port.stage` refuses one unless `shadows` names it, and shadowing binds the bundle's copy for every object in the process, system libraries included.
 - Every port that a person launches gets a launcher entry and an icon: `APPLICATION` in `port.py` and an `icons.json` with its SVGs in `<port>/icons`, as README.md#launcher-entries describes. Check the row and its icon in the launcher, and the icon in the window's caption, when testing in the OS.
 - Keep each port's README current: what works, what doesn't, how to launch it, and the OS commit it last built and ran against (`ports.py` prints it when staging).
@@ -16,7 +17,8 @@
   - `undefined reference: __dlapi_*` or `mlibc::tcb_available_flag` referenced by libbase.so means a shared library was linked without `-shared`, as a program.
   - Meson's static archives are thin. The SDK exports ordinary ones; a port copying archives out of a Meson build has to convert them (`llvm-ar --format=gnu qcLs out.a thin.a`).
   - The SDK's objects are ThinLTO bitcode. A host `ranlib` strips the bitcode symbol index (an undefined symbol from the port's own static library), so use the SDK's `bin/ranlib`. CMake needs the SDK's toolchain file, which supplies its own `Platform/DesktopOS.cmake`.
-  - The driver refuses to run when the LLVM it recorded has changed, as after a Homebrew upgrade: rebuild the OS and export the SDK again.
+  - The driver refuses to run when the LLVM it recorded has changed, as after a Homebrew upgrade: rebuild the OS and export the SDK again. `desktop-cargo` refuses the same way when Rust was rebuilt.
+  - A crate missing from crates.io's libc (`cannot find value X in crate libc`) is the SDK's libc crate, `../DesktopOS/toolchain/patches/libc`, not something to patch here.
 
 ## Testing
 - `./ports.py test <port> --arch all` builds both architectures and runs the port's host checks. Do this for every change, and `./ports.py build --all --arch all` after an SDK change.
