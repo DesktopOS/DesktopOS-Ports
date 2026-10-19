@@ -116,3 +116,8 @@ from Terminal with its output written to a file, which was read back from `Data.
   checks were not repeated.
 
 Not tried: SSH remotes, pushing to a server, credential helpers, and anything large.
+
+On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
+against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
+with a narrowed file view. git runs from a terminal, which an opened view does not narrow; it was
+not run.

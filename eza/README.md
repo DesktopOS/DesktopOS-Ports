@@ -40,3 +40,7 @@ terminal:
 
 Not tried yet: a terminal, so colors, the column layout to the window's width, and `--icons`,
 whose glyphs need a font that has them.
+
+On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
+against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
+with a narrowed file view. It was not run.

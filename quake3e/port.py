@@ -13,6 +13,10 @@ USES = ["windows", "devices:gpu", "audio", "network"]
 # The x86_64 JIT compiles the game's bytecode into memory it then makes executable.
 JIT = True
 
+# Where it finds the game's paks and writes its configuration, screenshots and demos, which it makes if
+# missing.
+FILES = {"/Home/Quake3": "write"}
+
 # The launcher's row, with the icon from icons.json.
 APPLICATION = {
     "launch": [

@@ -204,3 +204,8 @@ this revision. Of 35,602 pointer moves sent through QMP in 20 seconds then, 35,5
 arrived, the rest merged while queued.
 
 `./ports.py test vnc` builds the port; it has no host checks.
+
+On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
+against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
+with a narrowed file view. In a production aarch64 QEMU run of that commit, VNC opened from the
+launcher showed its server form with its caption icon; no server was connected.

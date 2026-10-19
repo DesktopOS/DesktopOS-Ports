@@ -58,7 +58,9 @@ Supply the game's data separately; none is bundled or downloaded. Quake3e reads 
 `pak8.pk3` of the retail game, with the 1.32 point release, from `$HOME/Quake3/baseq3`, or
 `/Home/Quake3/baseq3` when `HOME` is absent or empty. The same directory is the home path, where
 `q3config.cfg`, screenshots and demos are written; it is made if it is missing. Mods go beside
-`baseq3`, as elsewhere.
+`baseq3`, as elsewhere. Opened from the launcher, it sees only `/Home/Quake3` of the home
+directory, which its manifest declares (see
+[opened programs](../../DesktopOS/library/loader.md#opened-programs)).
 
 `pak0.pk3` is 479 MB, more than the OS build's 64 MiB `Data.img` holds, so `ports.py install
 --entry` cannot place it there. For a QEMU run, a larger data volume can be made with the OS
@@ -195,3 +197,7 @@ vkEnumeratePhysicalDevices returned VK_ERROR_INITIALIZATION_FAILED`, with no fau
 
 Drawing past the first frames, input, capture, resizing, the clipboard and sound have not been
 run. Nothing has been played. `./ports.py test quake3e` has no host checks to run.
+
+On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
+against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
+with a narrowed file view. Quake 3 opened that way has not been run.

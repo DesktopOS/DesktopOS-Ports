@@ -62,7 +62,10 @@ and [the patch](patches/0003-Search-the-working-directory-DOOMWADDIR-and-HOME-Do
 
 Configuration is stored in `$HOME/Doom/`, and save slots in
 `$HOME/Doom/savegames/<base-game IWAD name>/`. These directories are created as
-needed. The base-game name comes from the engine, so renamed WAD files do not each
+needed. Opened from the launcher, Doom sees only `/Home/Doom` of the home directory, which its
+manifest declares (see [opened programs](../../DesktopOS/library/loader.md#opened-programs)), so
+WADs elsewhere, or with `HOME` naming another directory, are found only when it is started from a
+terminal. The base-game name comes from the engine, so renamed WAD files do not each
 get their own saves. `-config` and `-extraconfig` retain upstream's explicit-file
 behavior. Configuration is written on normal quit, including the window's close
 button. Closing a window does not automatically save the current level.
@@ -291,3 +294,9 @@ These checks establish guest PCM production and capture, initialization, indepen
 stream selection, and shutdown. They do not establish speaker output, real-hardware
 scheduling, or uninterrupted playback. Audible validation on the laptop remains
 untested; neither the port nor Audio promises real-time scheduling.
+
+On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
+against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
+with a narrowed file view. In a production aarch64 QEMU run of that commit, Doom opened from the
+launcher used `/Home/Doom`, saved `default.cfg` there and searched it for IWADs; with none installed
+it stopped at "No IWAD file was found". No game was played.

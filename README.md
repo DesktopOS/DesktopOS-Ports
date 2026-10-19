@@ -100,7 +100,9 @@ a patch that no longer applies.
 `USES`, the services the program opens beyond the OS's baseline (optional; see
 [declared use](../DesktopOS/library/loader.md#declared-use)), `JIT`, true for a program
 that makes memory executable, as a JIT compiler does (optional; see
-[executable memory](../DesktopOS/library/loader.md#executable-memory)), `APPLICATION`, its
+[executable memory](../DesktopOS/library/loader.md#executable-memory)), `FILES`, the folders it
+sees when the desktop opens it, beyond its own data directory, each `"read"` or `"write"`
+(optional; see [opened programs](../DesktopOS/library/loader.md#opened-programs)), `APPLICATION`, its
 [launcher entries](#launcher-entries), `ARCHITECTURES`, the
 architectures it is built for (optional; every one by default, and `--arch all` and `--all`
 skip the others), and `build(port)`. `port`
@@ -118,7 +120,7 @@ provides:
   and returns the directory its release programs are in. See [Rust ports](#rust-ports).
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
-  `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT` and
+  `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT`, `FILES` and
   `APPLICATION` when any is given, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
   `files` maps bundle-relative paths to source files for data, license notices or other

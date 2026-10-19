@@ -6,6 +6,9 @@ BUNDLE = "Doom"
 # A window, and sound and music through the Audio service.
 USES = ["windows", "audio"]
 
+# Where it finds WADs and keeps its configuration and saves, which it makes if missing.
+FILES = {"/Home/Doom": "write"}
+
 # The launcher's row, with the icon from icons.json.
 APPLICATION = {
     "launch": [{"name": "Doom", "keywords": ["game", "shooter", "fps", "wad"], "icon": "doom"}],

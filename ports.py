@@ -364,8 +364,9 @@ class Port:
     ) -> None:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
-        USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT), and
-        its APPLICATION, its launcher entries, and Icons.icons compiled from the port's icons.json. A
+        USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT),
+        FILES, what it sees beyond its own data when the desktop opens it, and its APPLICATION, its
+        launcher entries, and Icons.icons compiled from the port's icons.json. A
         library whose soname the SDK exports would replace the system's copy in this bundle, so it is
         refused unless `shadows` names it. `files` are copied in with their modes, and `links` are
         symbolic links, each naming a target relative to the link that stays inside the bundle."""
@@ -382,6 +383,8 @@ class Port:
             manifest["uses"] = uses
         if getattr(self.recipe, "JIT", False):
             manifest["jit"] = True
+        if files_seen := dict(getattr(self.recipe, "FILES", {})):
+            manifest["files"] = files_seen
         if application := self.application():
             manifest["application"] = application
         if len(manifest) > 1:
