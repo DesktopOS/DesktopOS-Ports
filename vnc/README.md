@@ -13,8 +13,9 @@ clipboard, and the window's size.
 ./ports.py build vnc --arch all
 ```
 
-stages `out/<arch>/VNC/VNC` with a `Manifest.json` declaring `network` and `windows`, the
-services it opens beyond the baseline (see `USES` in [port.py](port.py)), its launcher entry
+stages `out/<arch>/VNC/VNC` with a `Manifest.json` declaring `network:local`, `network:internet`
+and `windows`, the services it opens beyond the baseline, the internet scope for servers beyond
+the local network and for looking up any server's name (see `USES` in [port.py](port.py)), its launcher entry
 (`APPLICATION`), and `Icons.icons`, compiled from [icons/vnc.svg](icons/vnc.svg), a screen showing
 another screen. For a QEMU run,
 with the machine stopped, `./ports.py install vnc` puts it in the production build's data
@@ -209,3 +210,6 @@ On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --
 against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
 with a narrowed file view. In a production aarch64 QEMU run of that commit, VNC opened from the
 launcher showed its server form with its caption icon; no server was connected.
+
+On 2026-10-20, `./ports.py test vnc --arch all` passed against SDKs exported from OS commit
+`29e9e4a1`, which grants the internet and the local network as separate scopes. It was not run.

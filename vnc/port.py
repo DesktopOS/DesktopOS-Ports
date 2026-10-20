@@ -3,8 +3,8 @@
 UPSTREAM = "external/libvncserver"
 BUNDLE = "VNC"
 
-# Sockets, and a window.
-USES = ["network", "windows"]
+# Servers on the local network or the internet, whose names need lookups, and a window.
+USES = ["network:local", "network:internet", "windows"]
 
 # The launcher's row, with the icon from icons.json. The window asks for the server.
 APPLICATION = {

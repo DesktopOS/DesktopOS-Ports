@@ -16,7 +16,8 @@ dedicated server anywhere, since a server draws nothing.
 ```
 
 stages `out/x86_64/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
-`audio` and `network` (see `USES` in [port.py](port.py)), `jit` for the bytecode compiler (see
+`audio`, `network:internet` for servers and the master server, and `network:local` for LAN
+discovery and hosting a server (see `USES` in [port.py](port.py)), `jit` for the bytecode compiler (see
 [executable memory](../../DesktopOS/library/loader.md#executable-memory)), its launcher entry, `Quake 3`
 (`APPLICATION`), and `Icons.icons`, compiled from [icons/quake3.svg](icons/quake3.svg), a ring with
 a nail through it after the Quake mark. `devices:gpu` is how a program reaches
@@ -201,3 +202,6 @@ run. Nothing has been played. `./ports.py test quake3e` has no host checks to ru
 On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
 against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
 with a narrowed file view. Quake 3 opened that way has not been run.
+
+On 2026-10-20, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
+`29e9e4a1`, which grants the internet and the local network as separate scopes. It was not run.

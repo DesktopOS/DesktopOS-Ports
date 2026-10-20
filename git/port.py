@@ -3,8 +3,8 @@
 UPSTREAM = "external/git"
 BUNDLE = "git"
 
-# HTTP and SSH remotes.
-USES = ["network"]
+# HTTP and SSH remotes, on the internet or the local network. The ssh it starts is bounded by both.
+USES = ["network:internet", "network:local"]
 
 # A command for Terminal, which the launcher has no use for.
 APPLICATION = None

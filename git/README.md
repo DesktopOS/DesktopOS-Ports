@@ -20,7 +20,7 @@ git/libexec/git-core/git-upload-archive
 git/libexec/git-core/git-remote-http     the HTTP, HTTPS and FTP remote helper (remote-curl)
 git/libexec/git-core/git-remote-https    links to git-remote-http, as are -ftp and -ftps
 git/share/git-core/templates/            what `git init` copies into a new repository
-git/Manifest.json                        declares `network`, for every program in the bundle
+git/Manifest.json                        declares `network:internet` and `network:local`, for every program in the bundle
 git/Licenses/Git.txt
 ```
 
@@ -65,7 +65,8 @@ command run without arguments from the launcher would only print its usage.
 
 Git starts more Git as it works: `git` itself for subcommands, maintenance and aliases, the
 helpers in `libexec/git-core`, and zsh for hooks, shell aliases and the local transport. Every
-program in the bundle has the bundle's `network` grant.
+program in the bundle has the bundle's `network:internet` and `network:local` grants, and so does
+the ssh it starts for SSH remotes, which can reach no further than git.
 
 ## Limitations
 
@@ -121,3 +122,8 @@ On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --
 against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
 with a narrowed file view. git runs from a terminal, which an opened view does not narrow; it was
 not run.
+
+On 2026-10-20, `./ports.py test git --arch all` passed against SDKs exported from OS commit
+`29e9e4a1`, which grants the internet and the local network as separate scopes. In a production
+aarch64 run of that commit in QEMU 11.1.2, `git clone https://github.com/octocat/Hello-World`
+from Terminal exited 0 with the repository's `README`. A remote on the local network was not tried.

@@ -7,8 +7,9 @@ BUNDLE = "Quake3"
 # driver for it, supports only on x86_64.
 ARCHITECTURES = ["x86_64"]
 
-# A window drawn on the GPU, sound through the Audio service, and the network for multiplayer.
-USES = ["windows", "devices:gpu", "audio", "network"]
+# A window drawn on the GPU, sound through the Audio service, and the network for multiplayer: servers
+# and the master server on the internet, LAN discovery and hosting a server on the local network.
+USES = ["windows", "devices:gpu", "audio", "network:internet", "network:local"]
 
 # The x86_64 JIT compiles the game's bytecode into memory it then makes executable.
 JIT = True
