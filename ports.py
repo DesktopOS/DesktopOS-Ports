@@ -20,7 +20,9 @@ otherwise. See README.md."""
 from __future__ import annotations
 
 import argparse
+import ast
 import filecmp
+import fnmatch
 import hashlib
 import importlib.util
 import json
@@ -189,6 +191,78 @@ def git_output(repository: Path, *arguments: str) -> str:
     return run(["git", "-C", repository, *arguments], capture_output=True, text=True).stdout.strip()
 
 
+def gclient_trimmed(path: Path, spec: dict) -> tuple[str, list[str]]:
+    """The solution's DEPS at its revision without the dependencies the recipe's `exclude` patterns match (fnmatch),
+    and with only the hooks its `hooks` names, which the solution is synced with in place of its own: gclient leaves
+    out a git dependency custom_deps sets to None, but still fetches CIPD packages and Cloud Storage objects.
+    Returns the text, and the dependencies it leaves out."""
+    tree = ast.parse(git_output(path, "show", f"{spec['revision']}:DEPS"))
+    patterns = spec.get("exclude", [])
+    matched = set()
+    left = []
+
+    def name(node: ast.expr) -> str | None:
+        return node.value if isinstance(node, ast.Constant) else None
+
+    def excluded(node: ast.expr) -> bool:
+        found = [pattern for pattern in patterns if fnmatch.fnmatchcase(str(name(node)), pattern)]
+        matched.update(found)
+        if found:
+            left.append(name(node))
+        return bool(found)
+
+    for node in tree.body:
+        if not (isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name)):
+            continue
+        variable, value = node.targets[0].id, node.value
+        if variable == "deps" and isinstance(value, ast.Dict):
+            pairs = [(key, item) for key, item in zip(value.keys, value.values) if not excluded(key)]
+            value.keys, value.values = [key for key, _ in pairs], [item for _, item in pairs]
+            if unknown := set(patterns) - matched:
+                fail(f"GCLIENT exclude matches nothing DEPS names: {', '.join(sorted(unknown))}")
+        elif variable == "recursedeps" and isinstance(value, ast.List):
+            # Each entry is a dependency's name, or a name and the file its DEPS is in.
+            value.elts = [
+                entry for entry in value.elts if not excluded(entry.elts[0] if isinstance(entry, ast.Tuple) else entry)
+            ]
+        elif variable == "hooks" and "hooks" in spec and isinstance(value, ast.List):
+            value.elts = [
+                hook
+                for hook in value.elts
+                if isinstance(hook, ast.Dict)
+                and any(
+                    isinstance(key, ast.Constant) and key.value == "name" and name(item) in spec["hooks"]
+                    for key, item in zip(hook.keys, hook.values)
+                )
+            ]
+    return ast.unparse(tree) + "\n", sorted({entry for entry in left if entry})
+
+
+def gclient_solution(root: Path, spec: dict) -> tuple[str, list[str]]:
+    """Checks the solution's repository out at its revision ahead of gclient, which finds the revision there and
+    leaves it, and returns the DEPS file to sync it with: its DEPS less what `exclude` and `hooks` leave out
+    (gclient_trimmed), written beside it as ports.DEPS, and the dependencies it leaves out. Fetched at depth one,
+    as gclient would."""
+    path = root / spec["name"]
+    if not (path / ".git").is_dir():
+        path.mkdir(parents=True)
+        run(["git", "-C", path, "init", "--quiet"])
+        run(["git", "-C", path, "remote", "add", "origin", spec["url"]])
+    have = subprocess.run(["git", "-C", path, "cat-file", "-e", f"{spec['revision']}^{{commit}}"], check=False)
+    if have.returncode != 0:
+        run(["git", "-C", path, "fetch", "--quiet", "--depth", "1", "origin", spec["revision"]])
+    if subprocess.run(["git", "-C", path, "rev-parse", "-q", "--verify", "HEAD"], capture_output=True).returncode:
+        run(["git", "-C", path, "checkout", "--quiet", "--detach", spec["revision"]])
+    trimmed = path / "ports.DEPS"
+    text, excluded = gclient_trimmed(path, spec)
+    if not trimmed.is_file() or trimmed.read_text() != text:
+        trimmed.write_text(text)
+    exclude = path / ".git" / "info" / "exclude"
+    if "/ports.DEPS" not in exclude.read_text().split():
+        exclude.write_text(exclude.read_text() + "/ports.DEPS\n")
+    return trimmed.name, excluded
+
+
 def gclient_checkout(name: str, module: ModuleType) -> Path:
     """build/gclient/<port>: the recipe's GCLIENT solution synced without history, with the port's patches
     applied in place, as commits on a `desktopos` branch in each repository they change. Copying the tree, as
@@ -196,16 +270,24 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
     again when the patches do, refusing to discard a repository's uncommitted changes or unsaved commits."""
     root = GCLIENT / name
     spec = module.GCLIENT
+    environment = depot_tools()
+    deps_file, excluded = "DEPS", []
+    if "exclude" in spec or "hooks" in spec:
+        deps_file, excluded = gclient_solution(root, spec)
     solution = {
         "name": spec["name"],
         "url": f"{spec['url']}@{spec['revision']}",
-        "deps_file": "DEPS",
+        "deps_file": deps_file,
         "managed": False,
         "custom_deps": spec.get("custom_deps", {}),
         "custom_vars": spec.get("custom_vars", {}),
     }
     text = f"solutions = {json.dumps([solution], indent=2)}\n".replace("null", "None")
     text = text.replace("true", "True").replace("false", "False")
+    if deps_file != "DEPS":
+        # So a change to what the trimmed DEPS keeps syncs again.
+        digest = hashlib.sha256((root / spec["name"] / deps_file).read_bytes()).hexdigest()
+        text += f"# {deps_file} {digest}\n"
     marker = root / "ports-gclient.json"
     try:
         state = json.loads(marker.read_text())
@@ -214,13 +296,12 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
     found = gclient_patches(name)
 
     def guard(repository: Path, head: str | None) -> None:
-        if git_output(repository, "status", "--porcelain", "--untracked-files=no"):
+        if git_output(repository, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules"):
             fail(f"{repository.relative_to(ROOT)} has uncommitted changes; commit and save them, or discard them")
         if head and git_output(repository, "rev-parse", "HEAD") != head:
             fail(f"{repository.relative_to(ROOT)} has commits `ports.py save {name}` has not written back")
 
     applied: dict[str, str] = state.get("heads", {})
-    environment = depot_tools()
     if state.get("gclient") != text:
         # gclient checks each repository out at its pinned revision, so patched ones go back there first.
         for repository, head in applied.items():
@@ -233,9 +314,23 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
             cwd=root,
             env=environment,
         )
-        # A dependency the solution leaves out stays on disk if it was fetched from Cloud Storage rather than git.
-        for path, value in solution["custom_deps"].items():
-            if value is None and (root / path).is_dir():
+        # A dependency the solution leaves out stays on disk if it was fetched from Cloud Storage rather than git,
+        # or if it was fetched before the solution left it out. Within the solution's repository, what it tracks
+        # stays: a package fetched into a tracked directory is cleaned out of it, and a submodule is left an empty
+        # directory, as an unfetched one is, so the repository stays clean.
+        left = [path for path, value in solution["custom_deps"].items() if value is None] + excluded
+        repository = root / spec["name"]
+        for path in left:
+            if not (root / path).is_dir():
+                continue
+            inside = Path(path).relative_to(spec["name"]).as_posix() if path.startswith(spec["name"] + "/") else ""
+            tracked = git_output(repository, "ls-files", "--stage", "--", inside) if inside else ""
+            if tracked.startswith("160000"):
+                shutil.rmtree(root / path)
+                (root / path).mkdir()
+            elif tracked:
+                run(["git", "-C", repository, "clean", "-ffdxq", "--", inside])
+            else:
                 shutil.rmtree(root / path)
         applied = {}
         state = {"gclient": text}
@@ -278,6 +373,20 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
     return root / spec["name"]
 
 
+def checkout_of(name: str, module: ModuleType) -> tuple[str, ModuleType] | None:
+    """The gclient port whose checkout `name` builds from, and its recipe: the port itself if it names a GCLIENT
+    solution, or the port its CHECKOUT names, so ports of one tree, such as V8 within Chromium, share a checkout and
+    its patches. None for a submodule port."""
+    if hasattr(module, "GCLIENT"):
+        return name, module
+    if hasattr(module, "CHECKOUT"):
+        owner = recipe(module.CHECKOUT)
+        if not hasattr(owner, "GCLIENT"):
+            fail(f"{name}'s CHECKOUT names {module.CHECKOUT}, which is not a gclient port")
+        return module.CHECKOUT, owner
+    return None
+
+
 def gclient_edit(name: str, module: ModuleType, repositories: list[str]) -> None:
     """Puts each named repository of the checkout, and every one already patched, on its `desktopos` branch, for
     commits that `ports.py save` writes back. The checkout is where a gclient port is edited, since it is the only
@@ -293,7 +402,7 @@ def gclient_edit(name: str, module: ModuleType, repositories: list[str]) -> None
             fail(f"{path.relative_to(ROOT)} is not a repository of the checkout")
         if repository in heads:
             continue
-        if git_output(path, "status", "--porcelain", "--untracked-files=no"):
+        if git_output(path, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules"):
             fail(f"{path.relative_to(ROOT)} has uncommitted changes")
         if not git_output(path, "tag", "--list", GCLIENT_UPSTREAM):
             run(["git", "-C", path, "tag", GCLIENT_UPSTREAM])
@@ -315,7 +424,7 @@ def gclient_save(name: str) -> None:
     heads = {}
     for relative in sorted(state.get("heads", {})):
         repository = root / relative
-        if git_output(repository, "status", "--porcelain", "--untracked-files=no"):
+        if git_output(repository, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules"):
             fail(f"{repository.relative_to(ROOT)} has uncommitted changes; commit them first")
         output = directory / relative
         output.mkdir(parents=True, exist_ok=True)
@@ -392,10 +501,11 @@ class Port:
         self.architecture = sdk.architecture
         self.directory = ROOT / name
         self.bundle = ROOT / "out" / self.architecture / module.BUNDLE
-        if hasattr(module, "GCLIENT"):
-            # GN keeps its build directory inside the source tree its paths are relative to.
-            self.source = gclient_checkout(name, module)
-            self.build = self.source / "out" / f"desktopos-{self.architecture}"
+        if checkout := checkout_of(name, module):
+            # GN keeps its build directory inside the source tree its paths are relative to, one per port, since
+            # ports sharing a checkout build with arguments of their own.
+            self.source = gclient_checkout(*checkout)
+            self.build = self.source / "out" / f"{name}-{self.architecture}"
         else:
             self.source = patched(name, module)
             self.build = ROOT / "build" / self.architecture / name
@@ -514,12 +624,13 @@ class Port:
         marker.write_text(json.dumps(current))
         return self.build / self.sdk.description["triple"] / "release"
 
-    def gn(self, targets: list[str], args: dict[str, object] | None = None) -> Path:
-        """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/desktopos-<arch>, and returns
+    def gn(self, targets: list[str], args: dict[str, object] | None = None, labels: list[str] | None = None) -> Path:
+        """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/<port>-<arch>, and returns
         that directory. The desktopos toolchain the port's patches add to Chromium's build/ compiles with the SDK's
         clang against the SDK as sysroot. Host tools build with the checkout's own clang, as for any Mac build,
         and Rust everywhere with the SDK's rustc and its prebuilt standard library. `args` are the recipe's own
-        GN arguments."""
+        GN arguments. `labels`, when given, are the only targets GN defines, with what they depend on, in place of
+        everything the tree's root BUILD.gn names, much of which does not build for DesktopOS yet."""
         description = self.sdk.description
         clang = Path(description["tools"]["clang"]["resolved"])
         toolchain = clang.parent.parent
@@ -553,6 +664,9 @@ class Port:
             return json.dumps(str(value))
 
         text = "".join(f"{key} = {literal(value)}\n" for key, value in values.items())
+        if labels:
+            # Recorded with the arguments, so changing them generates the build again.
+            text = "".join(f"# ports.py loads {label}\n" for label in labels) + text
         environment = depot_tools()
         # Chromium's Rust rules pass -Z options, which a release compiler takes only with this set.
         environment["RUSTC_BOOTSTRAP"] = "1"
@@ -566,10 +680,22 @@ class Port:
         if previous != current and (self.build / "build.ninja").is_file():
             run(["gn", "clean", self.build], cwd=self.source, env=environment)
         self.build.mkdir(parents=True, exist_ok=True)
+        command = ["gn", "gen", self.build]
+        if labels:
+            # The root GN starts from: a group of the labels, in a build file the build directory holds. Written
+            # before every build, since gn clean removes it and Ninja runs GN again from it.
+            root = self.build / "ports-root"
+            root.mkdir(exist_ok=True)
+            deps = "".join(f"    {json.dumps(label)},\n" for label in labels)
+            group = f'group("ports") {{\n  testonly = true\n  deps = [\n{deps}  ]\n}}\n'
+            if not (root / "BUILD.gn").is_file() or (root / "BUILD.gn").read_text() != group:
+                (root / "BUILD.gn").write_text(group)
+            label = "//" + root.relative_to(self.source).as_posix()
+            command += [f"--root-target={label}", f"--root-pattern={label}:ports"]
         arguments = self.build / "args.gn"
         if not arguments.is_file() or arguments.read_text() != text or not (self.build / "build.ninja").is_file():
             arguments.write_text(text)
-            run(["gn", "gen", self.build], cwd=self.source, env=environment)
+            run(command, cwd=self.source, env=environment)
         run([self.source / "third_party" / "ninja" / "ninja", "-C", self.build, *targets], env=environment)
         marker.write_text(json.dumps(current))
         return self.build
@@ -785,7 +911,8 @@ def test(options: argparse.Namespace) -> None:
 
 def install(options: argparse.Namespace) -> None:
     """Replaces each bundle in /Apps on a data volume image, which is /User/Apps when the image is the user
-    volume, through the OS checkout's mkdesktopfs.py --update. The image must not be in use."""
+    volume, through the OS checkout's mkdesktopfs.py --update, growing the volume when they do not fit. The image
+    must not be in use."""
     if options.image and options.arch == "all":
         fail("--image names one architecture's image; pass --arch")
     built = build(options)
@@ -804,7 +931,8 @@ def install(options: argparse.Namespace) -> None:
             if users.strip():
                 fail(f"{image} is open in process {', '.join(users.split())}; stop the machine first")
 
-        command = [sys.executable, tool, "--update", image]
+        # A bundle larger than the room left, such as Chromium's tests, grows the volume; the image stays sparse.
+        command = [sys.executable, tool, "--update", image, "--grow"]
         here = [port for port in built if port.architecture == architecture]
         for port in here:
             where = f"/Apps/{port.bundle.name}"
@@ -822,8 +950,8 @@ def work(name: str) -> Path:
 def edit(options: argparse.Namespace) -> None:
     for name in options.ports:
         module = recipe(name)
-        if hasattr(module, "GCLIENT"):
-            gclient_edit(name, module, options.repository)
+        if checkout := checkout_of(name, module):
+            gclient_edit(*checkout, options.repository)
             continue
         if options.repository:
             fail(f"{name} is a submodule port; --repository names a repository of a gclient checkout")
@@ -841,8 +969,8 @@ def edit(options: argparse.Namespace) -> None:
 def save(options: argparse.Namespace) -> None:
     for name in options.ports:
         module = recipe(name)
-        if hasattr(module, "GCLIENT"):
-            gclient_save(name)
+        if checkout := checkout_of(name, module):
+            gclient_save(checkout[0])
             continue
         tree = work(name)
         if not tree.is_dir():

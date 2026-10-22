@@ -11,11 +11,12 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 
 | Port | Bundle | Upstream |
 |---|---|---|
+| [chromium](chromium/README.md) | `base_unittests` | [Chromium](https://chromium.googlesource.com/chromium/src.git), a [gclient checkout](#gclient-ports) |
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
-| [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), a [gclient checkout](#gclient-ports) |
+| [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 
 ## Layout
@@ -80,7 +81,8 @@ build whose SDK it used, `../DesktopOS/build-<arch>-production/Data.img` by defa
 the one `--image` names. On that volume, which is `/User`, it removes the bundle's old
 copy from `/Apps` and places the new one, keeping everything else; `--entry` adds a file
 of the port's own, such as game data. It refuses an image another process has open.
-It works through the OS checkout's `tools/mkdesktopfs.py --update`, described in its
+A volume the bundles no longer fit is grown, with room to spare, and the image stays
+sparse. It works through the OS checkout's `tools/mkdesktopfs.py --update --grow`, described in its
 [services/storage.md](../DesktopOS/services/storage.md#adding-files-from-the-host),
 and the OS build regenerates `Data.img`, discarding what was installed, only when the
 image's own inputs change.
@@ -177,13 +179,21 @@ A Rust port builds with cargo, through the SDK's `desktop-cargo`
 
 Chromium and V8 are checked out with gclient, which fetches a solution and the repositories its
 `DEPS` pins, and built with GN, so a port of either names a gclient solution instead of a
-submodule. [v8](v8/port.py) is the first.
+submodule. [chromium](chromium/port.py) has the one checkout, and [v8](v8/port.py) builds from it.
 
 - **The checkout.** `GCLIENT` in the recipe is the solution: `name`, `url`, the `revision` to pin,
   and optional `custom_deps` and `custom_vars`. `ports.py` writes it as `build/gclient/<port>/.gclient`
   and syncs it with `gclient sync --no-history --shallow`, gclient's counterpart of the depth-one
-  submodules, again only when the solution changes. A dependency `custom_deps` leaves out that
-  was fetched from Cloud Storage rather than git is deleted, since gclient leaves those behind.
+  submodules, again only when the solution changes.
+- **Leaving dependencies out.** `custom_deps` set to `None` leaves out a git dependency, but
+  gclient still fetches CIPD packages and Cloud Storage objects. So a solution may also name
+  `exclude`, `fnmatch` patterns of `DEPS` entries to leave out of every kind, and `hooks`, the
+  only hooks of `DEPS` to run. `ports.py` then syncs from `ports.DEPS`, the solution's `DEPS`
+  at its revision without them, written beside it and ignored by git; a pattern that matches
+  nothing is an error. A dependency left out that is already on disk is deleted, leaving an empty
+  directory where the solution's repository tracks one.
+- **Sharing a checkout.** `CHECKOUT = "<port>"` in a recipe builds from another port's
+  checkout and patches instead of its own, as [v8](v8/port.py) does from chromium's.
   gclient and the build scripts come from depot_tools, which `ports.py` clones without history
   into `build/gclient/depot_tools` at `DEPOT_TOOLS_REVISION` and runs with self-updating and
   metrics off.
@@ -197,24 +207,28 @@ submodule. [v8](v8/port.py) is the first.
   with:
 
   ```sh
-  ./ports.py edit v8 --repository v8/third_party/abseil-cpp   # also put abseil on its desktopos branch
-  # edit, commit in build/gclient/v8/<repository>, build
-  ./ports.py save v8                                           # format-patch every repository back
+  ./ports.py edit chromium --repository src/third_party/perfetto   # also put Perfetto on its desktopos branch
+  # edit, commit in build/gclient/chromium/<repository>, build
+  ./ports.py save chromium                                         # format-patch every repository back
   ```
 
   `edit` puts each repository that already has patches, and each one `--repository` names, on
   its `desktopos` branch. `save` writes every such repository's commits back and records them
   as applied, so the next build leaves them alone.
-- **Building.** `port.gn(targets, args)` builds in the checkout's `out/desktopos-<arch>`, since
-  GN keeps a build directory inside the tree its paths are relative to. It writes `args.gn` with
-  `target_os = "desktopos"`, the SDK, the SDK's toolchain, and the toolchain's Rust, bindgen and
-  libclang, then the recipe's own arguments, and runs `gn gen` when they change and the
-  checkout's own Ninja. A new SDK export runs `gn clean` first. The `desktopos` toolchain the
-  patches add to Chromium's `build/` compiles and links with the SDK's clang against the SDK as
-  sysroot, while the host tools, such as V8's snapshot generator, build with the checkout's own
+- **Building.** `port.gn(targets, args, labels)` builds in the checkout's `out/<port>-<arch>`,
+  since GN keeps a build directory inside the tree its paths are relative to. `labels`, when
+  given, are the only targets GN loads, with what they depend on, in place of everything the
+  tree's root `BUILD.gn` names, much of which does not build for DesktopOS yet: `ports.py` writes
+  a group of them in the build directory and points `gn gen --root-target` at it. It writes
+  `args.gn` with `target_os = "desktopos"`, the SDK, the SDK's toolchain, and the toolchain's
+  Rust, bindgen and libclang, then the recipe's own arguments, and runs `gn gen` when they change
+  and the checkout's own Ninja. A new SDK export runs `gn clean` first. The `desktopos` toolchain
+  the patches add to Chromium's `build/` compiles and links with the SDK's clang against the SDK
+  as sysroot, while the host tools, such as V8's snapshot generator, build with the checkout's own
   clang as in any Mac build. Rust, for both, is the SDK's rustc with its prebuilt standard
   library, which Chromium's rules run with `RUSTC_BOOTSTRAP=1`. bindgen and libclang come from
-  `tools/toolchain.py bindgen` in the OS checkout ([toolchain](../DesktopOS/toolchain/README.md#bindgen)).
+  `tools/toolchain.py bindgen` in the OS checkout
+  ([toolchain](../DesktopOS/toolchain/README.md#bindgen)).
 
 ## Launcher entries
 
