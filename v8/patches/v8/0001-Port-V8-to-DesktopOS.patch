@@ -10,9 +10,7 @@ shared memory as pagesets, and drops kExecute from reservations that are
 never executable. The sampler suspends the profiled thread and reads its
 registers. Stack traces are left to the Loader's crash report.
 
-Flags are not frozen by default, since a DesktopOS program cannot change
-the protection of its own image, and metagen is off, since its libclang
-does not know the target.
+Metagen is off, since its libclang does not know the target.
 ---
  BUILD.gn                                |   7 +
  gni/v8.gni                              |   5 +-
@@ -22,10 +20,9 @@ does not know the target.
  src/base/platform/platform-posix.cc     |  20 +-
  src/base/platform/platform-posix.h      |   2 +-
  src/base/platform/platform.h            |   7 +
- src/flags/flag-definitions.h            |   4 +-
  src/libsampler/sampler.cc               |  84 ++++
  src/libsampler/sampler.h                |   2 +-
- 11 files changed, 667 insertions(+), 13 deletions(-)
+ 10 files changed, 664 insertions(+), 12 deletions(-)
  create mode 100644 src/base/platform/platform-desktopos.cc
 
 diff --git a/BUILD.gn b/BUILD.gn
@@ -781,23 +778,6 @@ index 7692528c..170b1a15 100644
  #endif  // V8_OS_FUCHSIA
  };
  
-diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
-index 528cf0e9..2061571c 100644
---- a/src/flags/flag-definitions.h
-+++ b/src/flags/flag-definitions.h
-@@ -3715,9 +3715,11 @@ DEFINE_BOOL_READONLY(expose_memory_corruption_api, false,
- DEFINE_BOOL(sandbox_prohibit_insecure_mode, false,
-             "Prohibits an insecure sandbox setup.")
- 
--#if defined(V8_OS_AIX) && defined(COMPONENT_BUILD)
-+#if (defined(V8_OS_AIX) && defined(COMPONENT_BUILD)) || defined(V8_OS_DESKTOPOS)
- // FreezeFlags relies on mprotect() method, which does not work by default on
- // shared mem: https://www.ibm.com/docs/en/aix/7.2?topic=m-mprotect-subroutine
-+// On DesktopOS, a program cannot change the protection of its own image, which
-+// the Loader placed in a reservation the program holds no handle to.
- DEFINE_BOOL(freeze_flags_after_init, false,
-             "Disallow changes to flag values after initializing V8")
- #else
 diff --git a/src/libsampler/sampler.cc b/src/libsampler/sampler.cc
 index 16cd153d..ef0e9a09 100644
 --- a/src/libsampler/sampler.cc

@@ -70,11 +70,14 @@ DesktopOS backend yet, which Chromium's `base` will need, with Fuchsia's as the 
 
 ## What was tried
 
-Last built against the x86_64 production SDK exported from DesktopOS `40d2e6b5` (with
-uncommitted changes) and run on that build's images at `eab97ec3`, on 2026-10-21, in QEMU with
-1 GB and the build's `qemu-command.txt` (`./ports.py install v8 --arch x86_64`, then Terminal):
+Last built against the x86_64 production SDK and images of DesktopOS `56c51312`, on
+2026-10-21, and run in QEMU with 1 GB and the build's `qemu-command.txt`
+(`./ports.py install v8 --arch x86_64`, then Terminal). The JIT timing below is from the
+previous build, against `40d2e6b5`; the rest was repeated against `56c51312`.
 
-- `d8 -e 'print(6*7, version())'` printed `42 15.6.75.19`.
+- `d8 -e 'print(6*7, version())'` printed `42 15.6.75.19`. V8 froze its flags after
+  initialization, as it does by default: `OS::SetDataReadOnly` makes their page of the image
+  read-only with `mprotect` and stops the shell if that fails.
 - A script run with `--allow-natives-syntax --expose-gc` printed the expected results for:
   a function optimized with `%OptimizeFunctionOnNextCall`, which reported Maglev code (status
   bits 1, 8 and 32); a WebAssembly module's load in bounds, and out of bounds trapping as
@@ -88,9 +91,6 @@ Not working or not tried yet:
 
 - **WebAssembly's trap handler is off** (`%IsWasmTrapHandlerEnabled()` is false), so bounds are
   checked by explicit code rather than by guard regions and a fault handler through `sigaction`.
-- **Flags are not frozen** after initialization (`--freeze-flags-after-init` defaults off), since
-  a DesktopOS program cannot change the protection of its own image: `mprotect` reaches only the C
-  library's own reservation, and the Loader keeps the handle to the image's.
 - Whether the V8 sandbox got its full reservation, rather than falling back to a partially
   reserved one, was not checked. The sampler (`--prof`), aarch64, and V8's own test suites
   (mjsunit, test262) have not been run.
