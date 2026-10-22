@@ -59,7 +59,10 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
   it. A reservation that is never to be executable, such as the sandbox's, keeps a handle without
   `kExecute`, so the kernel refuses executable memory in it. The sampler suspends the profiled
   thread and reads its registers, as Fuchsia's does, instead of signalling it. Stack traces are
-  left to the Loader's crash report, as Fuchsia's are to its crash logger. Metagen's
+  left to the Loader's crash report, as Fuchsia's are to its crash logger. WebAssembly's trap
+  handler is V8's POSIX one, as on Linux, since the C library delivers faults to `sigaction`
+  handlers with Linux's `siginfo_t` and `ucontext_t` and resumes the context they leave; it is
+  enabled for x86_64, the architecture built so far. Metagen's
   instance-type harvest is off, since it parses headers with a libclang that does not know the
   target; Torque's output is used instead.
 - **abseil, `v8/third_party/abseil-cpp`.** DesktopOS has `mmap` and `sched_yield`, and `GetTID` is
@@ -86,11 +89,15 @@ previous build, against `40d2e6b5`; the rest was repeated against `56c51312`.
   `gc()` after allocating 200 arrays; and a `Worker` posting a message back.
 - A loop of 3×10⁸ iterations took 4,433 ms; with `--jitless`, 3×10⁷ took 12,487 ms, about 28
   times longer per iteration, so the JIT compiles and runs code.
+- WebAssembly's trap handler is on (`%IsWasmTrapHandlerEnabled()`): 1,000 loads past the end of
+  a one-page memory each trapped as `RuntimeError`, in 486 ms altogether, about half a
+  millisecond per fault. With `--no-wasm-trap-handler`, which checks bounds in code, the same
+  1,000 took 60 ms. Out-of-bounds accesses are rare; the handler saves the checks on the rest.
 
 Not working or not tried yet:
 
-- **WebAssembly's trap handler is off** (`%IsWasmTrapHandlerEnabled()` is false), so bounds are
-  checked by explicit code rather than by guard regions and a fault handler through `sigaction`.
+- That a fault outside WebAssembly still crashes the shell, as the handler declining it should,
+  was not tried.
 - Whether the V8 sandbox got its full reservation, rather than falling back to a partially
   reserved one, was not checked. The sampler (`--prof`), aarch64, and V8's own test suites
   (mjsunit, test262) have not been run.

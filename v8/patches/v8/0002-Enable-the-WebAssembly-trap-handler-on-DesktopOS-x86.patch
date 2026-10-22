@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 21 Oct 2026 23:28:29 -0400
+Subject: [PATCH 2/2] Enable the WebAssembly trap handler on DesktopOS x86_64
+
+DesktopOS's C library delivers hardware faults to sigaction handlers with
+Linux's siginfo_t and ucontext_t, and resumes the thread with the context
+the handler leaves, so the POSIX trap handler works as on Linux.
+---
+ BUILD.gn                                 | 4 ++--
+ src/trap-handler/handler-inside-posix.cc | 5 +++--
+ src/trap-handler/handler-inside-posix.h  | 2 +-
+ src/trap-handler/trap-handler.h          | 4 ++--
+ 4 files changed, 8 insertions(+), 7 deletions(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 50806cb5..8651a808 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -5398,7 +5398,7 @@ v8_header_set("v8_internal_headers") {
+       # iOS Xcode simulator builds run on an x64 target. iOS and macOS are both
+       # based on Darwin and thus POSIX-compliant to a similar degree.
+       if (is_linux || is_chromeos || is_mac || is_ios ||
+-          target_os == "freebsd") {
++          target_os == "freebsd" || is_desktopos) {
+         sources += [ "src/trap-handler/handler-inside-posix.h" ]
+       } else if (is_win) {
+         sources += [ "src/trap-handler/handler-inside-win.h" ]
+@@ -6943,7 +6943,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+       # iOS Xcode simulator builds run on an x64 target. iOS and macOS are both
+       # based on Darwin and thus POSIX-compliant to a similar degree.
+       if (is_linux || is_chromeos || is_mac || is_ios ||
+-          target_os == "freebsd") {
++          target_os == "freebsd" || is_desktopos) {
+         sources += [
+           "src/trap-handler/handler-inside-posix.cc",
+           "src/trap-handler/handler-outside-posix.cc",
+diff --git a/src/trap-handler/handler-inside-posix.cc b/src/trap-handler/handler-inside-posix.cc
+index e9e1f0ca..0342adda 100644
+--- a/src/trap-handler/handler-inside-posix.cc
++++ b/src/trap-handler/handler-inside-posix.cc
+@@ -28,7 +28,7 @@
+ 
+ #include <signal.h>
+ 
+-#if defined(V8_OS_LINUX) || defined(V8_OS_FREEBSD)
++#if defined(V8_OS_LINUX) || defined(V8_OS_FREEBSD) || defined(V8_OS_DESKTOPOS)
+ #include <ucontext.h>
+ #elif V8_OS_DARWIN
+ #include <sys/ucontext.h>
+@@ -54,7 +54,8 @@ namespace trap_handler {
+ #define CONTEXT_REG(reg, REG) &uc->uc_mcontext.regs[REG]
+ #elif V8_OS_LINUX && (V8_HOST_ARCH_LOONG64 || V8_HOST_ARCH_RISCV64)
+ #define CONTEXT_REG(reg, REG) &uc->uc_mcontext.__gregs[REG]
+-#elif V8_OS_LINUX
++#elif V8_OS_LINUX || V8_OS_DESKTOPOS
++// DesktopOS's C library writes Linux's ucontext_t for a fault.
+ #define CONTEXT_REG(reg, REG) &uc->uc_mcontext.gregs[REG_##REG]
+ #elif V8_OS_DARWIN && V8_HOST_ARCH_ARM64
+ #define CONTEXT_REG(reg, REG) &uc->uc_mcontext->__ss.__x[REG]
+diff --git a/src/trap-handler/handler-inside-posix.h b/src/trap-handler/handler-inside-posix.h
+index 745e92d5..e0734d6f 100644
+--- a/src/trap-handler/handler-inside-posix.h
++++ b/src/trap-handler/handler-inside-posix.h
+@@ -13,7 +13,7 @@ namespace v8 {
+ namespace internal {
+ namespace trap_handler {
+ 
+-#if V8_OS_LINUX || V8_OS_FREEBSD
++#if V8_OS_LINUX || V8_OS_FREEBSD || V8_OS_DESKTOPOS
+ constexpr int kOobSignal = SIGSEGV;
+ #elif V8_OS_DARWIN
+ constexpr int kOobSignal = SIGBUS;
+diff --git a/src/trap-handler/trap-handler.h b/src/trap-handler/trap-handler.h
+index fa4fc80c..4b11fb36 100644
+--- a/src/trap-handler/trap-handler.h
++++ b/src/trap-handler/trap-handler.h
+@@ -15,10 +15,10 @@
+ 
+ namespace v8::internal::trap_handler {
+ 
+-// X64 on Linux, Windows, MacOS, FreeBSD.
++// X64 on Linux, Windows, MacOS, FreeBSD, DesktopOS.
+ #if V8_HOST_ARCH_X64 && V8_TARGET_ARCH_X64 &&                        \
+     ((V8_OS_LINUX && !V8_OS_ANDROID) || V8_OS_WIN || V8_OS_DARWIN || \
+-     V8_OS_FREEBSD)
++     V8_OS_FREEBSD || V8_OS_DESKTOPOS)
+ #define V8_TRAP_HANDLER_SUPPORTED true
+ // Arm64 native on Linux, Windows, MacOS.
+ #elif V8_TARGET_ARCH_ARM64 && V8_HOST_ARCH_ARM64 && \
