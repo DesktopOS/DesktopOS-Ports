@@ -225,7 +225,8 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [v8](v8/port.p
   and the checkout's own Ninja. A new SDK export runs `gn clean` first. The `desktopos` toolchain
   the patches add to Chromium's `build/` compiles and links with the SDK's clang against the SDK
   as sysroot, while the host tools, such as V8's snapshot generator, build with the checkout's own
-  clang as in any Mac build. Rust, for both, is the SDK's rustc with its prebuilt standard
+  clang as in any Mac build, and so need Xcode itself, not only its Command Line Tools: `gn gen`
+  runs `xcodebuild -version`. Rust, for both, is the SDK's rustc with its prebuilt standard
   library, which Chromium's rules run with `RUSTC_BOOTSTRAP=1`. bindgen and libclang come from
   `tools/toolchain.py bindgen` in the OS checkout
   ([toolchain](../DesktopOS/toolchain/README.md#bindgen)).
