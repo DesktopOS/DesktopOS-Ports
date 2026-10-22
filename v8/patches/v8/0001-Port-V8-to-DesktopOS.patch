@@ -1,0 +1,922 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 21 Oct 2026 21:25:45 -0400
+Subject: [PATCH] Port V8 to DesktopOS
+
+V8_OS_DESKTOPOS, a POSIX platform whose memory and sampling follow
+Fuchsia's: platform-desktopos.cc places memory in VMAR reservations with
+vmarReserve, vmarAlloc, vmarProtect, vmarDecommit and vmarFree, maps
+shared memory as pagesets, and drops kExecute from reservations that are
+never executable. The sampler suspends the profiled thread and reads its
+registers. Stack traces are left to the Loader's crash report.
+
+Flags are not frozen by default, since a DesktopOS program cannot change
+the protection of its own image, and metagen is off, since its libclang
+does not know the target.
+---
+ BUILD.gn                                |   7 +
+ gni/v8.gni                              |   5 +-
+ include/v8-platform.h                   |   6 +
+ include/v8config.h                      |   6 +
+ src/base/platform/platform-desktopos.cc | 537 ++++++++++++++++++++++++
+ src/base/platform/platform-posix.cc     |  20 +-
+ src/base/platform/platform-posix.h      |   2 +-
+ src/base/platform/platform.h            |   7 +
+ src/flags/flag-definitions.h            |   4 +-
+ src/libsampler/sampler.cc               |  84 ++++
+ src/libsampler/sampler.h                |   2 +-
+ 11 files changed, 667 insertions(+), 13 deletions(-)
+ create mode 100644 src/base/platform/platform-desktopos.cc
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 1df3d4e3..50806cb5 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -7689,6 +7689,13 @@ v8_component("v8_libbase") {
+         "src/base/platform/platform-linux.cc",
+       ]
+     }
++  } else if (is_desktopos) {
++    sources += [
++      # As on Fuchsia, the system reports a crash: the Loader logs the faulting
++      # thread's registers and stack against the objects it placed.
++      "src/base/debug/stack_trace_fuchsia.cc",
++      "src/base/platform/platform-desktopos.cc",
++    ]
+   } else if (is_fuchsia) {
+     sources += [
+       "src/base/debug/stack_trace_fuchsia.cc",
+diff --git a/gni/v8.gni b/gni/v8.gni
+index 3fb7d296..55a31f70 100644
+--- a/gni/v8.gni
++++ b/gni/v8.gni
+@@ -38,7 +38,10 @@ declare_args() {
+   # metagen (tools/metagen/) or Torque's emission. When off, the metagen
+   # action is out of the build graph entirely, so nothing depends on the
+   # llvm-libclang package. Sets -DV8_USE_METAGEN_INSTANCE_TYPES=0 when off.
+-  v8_use_metagen_instance_types = true
++  #
++  # Off for DesktopOS, whose headers the bundled libclang, which does not know
++  # the target, cannot parse as the compiler does.
++  v8_use_metagen_instance_types = !is_desktopos
+ 
+   # Support for backtrace_symbols on linux.
+   v8_enable_backtrace = ""
+diff --git a/include/v8-platform.h b/include/v8-platform.h
+index abfccd3f..263d9b1c 100644
+--- a/include/v8-platform.h
++++ b/include/v8-platform.h
+@@ -483,6 +483,9 @@ class SharedMemoryHandle {
+ #elif V8_OS_FUCHSIA
+   // A zx_handle_t to a VMO.
+   using PlatformHandle = uint32_t;
++#elif V8_OS_DESKTOPOS
++  // A handle to a pageset.
++  using PlatformHandle = uint64_t;
+ #elif V8_OS_WIN
+   // A Windows HANDLE to a file mapping object.
+   using PlatformHandle = void*;
+@@ -523,6 +526,9 @@ DEFINE_SHARED_MEMORY_HANDLE_WRAPPERS(SharedMemoryHandleFromMachMemoryEntry,
+ #elif V8_OS_FUCHSIA
+ DEFINE_SHARED_MEMORY_HANDLE_WRAPPERS(SharedMemoryHandleFromVMO,
+                                      VMOFromSharedMemoryHandle)
++#elif V8_OS_DESKTOPOS
++DEFINE_SHARED_MEMORY_HANDLE_WRAPPERS(SharedMemoryHandleFromPageset,
++                                     PagesetFromSharedMemoryHandle)
+ #elif V8_OS_WIN
+ DEFINE_SHARED_MEMORY_HANDLE_WRAPPERS(SharedMemoryHandleFromFileMapping,
+                                      FileMappingFromSharedMemoryHandle)
+diff --git a/include/v8config.h b/include/v8config.h
+index b7aeeade..6773b607 100644
+--- a/include/v8config.h
++++ b/include/v8config.h
+@@ -81,6 +81,7 @@ path. Add it with -I<path> to the command line
+ //  V8_OS_DRAGONFLYBSD  - DragonFlyBSD
+ //  V8_OS_FREEBSD       - FreeBSD
+ //  V8_OS_FUCHSIA       - Fuchsia
++//  V8_OS_DESKTOPOS     - DesktopOS
+ //  V8_OS_LINUX         - Linux (Android, ChromeOS, Linux, ...)
+ //  V8_OS_DARWIN        - Darwin (macOS, iOS)
+ //  V8_OS_MACOS         - macOS
+@@ -152,6 +153,11 @@ path. Add it with -I<path> to the command line
+ # define V8_OS_POSIX 1
+ # define V8_OS_STRING "fuchsia"
+ 
++#elif defined(__desktopos__)
++# define V8_OS_DESKTOPOS 1
++# define V8_OS_POSIX 1
++# define V8_OS_STRING "desktopos"
++
+ #elif defined(__DragonFly__)
+ # define V8_OS_BSD 1
+ # define V8_OS_DRAGONFLYBSD 1
+diff --git a/src/base/platform/platform-desktopos.cc b/src/base/platform/platform-desktopos.cc
+new file mode 100644
+index 00000000..e8c411c2
+--- /dev/null
++++ b/src/base/platform/platform-desktopos.cc
+@@ -0,0 +1,537 @@
++// Copyright 2026 the V8 project authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// Platform-specific code for DesktopOS, modeled on platform-fuchsia.cc.
++//
++// DesktopOS reserves address space as VMARs and places memory in them, as
++// Zircon does, but its reservations are not nested: each is taken from the
++// address space. So where Fuchsia allocates in the root VMAR, this allocates in
++// one reservation of its own, and a sub-reservation is a range of its parent's
++// reservation rather than a child VMAR. Every reservation is recorded with its
++// range, so the OS:: functions, which are given only an address, find the
++// reservation it is in, as operations on Zircon's root VMAR reach into its
++// children. Memory in none of them is the C library's, which mmap placed, and
++// goes back to it.
++
++#include <base/system/handle.h>
++#include <base/system/pageset.h>
++#include <base/system/vmar.h>
++
++#include <string.h>
++#include <sys/mman.h>
++
++#include <optional>
++#include <vector>
++
++#include "src/base/bits.h"
++#include "src/base/lazy-instance.h"
++#include "src/base/macros.h"
++#include "src/base/platform/mutex.h"
++#include "src/base/platform/platform-posix-time.h"
++#include "src/base/platform/platform-posix.h"
++#include "src/base/platform/platform.h"
++
++namespace v8 {
++namespace base {
++
++namespace {
++
++using desktop::kCurrentAddressSpace;
++using desktop::MemoryCache;
++using desktop::MemoryPermissions;
++using desktop::PagesetHandle;
++using desktop::SystemCallError;
++using desktop::VmarHandle;
++using desktop::VmarRights;
++
++// The reservation OS::Allocate places memory in when it is given no other,
++// as Fuchsia's places it in the root VMAR. The size of the C library's heap.
++constexpr size_t kGeneralReservationSize = size_t{1} << 40;
++
++struct Reservation {
++  uintptr_t start;
++  size_t size;
++  uint64_t vmar;
++};
++
++// Every reservation this file made: the general one, once it is needed, and
++// those CreateAddressSpaceReservation made.
++struct Reservations {
++  Mutex mutex;
++  std::optional<Reservation> general;
++  std::vector<Reservation> list;
++};
++
++DEFINE_LAZY_LEAKY_OBJECT_GETTER(Reservations, GetReservations)
++
++bool Succeeded(SystemCallError error) {
++  return error == SystemCallError::kSuccess;
++}
++
++MemoryPermissions GetProtectionFromMemoryPermission(
++    OS::MemoryPermission access) {
++  switch (access) {
++    case OS::MemoryPermission::kNoAccess:
++    case OS::MemoryPermission::kNoAccessWillJitLater:
++      // Whether memory may become executable is decided by the reservation's
++      // handle, not when it is allocated.
++      return MemoryPermissions::kNoAccess;
++    case OS::MemoryPermission::kRead:
++      return MemoryPermissions::kRead;
++    case OS::MemoryPermission::kReadWrite:
++      return MemoryPermissions::kReadWrite;
++    case OS::MemoryPermission::kReadWriteExecute:
++      return MemoryPermissions::kReadWriteExecute;
++    case OS::MemoryPermission::kReadExecute:
++      return MemoryPermissions::kReadExecute;
++  }
++  UNREACHABLE();
++}
++
++int GetPosixProtection(OS::MemoryPermission access) {
++  switch (access) {
++    case OS::MemoryPermission::kNoAccess:
++    case OS::MemoryPermission::kNoAccessWillJitLater:
++      return PROT_NONE;
++    case OS::MemoryPermission::kRead:
++      return PROT_READ;
++    case OS::MemoryPermission::kReadWrite:
++      return PROT_READ | PROT_WRITE;
++    case OS::MemoryPermission::kReadWriteExecute:
++      return PROT_READ | PROT_WRITE | PROT_EXEC;
++    case OS::MemoryPermission::kReadExecute:
++      return PROT_READ | PROT_EXEC;
++  }
++  UNREACHABLE();
++}
++
++bool AllowsExecute(OS::MemoryPermission access) {
++  return access == OS::MemoryPermission::kNoAccessWillJitLater ||
++         access == OS::MemoryPermission::kReadWriteExecute ||
++         access == OS::MemoryPermission::kReadExecute;
++}
++
++void Label(VmarHandle vmar, uintptr_t start, const char* name) {
++  // Only names the reservation in the kernel's fault reports.
++  desktop::base::vmarLabel(vmar, name, strlen(name), start);
++}
++
++Reservation Record(uintptr_t start, size_t size, VmarHandle vmar) {
++  Reservation reservation{start, size, static_cast<uint64_t>(vmar)};
++  Reservations* reservations = GetReservations();
++  MutexGuard guard(&reservations->mutex);
++  reservations->list.push_back(reservation);
++  return reservation;
++}
++
++Reservation GeneralReservation() {
++  Reservations* reservations = GetReservations();
++  MutexGuard guard(&reservations->mutex);
++  if (!reservations->general) {
++    uintptr_t start = 0;
++    VmarHandle vmar;
++    CHECK(Succeeded(desktop::base::vmarReserve(
++        kCurrentAddressSpace, kGeneralReservationSize, 0, &start, &vmar)));
++    Label(vmar, start, "v8");
++    reservations->general =
++        Reservation{start, kGeneralReservationSize, static_cast<uint64_t>(vmar)};
++  }
++  return *reservations->general;
++}
++
++// The reservation holding [address, address + size), if V8 made it. Anything
++// else is memory the C library mapped, such as a MemoryMappedFile's.
++std::optional<VmarHandle> Find(void* address, size_t size) {
++  uintptr_t start = reinterpret_cast<uintptr_t>(address);
++  Reservations* reservations = GetReservations();
++  MutexGuard guard(&reservations->mutex);
++  if (reservations->general) {
++    const Reservation& general = *reservations->general;
++    if (start >= general.start && start + size <= general.start + general.size) {
++      return VmarHandle(general.vmar);
++    }
++  }
++  for (const Reservation& reservation : reservations->list) {
++    if (start >= reservation.start &&
++        start + size <= reservation.start + reservation.size) {
++      return VmarHandle(reservation.vmar);
++    }
++  }
++  return std::nullopt;
++}
++
++enum class PlacementMode {
++  // Attempt to place the object at the provided address, otherwise elsewhere.
++  kUseHint,
++  // Place the object anywhere it fits.
++  kAnywhere,
++  // Place the object at the provided address, otherwise fail.
++  kFixed
++};
++
++bool Within(const Reservation& reservation, void* address, size_t size) {
++  uintptr_t start = reinterpret_cast<uintptr_t>(address);
++  return start >= reservation.start &&
++         start + size <= reservation.start + reservation.size;
++}
++
++void* AllocateIn(VmarHandle vmar, size_t page_size, void* address,
++                 PlacementMode placement, size_t size, size_t alignment,
++                 OS::MemoryPermission access) {
++  DCHECK_EQ(0, size % page_size);
++  DCHECK_IMPLIES(placement != PlacementMode::kAnywhere, address != nullptr);
++
++  desktop::VmarAllocRequest request{};
++  request.vmar = vmar;
++  request.requestedStart =
++      placement == PlacementMode::kAnywhere
++          ? 0
++          : reinterpret_cast<uintptr_t>(address);
++  request.size = size;
++  request.protection = GetProtectionFromMemoryPermission(access);
++  // Reading and writing may be given later; executing is the handle's to allow.
++  request.maximumProtection = MemoryPermissions::kReadWrite;
++  request.alignment = alignment > page_size ? alignment : 0;
++  request.options = desktop::kVmarExclusive;
++
++  uintptr_t start = 0;
++  if (Succeeded(desktop::base::vmarAlloc(&request, &start))) {
++    DCHECK_EQ(start % alignment, 0);
++    return reinterpret_cast<void*>(start);
++  }
++  if (placement != PlacementMode::kUseHint) return nullptr;
++  return AllocateIn(vmar, page_size, nullptr, PlacementMode::kAnywhere, size,
++                    alignment, access);
++}
++
++void* MapPageset(VmarHandle vmar, size_t page_size, void* address,
++                 PlacementMode placement, size_t size, PagesetHandle pageset,
++                 uint64_t offset, OS::MemoryPermission access) {
++  DCHECK_EQ(0, size % page_size);
++
++  desktop::VmarMapRequest request{};
++  request.vmar = vmar;
++  request.requestedStart =
++      placement == PlacementMode::kAnywhere
++          ? 0
++          : reinterpret_cast<uintptr_t>(address);
++  request.size = size;
++  request.protection = GetProtectionFromMemoryPermission(access);
++  request.maximumProtection = AllowsExecute(access)
++                                  ? MemoryPermissions::kReadWriteExecute
++                                  : MemoryPermissions::kReadWrite;
++  request.cache = MemoryCache::kWriteBack;
++  request.pageset = pageset;
++  request.pagesetOffset = static_cast<size_t>(offset);
++
++  uintptr_t start = 0;
++  if (Succeeded(desktop::base::vmarMap(&request, &start))) {
++    return reinterpret_cast<void*>(start);
++  }
++  if (placement != PlacementMode::kUseHint) return nullptr;
++  return MapPageset(vmar, page_size, nullptr, PlacementMode::kAnywhere, size,
++                    pageset, offset, access);
++}
++
++bool FreeIn(VmarHandle vmar, size_t page_size, void* address, size_t size) {
++  DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % page_size);
++  DCHECK_EQ(0, size % page_size);
++  return Succeeded(desktop::base::vmarFree(
++      vmar, reinterpret_cast<uintptr_t>(address), size));
++}
++
++bool SetPermissionsIn(VmarHandle vmar, size_t page_size, void* address,
++                      size_t size, OS::MemoryPermission access) {
++  DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % page_size);
++  DCHECK_EQ(0, size % page_size);
++  SystemCallError error = desktop::base::vmarProtect(
++      vmar, reinterpret_cast<uintptr_t>(address), size,
++      GetProtectionFromMemoryPermission(access));
++
++  // As on Fuchsia, a failure is a bug in the caller, such as a range that is
++  // not all allocated, since the call does not run out of memory.
++  CHECK(Succeeded(error));
++  return true;
++}
++
++bool DiscardIn(VmarHandle vmar, size_t page_size, void* address, size_t size) {
++  DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % page_size);
++  DCHECK_EQ(0, size % page_size);
++  return Succeeded(desktop::base::vmarDecommit(
++      vmar, reinterpret_cast<uintptr_t>(address), size));
++}
++
++}  // namespace
++
++TimezoneCache* OS::CreateTimezoneCache() {
++  return new PosixDefaultTimezoneCache();
++}
++
++// static
++void OS::Initialize(const char* const gc_fake_mmap) {
++  PosixInitializeCommon(gc_fake_mmap);
++  GeneralReservation();
++}
++
++// static
++void* OS::Allocate(void* address, size_t size, size_t alignment,
++                   MemoryPermission access,
++                   std::optional<SharedMemoryHandle> handle) {
++  // File handles aren't supported.
++  DCHECK(!handle.has_value());
++  Reservation general = GeneralReservation();
++  PlacementMode placement = address != nullptr && Within(general, address, size)
++                                ? PlacementMode::kUseHint
++                                : PlacementMode::kAnywhere;
++  return AllocateIn(VmarHandle(general.vmar), AllocatePageSize(), address,
++                    placement, size, alignment, access);
++}
++
++// static
++void OS::Free(void* address, size_t size) {
++  if (std::optional<VmarHandle> vmar = Find(address, size)) {
++    CHECK(FreeIn(*vmar, AllocatePageSize(), address, size));
++  } else {
++    CHECK_EQ(0, munmap(address, size));
++  }
++}
++
++// static
++void* OS::AllocateShared(void* address, size_t size,
++                         OS::MemoryPermission access, SharedMemoryHandle handle,
++                         uint64_t offset) {
++  Reservation general = GeneralReservation();
++  PlacementMode placement = address != nullptr && Within(general, address, size)
++                                ? PlacementMode::kUseHint
++                                : PlacementMode::kAnywhere;
++  return MapPageset(VmarHandle(general.vmar), AllocatePageSize(), address,
++                    placement, size, PagesetHandle(handle.GetPlatformHandle()),
++                    offset, access);
++}
++
++// static
++void OS::FreeShared(void* address, size_t size) {
++  if (std::optional<VmarHandle> vmar = Find(address, size)) {
++    CHECK(FreeIn(*vmar, AllocatePageSize(), address, size));
++  } else {
++    CHECK_EQ(0, munmap(address, size));
++  }
++}
++
++// static
++void OS::Release(void* address, size_t size) { Free(address, size); }
++
++// static
++bool OS::SetPermissions(void* address, size_t size, MemoryPermission access) {
++  if (std::optional<VmarHandle> vmar = Find(address, size)) {
++    return SetPermissionsIn(*vmar, CommitPageSize(), address, size, access);
++  }
++  return mprotect(address, size, GetPosixProtection(access)) == 0;
++}
++
++void OS::SetDataReadOnly(void* address, size_t size) {
++  CHECK(OS::SetPermissions(address, size, MemoryPermission::kRead));
++}
++
++// static
++bool OS::SetMemoryRegionName(const void* address, size_t size,
++                             const char* name) {
++  // Labels name whole reservations, not ranges within them.
++  return false;
++}
++
++// static
++bool OS::RecommitPages(void* address, size_t size, MemoryPermission access) {
++  return SetPermissions(address, size, access);
++}
++
++// static
++bool OS::DiscardSystemPages(void* address, size_t size) {
++  if (std::optional<VmarHandle> vmar = Find(address, size)) {
++    return DiscardIn(*vmar, CommitPageSize(), address, size);
++  }
++  return madvise(address, size, MADV_DONTNEED) == 0;
++}
++
++// static
++bool OS::DecommitPages(void* address, size_t size) {
++  // vmarDecommit frees the pages at once, so they read as zero if they are
++  // opened again.
++  return SetPermissions(address, size, MemoryPermission::kNoAccess) &&
++         DiscardSystemPages(address, size);
++}
++
++// static
++bool OS::SealPages(void* address, size_t size) { return false; }
++
++// static
++bool OS::CanReserveAddressSpace() { return true; }
++
++// static
++std::optional<AddressSpaceReservation> OS::CreateAddressSpaceReservation(
++    void* hint, size_t size, size_t alignment, MemoryPermission max_permission,
++    std::optional<SharedMemoryHandle> handle) {
++  DCHECK(!handle.has_value());
++  DCHECK_EQ(0, reinterpret_cast<Address>(hint) % alignment);
++  size_t aligned = alignment > AllocatePageSize() ? alignment : 0;
++  uintptr_t start = reinterpret_cast<uintptr_t>(hint);
++  VmarHandle vmar;
++  SystemCallError error = desktop::base::vmarReserve(
++      kCurrentAddressSpace, size, aligned, &start, &vmar);
++  if (!Succeeded(error) && hint != nullptr) {
++    // The hint overlapped another reservation or lay outside the arena.
++    start = 0;
++    error = desktop::base::vmarReserve(kCurrentAddressSpace, size, aligned,
++                                       &start, &vmar);
++  }
++  if (!Succeeded(error)) return {};
++
++  if (!AllowsExecute(max_permission)) {
++    // A handle without kExecute keeps the kernel from ever making memory in
++    // the reservation executable, as the V8 sandbox requires. A process that
++    // may not make executable memory has no such right to drop.
++    desktop::Handle reduced;
++    desktop::HandleRights rights(VmarRights::kDuplicate | VmarRights::kTransfer |
++                                 VmarRights::kObserve | VmarRights::kRead |
++                                 VmarRights::kWrite | VmarRights::kAlloc);
++    if (Succeeded(desktop::base::handleReplace(vmar, rights, &reduced))) {
++      vmar = VmarHandle(static_cast<uint64_t>(reduced));
++    }
++  }
++  Label(vmar, start, "v8-reservation");
++  Reservation reservation = Record(start, size, vmar);
++  return AddressSpaceReservation(reinterpret_cast<void*>(reservation.start),
++                                 size, reservation.vmar);
++}
++
++// static
++void OS::FreeAddressSpaceReservation(AddressSpaceReservation reservation) {
++  Reservations* reservations = GetReservations();
++  {
++    MutexGuard guard(&reservations->mutex);
++    auto& list = reservations->list;
++    for (auto entry = list.begin(); entry != list.end(); ++entry) {
++      if (entry->vmar == reservation.vmar_) {
++        list.erase(entry);
++        break;
++      }
++    }
++  }
++  // Closing the handle frees everything in the reservation.
++  CHECK(Succeeded(desktop::base::handleClose(desktop::Handle(reservation.vmar_))));
++}
++
++// static
++std::optional<SharedMemoryHandle> OS::CreateSharedMemoryHandleForTesting(
++    size_t size) {
++  PagesetHandle pageset;
++  if (!Succeeded(desktop::base::pagesetCreate(size, 0, &pageset))) {
++    return std::nullopt;
++  }
++  // A pageset's offsets fault until they are allocated.
++  if (!Succeeded(desktop::base::pagesetAlloc(pageset, 0, size))) {
++    desktop::base::handleClose(pageset);
++    return std::nullopt;
++  }
++  return SharedMemoryHandle::FromPlatformHandle(static_cast<uint64_t>(pageset));
++}
++
++// static
++void OS::DestroySharedMemoryHandle(SharedMemoryHandle handle) {
++  desktop::base::handleClose(desktop::Handle(handle.GetPlatformHandle()));
++}
++
++// static
++bool OS::HasLazyCommits() { return true; }
++
++std::vector<OS::SharedLibraryAddress> OS::GetSharedLibraryAddresses() {
++  // The Loader logs where it placed each object; nothing lists them for a
++  // program to read.
++  return {};
++}
++
++void OS::SignalCodeMovingGC() {}
++
++void OS::AdjustSchedulingParams() {}
++
++std::optional<OS::MemoryRange> OS::GetFirstFreeMemoryRangeWithin(
++    OS::Address boundary_start, OS::Address boundary_end, size_t minimum_size,
++    size_t alignment) {
++  return std::nullopt;
++}
++
++std::optional<AddressSpaceReservation>
++AddressSpaceReservation::CreateSubReservation(
++    void* address, size_t size, OS::MemoryPermission max_permission) {
++  DCHECK(Contains(address, size));
++  DCHECK_EQ(0, size % OS::AllocatePageSize());
++  DCHECK_EQ(0, reinterpret_cast<uintptr_t>(address) % OS::AllocatePageSize());
++  return AddressSpaceReservation(address, size, vmar_);
++}
++
++bool AddressSpaceReservation::FreeSubReservation(
++    AddressSpaceReservation reservation) {
++  // As destroying a child VMAR does on Fuchsia, this frees what was placed in
++  // the range, which stays reserved by its parent.
++  return FreeIn(VmarHandle(reservation.vmar_), OS::AllocatePageSize(),
++                reservation.base(), reservation.size());
++}
++
++bool AddressSpaceReservation::Allocate(void* address, size_t size,
++                                       OS::MemoryPermission access) {
++  DCHECK(Contains(address, size));
++  void* allocation =
++      AllocateIn(VmarHandle(vmar_), OS::AllocatePageSize(), address,
++                 PlacementMode::kFixed, size, OS::AllocatePageSize(), access);
++  DCHECK(!allocation || allocation == address);
++  return allocation != nullptr;
++}
++
++bool AddressSpaceReservation::Free(void* address, size_t size) {
++  DCHECK(Contains(address, size));
++  return FreeIn(VmarHandle(vmar_), OS::AllocatePageSize(), address, size);
++}
++
++bool AddressSpaceReservation::AllocateShared(void* address, size_t size,
++                                             OS::MemoryPermission access,
++                                             SharedMemoryHandle handle,
++                                             uint64_t offset) {
++  DCHECK(Contains(address, size));
++  return MapPageset(VmarHandle(vmar_), OS::AllocatePageSize(), address,
++                    PlacementMode::kFixed, size,
++                    PagesetHandle(handle.GetPlatformHandle()), offset,
++                    access) != nullptr;
++}
++
++bool AddressSpaceReservation::FreeShared(void* address, size_t size) {
++  DCHECK(Contains(address, size));
++  return FreeIn(VmarHandle(vmar_), OS::AllocatePageSize(), address, size);
++}
++
++bool AddressSpaceReservation::SetPermissions(void* address, size_t size,
++                                             OS::MemoryPermission access) {
++  DCHECK(Contains(address, size));
++  return SetPermissionsIn(VmarHandle(vmar_), OS::CommitPageSize(), address,
++                          size, access);
++}
++
++bool AddressSpaceReservation::RecommitPages(void* address, size_t size,
++                                            OS::MemoryPermission access) {
++  return SetPermissions(address, size, access);
++}
++
++bool AddressSpaceReservation::DiscardSystemPages(void* address, size_t size) {
++  DCHECK(Contains(address, size));
++  return DiscardIn(VmarHandle(vmar_), OS::CommitPageSize(), address, size);
++}
++
++bool AddressSpaceReservation::DecommitPages(void* address, size_t size) {
++  DCHECK(Contains(address, size));
++  // See comment in OS::DecommitPages.
++  return SetPermissions(address, size, OS::MemoryPermission::kNoAccess) &&
++         DiscardSystemPages(address, size);
++}
++
++}  // namespace base
++}  // namespace v8
+diff --git a/src/base/platform/platform-posix.cc b/src/base/platform/platform-posix.cc
+index 7add12aa..fadc9a30 100644
+--- a/src/base/platform/platform-posix.cc
++++ b/src/base/platform/platform-posix.cc
+@@ -74,7 +74,7 @@
+ #include <sys/resource.h>
+ #endif
+ 
+-#if !defined(_AIX) && !defined(V8_OS_FUCHSIA) && !V8_OS_ZOS
++#if !defined(_AIX) && !defined(V8_OS_FUCHSIA) && !V8_OS_ZOS && !V8_OS_DESKTOPOS
+ #include <sys/syscall.h>
+ #endif
+ 
+@@ -116,7 +116,7 @@ DEFINE_LAZY_LEAKY_OBJECT_GETTER(RandomNumberGenerator,
+                                 GetPlatformRandomNumberGenerator)
+ static LazyMutex rng_mutex = LAZY_MUTEX_INITIALIZER;
+ 
+-#if !V8_OS_FUCHSIA && !V8_OS_ZOS
++#if !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS && !V8_OS_ZOS
+ #if defined(V8_TARGET_OS_MACOS) && V8_HOST_ARCH_ARM64
+ // During snapshot generation in cross builds, sysconf() runs on the Intel
+ // host and returns host page size, while the snapshot needs to use the
+@@ -201,7 +201,7 @@ void* Allocate(void* hint, size_t size, OS::MemoryPermission access,
+   return result;
+ }
+ 
+-#endif  // !V8_OS_FUCHSIA && !V8_OS_ZOS
++#endif  // !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS && !V8_OS_ZOS
+ 
+ }  // namespace
+ 
+@@ -272,11 +272,11 @@ void PosixInitializeCommon(const char* const gc_fake_mmap) {
+   g_gc_fake_mmap = gc_fake_mmap;
+ }
+ 
+-#if !V8_OS_FUCHSIA
++#if !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ void OS::Initialize(const char* const gc_fake_mmap) {
+   PosixInitializeCommon(gc_fake_mmap);
+ }
+-#endif  // !V8_OS_FUCHSIA
++#endif  // !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ 
+ bool OS::IsHardwareEnforcedShadowStacksEnabled() { return false; }
+ 
+@@ -459,7 +459,7 @@ void* OS::GetRandomMmapAddr() {
+ }
+ 
+ // TODO(bbudge) Move Cygwin and Fuchsia stuff into platform-specific files.
+-#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ #if !V8_OS_ZOS
+ // static
+ void* OS::Allocate(void* hint, size_t size, size_t alignment,
+@@ -780,7 +780,7 @@ bool OS::HasLazyCommits() {
+ #endif
+ }
+ #endif  // !V8_OS_ZOS
+-#endif  // !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#endif  // !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ 
+ const char* OS::GetGCFakeMMapFile() {
+   return g_gc_fake_mmap;
+@@ -927,6 +927,8 @@ int OS::GetCurrentThreadIdInternal() {
+   return static_cast<int>(thread_self());
+ #elif V8_OS_FUCHSIA
+   return static_cast<int>(zx_thread_self());
++#elif V8_OS_DESKTOPOS
++  return static_cast<int>(gettid());
+ #elif V8_OS_SOLARIS
+   return static_cast<int>(pthread_self());
+ #elif V8_OS_ZOS
+@@ -1128,7 +1130,7 @@ void OS::StrNCpy(char* dest, int length, const char* src, size_t n) {
+ // POSIX Address space reservation support.
+ //
+ 
+-#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#if !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ 
+ std::optional<AddressSpaceReservation>
+ AddressSpaceReservation::CreateSubReservation(
+@@ -1210,7 +1212,7 @@ bool AddressSpaceReservation::DecommitPages(void* address, size_t size) {
+   return OS::DecommitPages(address, size);
+ }
+ 
+-#endif  // !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#endif  // !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ 
+ // ----------------------------------------------------------------------------
+ // POSIX thread support.
+diff --git a/src/base/platform/platform-posix.h b/src/base/platform/platform-posix.h
+index 6836a5b3..3bc35912 100644
+--- a/src/base/platform/platform-posix.h
++++ b/src/base/platform/platform-posix.h
+@@ -24,7 +24,7 @@ class PosixTimezoneCache : public TimezoneCache {
+   static const int msPerSecond = 1000;
+ };
+ 
+-#if !V8_OS_FUCHSIA
++#if !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ int GetProtectionFromMemoryPermission(OS::MemoryPermission access);
+ #endif
+ 
+diff --git a/src/base/platform/platform.h b/src/base/platform/platform.h
+index 7692528c..170b1a15 100644
+--- a/src/base/platform/platform.h
++++ b/src/base/platform/platform.h
+@@ -530,6 +530,9 @@ class V8_BASE_EXPORT AddressSpaceReservation {
+ #if V8_OS_FUCHSIA
+   AddressSpaceReservation(void* base, size_t size, zx_handle_t vmar)
+       : base_(base), size_(size), vmar_(vmar) {}
++#elif V8_OS_DESKTOPOS
++  AddressSpaceReservation(void* base, size_t size, uint64_t vmar)
++      : base_(base), size_(size), vmar_(vmar) {}
+ #else
+   AddressSpaceReservation(void* base, size_t size) : base_(base), size_(size) {}
+ #endif  // V8_OS_FUCHSIA
+@@ -540,6 +543,10 @@ class V8_BASE_EXPORT AddressSpaceReservation {
+ #if V8_OS_FUCHSIA
+   // On Fuchsia, address space reservations are backed by VMARs.
+   zx_handle_t vmar_ = ZX_HANDLE_INVALID;
++#elif V8_OS_DESKTOPOS
++  // On DesktopOS too: a handle to the reservation the range is in, shared with
++  // the reservation it is a sub-reservation of.
++  uint64_t vmar_ = 0;
+ #endif  // V8_OS_FUCHSIA
+ };
+ 
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 528cf0e9..2061571c 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -3715,9 +3715,11 @@ DEFINE_BOOL_READONLY(expose_memory_corruption_api, false,
+ DEFINE_BOOL(sandbox_prohibit_insecure_mode, false,
+             "Prohibits an insecure sandbox setup.")
+ 
+-#if defined(V8_OS_AIX) && defined(COMPONENT_BUILD)
++#if (defined(V8_OS_AIX) && defined(COMPONENT_BUILD)) || defined(V8_OS_DESKTOPOS)
+ // FreezeFlags relies on mprotect() method, which does not work by default on
+ // shared mem: https://www.ibm.com/docs/en/aix/7.2?topic=m-mprotect-subroutine
++// On DesktopOS, a program cannot change the protection of its own image, which
++// the Loader placed in a reservation the program holds no handle to.
+ DEFINE_BOOL(freeze_flags_after_init, false,
+             "Disallow changes to flag values after initializing V8")
+ #else
+diff --git a/src/libsampler/sampler.cc b/src/libsampler/sampler.cc
+index 16cd153d..ef0e9a09 100644
+--- a/src/libsampler/sampler.cc
++++ b/src/libsampler/sampler.cc
+@@ -63,6 +63,14 @@ using zx_thread_state_general_regs_t = zx_arm64_general_regs_t;
+ #endif
+ #endif  // !defined(ZX_THREAD_STATE_GENERAL_REGS)
+ 
++#elif V8_OS_DESKTOPOS
++
++#include <base/system/handle.h>
++#include <base/system/object.h>
++#include <base/system/thread.h>
++
++#include "src/base/platform/time.h"
++
+ #endif
+ 
+ #include <algorithm>
+@@ -321,6 +329,35 @@ class Sampler::PlatformData {
+   zx_handle_t profiled_thread_ = ZX_HANDLE_INVALID;
+ };
+ 
++#elif V8_OS_DESKTOPOS
++
++// As on Fuchsia, the sampler suspends the profiled thread and reads its
++// registers, through a handle to it that can do only that.
++class Sampler::PlatformData {
++ public:
++  PlatformData() {
++    desktop::Handle thread;
++    desktop::HandleRights rights(desktop::ThreadRights::kSuspend |
++                                 desktop::ThreadRights::kReadState |
++                                 desktop::ThreadRights::kObserve);
++    if (desktop::base::handleDuplicate(desktop::kCurrentThread, rights,
++                                       &thread) ==
++        desktop::SystemCallError::kSuccess) {
++      profiled_thread_ = desktop::ThreadHandle(static_cast<uint64_t>(thread));
++    }
++  }
++  ~PlatformData() {
++    if (profiled_thread_.isValid()) {
++      desktop::base::handleClose(profiled_thread_);
++    }
++  }
++
++  desktop::ThreadHandle profiled_thread() { return profiled_thread_; }
++
++ private:
++  desktop::ThreadHandle profiled_thread_;
++};
++
+ #endif  // USE_SIGNALS
+ 
+ #if defined(USE_SIGNALS)
+@@ -691,6 +728,53 @@ void Sampler::DoSample() {
+ #undef ZX_THREAD_STATE_GENERAL_REGS
+ #endif
+ 
++#elif V8_OS_DESKTOPOS
++
++void Sampler::DoSample() {
++  desktop::ThreadHandle profiled_thread = platform_data()->profiled_thread();
++  if (!profiled_thread.isValid()) return;
++
++  desktop::SuspendHandle suspension;
++  if (desktop::base::threadSuspend(profiled_thread, &suspension) !=
++      desktop::SystemCallError::kSuccess) {
++    return;
++  }
++
++  // The suspension takes effect asynchronously. Wait for it, as Fuchsia's
++  // sampler does, up to 100ms, after which the sample is dropped rather than
++  // holding up the sampler thread.
++  base::TimeTicks deadline =
++      base::TimeTicks::Now() + base::TimeDelta::FromMilliseconds(100);
++  uint32_t signals = 0;
++  while (desktop::base::objectSignals(profiled_thread, &signals) ==
++             desktop::SystemCallError::kSuccess &&
++         (signals & desktop::kSignalSuspended) == 0 &&
++         base::TimeTicks::Now() < deadline) {
++    desktop::base::threadYield();
++  }
++
++  desktop::ThreadGeneralState thread_state = {};
++  if ((signals & desktop::kSignalSuspended) != 0 &&
++      desktop::base::threadReadState(
++          profiled_thread, desktop::ThreadStateKind::kGeneral, &thread_state,
++          sizeof(thread_state)) == desktop::SystemCallError::kSuccess) {
++    v8::RegisterState state;
++#if V8_HOST_ARCH_X64
++    state.pc = reinterpret_cast<void*>(thread_state.rip);
++    state.sp = reinterpret_cast<void*>(thread_state.rsp);
++    state.fp = reinterpret_cast<void*>(thread_state.rbp);
++#elif V8_HOST_ARCH_ARM64
++    state.pc = reinterpret_cast<void*>(thread_state.pc);
++    state.sp = reinterpret_cast<void*>(thread_state.sp);
++    state.fp = reinterpret_cast<void*>(thread_state.x[29]);
++#endif
++    SampleStack(state);
++  }
++
++  // Closing the suspension resumes the thread.
++  desktop::base::handleClose(suspension);
++}
++
+ #endif  // USE_SIGNALS
+ 
+ }  // namespace sampler
+diff --git a/src/libsampler/sampler.h b/src/libsampler/sampler.h
+index 9c75d3a0..ccb39c42 100644
+--- a/src/libsampler/sampler.h
++++ b/src/libsampler/sampler.h
+@@ -13,7 +13,7 @@
+ #include "src/base/lazy-instance.h"
+ #include "src/base/macros.h"
+ 
+-#if V8_OS_POSIX && !V8_OS_CYGWIN && !V8_OS_FUCHSIA
++#if V8_OS_POSIX && !V8_OS_CYGWIN && !V8_OS_FUCHSIA && !V8_OS_DESKTOPOS
+ #define USE_SIGNALS
+ #endif
+ 

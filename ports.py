@@ -37,6 +37,16 @@ ARCHITECTURES = ("aarch64", "x86_64")
 # Changes to crates.io crates, shared by every Rust port: crates/<name>-<version>/*.patch.
 CRATE_PATCHES = ROOT / "crates"
 
+# Chromium-family upstreams are gclient checkouts rather than submodules: build/gclient/<port>, with
+# depot_tools beside them at a pinned revision, never updating itself.
+GCLIENT = ROOT / "build" / "gclient"
+DEPOT_TOOLS = GCLIENT / "depot_tools"
+DEPOT_TOOLS_URL = "https://chromium.googlesource.com/chromium/tools/depot_tools.git"
+DEPOT_TOOLS_REVISION = "472f417d5fd8729a823254281151537d3730e8c6"
+# What a patched repository of a gclient checkout is reset to: the revision gclient checked out.
+GCLIENT_UPSTREAM = "ports-upstream"
+GCLIENT_BRANCH = "desktopos"
+
 
 def fail(message: str) -> None:
     raise SystemExit(f"ports: {message}")
@@ -132,6 +142,196 @@ def patched(name: str, module: ModuleType) -> Path:
     return copy
 
 
+def depot_tools() -> dict[str, str]:
+    """The environment gclient, GN and the Chromium build scripts run in: depot_tools first on PATH, at
+    DEPOT_TOOLS_REVISION, cloned without history the first time, with updates and metrics off."""
+    environment = dict(
+        os.environ,
+        PATH=f"{DEPOT_TOOLS}{os.pathsep}{os.environ.get('PATH', '')}",
+        DEPOT_TOOLS_UPDATE="0",
+        DEPOT_TOOLS_METRICS="0",
+    )
+    marker = DEPOT_TOOLS / "python3_bin_reldir.txt"
+    if (DEPOT_TOOLS / ".git").is_dir() and pinned(DEPOT_TOOLS) == DEPOT_TOOLS_REVISION and marker.is_file():
+        return environment
+    if not (DEPOT_TOOLS / ".git").is_dir():
+        DEPOT_TOOLS.mkdir(parents=True)
+        run(["git", "-C", DEPOT_TOOLS, "init", "--quiet"])
+        run(["git", "-C", DEPOT_TOOLS, "remote", "add", "origin", DEPOT_TOOLS_URL])
+    run(["git", "-C", DEPOT_TOOLS, "fetch", "--quiet", "--depth", "1", "origin", DEPOT_TOOLS_REVISION])
+    run(["git", "-C", DEPOT_TOOLS, "checkout", "--quiet", "--detach", DEPOT_TOOLS_REVISION])
+    # Fetches the Python and CIPD clients depot_tools runs everything with. Its last step signs in to
+    # Google's services, which fails without credentials and is not needed.
+    subprocess.run([DEPOT_TOOLS / "ensure_bootstrap"], env=environment, check=False, stdout=subprocess.DEVNULL)
+    if not marker.is_file():
+        fail("depot_tools did not bootstrap; run build/gclient/depot_tools/ensure_bootstrap to see why")
+    return environment
+
+
+def gclient_patches(name: str) -> dict[str, list[Path]]:
+    """<port>/patches/<repository>/*.patch, by the repository's path in the gclient checkout."""
+    directory = ROOT / name / "patches"
+    found: dict[str, list[Path]] = {}
+    for patch in sorted(directory.rglob("*.patch")):
+        found.setdefault(patch.parent.relative_to(directory).as_posix(), []).append(patch)
+    return found
+
+
+def gclient_digest(name: str) -> str:
+    digest = hashlib.sha256()
+    for repository, files in sorted(gclient_patches(name).items()):
+        for patch in files:
+            digest.update(f"{repository}/{patch.name}\0".encode() + patch.read_bytes())
+    return digest.hexdigest()
+
+
+def git_output(repository: Path, *arguments: str) -> str:
+    return run(["git", "-C", repository, *arguments], capture_output=True, text=True).stdout.strip()
+
+
+def gclient_checkout(name: str, module: ModuleType) -> Path:
+    """build/gclient/<port>: the recipe's GCLIENT solution synced without history, with the port's patches
+    applied in place, as commits on a `desktopos` branch in each repository they change. Copying the tree, as
+    other ports do, would be tens of gigabytes for Chromium. Synced again when the solution changes and patched
+    again when the patches do, refusing to discard a repository's uncommitted changes or unsaved commits."""
+    root = GCLIENT / name
+    spec = module.GCLIENT
+    solution = {
+        "name": spec["name"],
+        "url": f"{spec['url']}@{spec['revision']}",
+        "deps_file": "DEPS",
+        "managed": False,
+        "custom_deps": spec.get("custom_deps", {}),
+        "custom_vars": spec.get("custom_vars", {}),
+    }
+    text = f"solutions = {json.dumps([solution], indent=2)}\n".replace("null", "None")
+    text = text.replace("true", "True").replace("false", "False")
+    marker = root / "ports-gclient.json"
+    try:
+        state = json.loads(marker.read_text())
+    except (OSError, ValueError):
+        state = {}
+    found = gclient_patches(name)
+
+    def guard(repository: Path, head: str | None) -> None:
+        if git_output(repository, "status", "--porcelain", "--untracked-files=no"):
+            fail(f"{repository.relative_to(ROOT)} has uncommitted changes; commit and save them, or discard them")
+        if head and git_output(repository, "rev-parse", "HEAD") != head:
+            fail(f"{repository.relative_to(ROOT)} has commits `ports.py save {name}` has not written back")
+
+    applied: dict[str, str] = state.get("heads", {})
+    environment = depot_tools()
+    if state.get("gclient") != text:
+        # gclient checks each repository out at its pinned revision, so patched ones go back there first.
+        for repository, head in applied.items():
+            guard(root / repository, head)
+            run(["git", "-C", root / repository, "checkout", "--quiet", "--detach", GCLIENT_UPSTREAM])
+        root.mkdir(parents=True, exist_ok=True)
+        (root / ".gclient").write_text(text)
+        run(
+            ["gclient", "sync", "--no-history", "--shallow", "--delete_unversioned_trees", "--jobs", "8"],
+            cwd=root,
+            env=environment,
+        )
+        # A dependency the solution leaves out stays on disk if it was fetched from Cloud Storage rather than git.
+        for path, value in solution["custom_deps"].items():
+            if value is None and (root / path).is_dir():
+                shutil.rmtree(root / path)
+        applied = {}
+        state = {"gclient": text}
+        marker.write_text(json.dumps(state))
+
+    if state.get("patches") != gclient_digest(name):
+        for repository in sorted({*applied, *found}):
+            path = root / repository
+            if not (path / ".git").exists():
+                fail(f"{name}/patches/{repository} names {path.relative_to(ROOT)}, which is not a repository")
+            guard(path, applied.get(repository))
+            tags = git_output(path, "tag", "--list", GCLIENT_UPSTREAM)
+            if not tags:
+                if (
+                    subprocess.run(["git", "-C", path, "symbolic-ref", "-q", "HEAD"], capture_output=True).returncode
+                    == 0
+                ):
+                    fail(f"{path.relative_to(ROOT)} is on a branch, not at gclient's revision")
+                run(["git", "-C", path, "tag", GCLIENT_UPSTREAM])
+            if repository in found:
+                run(["git", "-C", path, "checkout", "--quiet", "-B", GCLIENT_BRANCH, GCLIENT_UPSTREAM])
+                # Committer details are fixed so a patch applied again makes the same commits.
+                identity = dict(
+                    environment,
+                    GIT_COMMITTER_NAME="ports.py",
+                    GIT_COMMITTER_EMAIL="ports@localhost",
+                    GIT_COMMITTER_DATE="2000-01-01T00:00:00Z",
+                )
+                run(
+                    ["git", "-C", path, "am", "--quiet", "--committer-date-is-author-date", *found[repository]],
+                    env=identity,
+                )
+                applied[repository] = git_output(path, "rev-parse", "HEAD")
+            else:
+                run(["git", "-C", path, "checkout", "--quiet", "--detach", GCLIENT_UPSTREAM])
+                run(["git", "-C", path, "branch", "--quiet", "-D", GCLIENT_BRANCH])
+                applied.pop(repository, None)
+        state.update(patches=gclient_digest(name), heads=applied)
+        marker.write_text(json.dumps(state))
+    return root / spec["name"]
+
+
+def gclient_edit(name: str, module: ModuleType, repositories: list[str]) -> None:
+    """Puts each named repository of the checkout, and every one already patched, on its `desktopos` branch, for
+    commits that `ports.py save` writes back. The checkout is where a gclient port is edited, since it is the only
+    copy and its build is the one to test with."""
+    root = GCLIENT / name
+    gclient_checkout(name, module)
+    marker = root / "ports-gclient.json"
+    state = json.loads(marker.read_text())
+    heads = state.setdefault("heads", {})
+    for repository in repositories:
+        path = root / repository
+        if not (path / ".git").exists():
+            fail(f"{path.relative_to(ROOT)} is not a repository of the checkout")
+        if repository in heads:
+            continue
+        if git_output(path, "status", "--porcelain", "--untracked-files=no"):
+            fail(f"{path.relative_to(ROOT)} has uncommitted changes")
+        if not git_output(path, "tag", "--list", GCLIENT_UPSTREAM):
+            run(["git", "-C", path, "tag", GCLIENT_UPSTREAM])
+        run(["git", "-C", path, "checkout", "--quiet", "-B", GCLIENT_BRANCH, GCLIENT_UPSTREAM])
+        heads[repository] = git_output(path, "rev-parse", "HEAD")
+    marker.write_text(json.dumps(state))
+    for repository in sorted(heads):
+        print(f"ports: commit in {(root / repository).relative_to(ROOT)} on {GCLIENT_BRANCH}")
+
+
+def gclient_save(name: str) -> None:
+    """Writes each edited repository's `desktopos` commits back as <port>/patches/<repository>, and records them
+    as applied, so the next build does not apply them again."""
+    root = GCLIENT / name
+    marker = root / "ports-gclient.json"
+    state = json.loads(marker.read_text())
+    directory = ROOT / name / "patches"
+    shutil.rmtree(directory, ignore_errors=True)
+    heads = {}
+    for relative in sorted(state.get("heads", {})):
+        repository = root / relative
+        if git_output(repository, "status", "--porcelain", "--untracked-files=no"):
+            fail(f"{repository.relative_to(ROOT)} has uncommitted changes; commit them first")
+        output = directory / relative
+        output.mkdir(parents=True, exist_ok=True)
+        export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", output]
+        run(["git", "-C", repository, *export, f"{GCLIENT_UPSTREAM}..{GCLIENT_BRANCH}"])
+        count = len(list(output.glob("*.patch")))
+        if count:
+            heads[relative] = git_output(repository, "rev-parse", GCLIENT_BRANCH)
+        print(f"ports: wrote {count} patch(es) to {output.relative_to(ROOT)}")
+    for empty in sorted(directory.rglob("*"), reverse=True) if directory.is_dir() else []:
+        if empty.is_dir() and not any(empty.iterdir()):
+            empty.rmdir()
+    state.update(patches=gclient_digest(name), heads=heads)
+    marker.write_text(json.dumps(state))
+
+
 def inside(name: str) -> Path:
     """A bundle-relative path, refused if it is absolute or climbs out of the bundle."""
     relative = Path(name)
@@ -191,9 +391,14 @@ class Port:
         self.sdk = sdk
         self.architecture = sdk.architecture
         self.directory = ROOT / name
-        self.build = ROOT / "build" / self.architecture / name
         self.bundle = ROOT / "out" / self.architecture / module.BUNDLE
-        self.source = patched(name, module)
+        if hasattr(module, "GCLIENT"):
+            # GN keeps its build directory inside the source tree its paths are relative to.
+            self.source = gclient_checkout(name, module)
+            self.build = self.source / "out" / f"desktopos-{self.architecture}"
+        else:
+            self.source = patched(name, module)
+            self.build = ROOT / "build" / self.architecture / name
 
     def cmake(self, source: Path, name: str, options: dict[str, str] | None = None) -> Path:
         """Builds an upstream CMake dependency with the SDK toolchain, beside the port's Meson build."""
@@ -308,6 +513,82 @@ class Port:
         run(command, env=dict(os.environ, DESKTOP_CARGO_VENDORED_LIBC="1"))
         marker.write_text(json.dumps(current))
         return self.build / self.sdk.description["triple"] / "release"
+
+    def gn(self, targets: list[str], args: dict[str, object] | None = None) -> Path:
+        """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/desktopos-<arch>, and returns
+        that directory. The desktopos toolchain the port's patches add to Chromium's build/ compiles with the SDK's
+        clang against the SDK as sysroot. Host tools build with the checkout's own clang, as for any Mac build,
+        and Rust everywhere with the SDK's rustc and its prebuilt standard library. `args` are the recipe's own
+        GN arguments."""
+        description = self.sdk.description
+        clang = Path(description["tools"]["clang"]["resolved"])
+        toolchain = clang.parent.parent
+        version = run([clang, "-dumpversion"], capture_output=True, text=True).stdout.strip().split(".")[0]
+        rust = description["rust"]
+        values = {
+            "target_os": "desktopos",
+            "target_cpu": {"x86_64": "x64", "aarch64": "arm64"}[self.architecture],
+            "desktopos_sdk": str(self.sdk.path),
+            "desktopos_clang_base_path": str(toolchain),
+            "desktopos_clang_version": version,
+            "rust_sysroot_absolute": str(Path(rust["rustc"]).parent.parent),
+            # bindgen and the libclang it parses headers with, from `tools/toolchain.py bindgen` in the OS checkout.
+            "rust_bindgen_root": str(Path(rust["rustc"]).parent.parent),
+            # Only names the compiler to GN, which rebuilds Rust when it changes.
+            "rustc_version": hashlib.sha256(json.dumps(rust["identity"], sort_keys=True).encode()).hexdigest()[:16],
+            # The toolchain's standard library is built without the profiler runtime.
+            "removed_rust_stdlib_libs": ["profiler_builtins"],
+            "use_remoteexec": False,
+            "use_siso": False,
+            **(args or {}),
+        }
+
+        def literal(value: object) -> str:
+            if isinstance(value, bool):
+                return "true" if value else "false"
+            if isinstance(value, (list, tuple)):
+                return "[" + ", ".join(literal(item) for item in value) + "]"
+            if isinstance(value, int):
+                return str(value)
+            return json.dumps(str(value))
+
+        text = "".join(f"{key} = {literal(value)}\n" for key, value in values.items())
+        environment = depot_tools()
+        # Chromium's Rust rules pass -Z options, which a release compiler takes only with this set.
+        environment["RUSTC_BOOTSTRAP"] = "1"
+        marker = self.build / "ports-sdk.json"
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        current = {"sdk": str(self.sdk.path), "fingerprint": self.sdk.fingerprint()}
+        # A new export starts the build over: nothing in GN's graph tracks the base libraries every link takes.
+        if previous != current and (self.build / "build.ninja").is_file():
+            run(["gn", "clean", self.build], cwd=self.source, env=environment)
+        self.build.mkdir(parents=True, exist_ok=True)
+        arguments = self.build / "args.gn"
+        if not arguments.is_file() or arguments.read_text() != text or not (self.build / "build.ninja").is_file():
+            arguments.write_text(text)
+            run(["gn", "gen", self.build], cwd=self.source, env=environment)
+        run([self.source / "third_party" / "ninja" / "ninja", "-C", self.build, *targets], env=environment)
+        marker.write_text(json.dumps(current))
+        return self.build
+
+    def split(self, program: str) -> str:
+        """Copies `program`, a file in the build directory that its own build linked, to split/ in the build
+        directory, stripped, with its debug data in a .dbg file beside it that the copy's debug link names, as the
+        SDK's driver leaves the images it links. Returns the copy's path for stage."""
+        objcopy = self.sdk.description["tools"]["objcopy"]["resolved"]
+        source = self.build / program
+        directory = self.build / "split"
+        directory.mkdir(exist_ok=True)
+        image = directory / source.name
+        debug = directory / (source.name + ".dbg")
+        run([objcopy, "--only-keep-debug", source, debug])
+        run([objcopy, "--strip-debug", "--strip-unneeded", source, image])
+        # objcopy records only the debug file's name, which a debugger looks for beside the image.
+        run([objcopy, f"--add-gnu-debuglink={debug.name}", image], cwd=directory)
+        return str(image.relative_to(self.build))
 
     def vendor(self, manifest: Path) -> Path:
         """build/crates/<port>: the crates manifest's Cargo.lock names, fetched once, with crates/ applied to them,
@@ -497,8 +778,8 @@ def build(options: argparse.Namespace) -> list[Port]:
 
 def test(options: argparse.Namespace) -> None:
     for port in build(options):
-        # A cargo port's tests are programs for DesktopOS, which do not run here: building is its check.
-        if (port.build / "build.ninja").is_file():
+        # A cargo or GN port's tests are programs for DesktopOS, which do not run here: building is its check.
+        if (port.build / "meson-info").is_dir():
             run([find("meson"), "test", "-C", port.build, "--print-errorlogs"])
 
 
@@ -541,6 +822,11 @@ def work(name: str) -> Path:
 def edit(options: argparse.Namespace) -> None:
     for name in options.ports:
         module = recipe(name)
+        if hasattr(module, "GCLIENT"):
+            gclient_edit(name, module, options.repository)
+            continue
+        if options.repository:
+            fail(f"{name} is a submodule port; --repository names a repository of a gclient checkout")
         tree = work(name)
         if tree.exists():
             fail(f"{tree.relative_to(ROOT)} exists; save it, or delete it to start again")
@@ -555,6 +841,9 @@ def edit(options: argparse.Namespace) -> None:
 def save(options: argparse.Namespace) -> None:
     for name in options.ports:
         module = recipe(name)
+        if hasattr(module, "GCLIENT"):
+            gclient_save(name)
+            continue
         tree = work(name)
         if not tree.is_dir():
             fail(f"{tree.relative_to(ROOT)} does not exist; `ports.py edit {name}` makes it")
@@ -647,8 +936,15 @@ def main() -> int:
                 help="also place FILE at IMAGE_PATH, such as game data under /Home",
             )
 
-    for command, text in (("edit", "check out upstream with the patches as commits"), ("save", "write them back")):
-        commands.add_parser(command, help=text).add_argument("ports", nargs="+")
+    edit_parser = commands.add_parser("edit", help="check out upstream with the patches as commits")
+    edit_parser.add_argument("ports", nargs="+")
+    edit_parser.add_argument(
+        "--repository",
+        action="append",
+        default=[],
+        help="for a gclient port, a repository of its checkout to put on the desktopos branch, such as v8/build",
+    )
+    commands.add_parser("save", help="write them back").add_argument("ports", nargs="+")
     for command, text in (
         ("crate-edit", "check out a crates.io crate with its patches as commits"),
         ("crate-save", "write them back"),

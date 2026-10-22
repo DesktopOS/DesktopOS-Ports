@@ -1,0 +1,631 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 21 Oct 2026 21:25:45 -0400
+Subject: [PATCH] Add DesktopOS as a target
+
+A desktopos OS (is_desktopos, BUILDFLAG(IS_DESKTOPOS)) and toolchain that
+compiles and links with the DesktopOS SDK's clang against the SDK as
+sysroot, while host tools keep clang_base_path's clang. Its compiler
+config defines _GNU_SOURCE and asks for an 8 MiB main-thread stack, as
+Fuchsia's does. DesktopOS uses the SDK's libc++ with hardening and its
+compiler-rt, and no Chromium clang plugins.
+
+A toolchain named by rust_sysroot_absolute can now stand in for
+Chromium's Rust: rustc and bindgen inputs follow rust_sysroot,
+removed_rust_stdlib_libs also removes profiler_builtins, the pinned-Rust
+check is skipped, bindgen runs without rustfmt when there is none, and
+the allocator shim is built without function merging so Mach-O keeps its
+weak symbols global.
+---
+ build_config.h                  | 17 ++++++++++----
+ config/BUILDCONFIG.gn           |  6 +++++
+ config/c++/c++.gni              | 10 ++++++--
+ config/clang/BUILD.gn           |  8 +++++++
+ config/clang/clang.gni          | 15 +++++++++++-
+ config/compiler/BUILD.gn        | 12 ++++++----
+ config/compiler_cpu_abi.gn      | 14 +++++++++--
+ config/desktopos/BUILD.gn       | 17 ++++++++++++++
+ config/desktopos/config.gni     | 25 ++++++++++++++++++++
+ config/rust.gni                 | 13 +++++++----
+ config/sysroot.gni              |  4 ++++
+ rust/allocator/BUILD.gn         |  7 ++++++
+ rust/cargo_crate.gni            |  4 ++--
+ rust/gni_impl/run_bindgen.py    | 13 ++++++-----
+ rust/known-target-triples.txt   |  2 ++
+ rust/rust_bindgen_generator.gni | 23 ++++++++++++++----
+ rust/std/BUILD.gn               | 11 +++++----
+ toolchain/desktopos/BUILD.gn    | 41 +++++++++++++++++++++++++++++++++
+ toolchain/toolchain.gni         |  9 +++++++-
+ 19 files changed, 217 insertions(+), 34 deletions(-)
+ create mode 100644 config/desktopos/BUILD.gn
+ create mode 100644 config/desktopos/config.gni
+ create mode 100644 toolchain/desktopos/BUILD.gn
+
+diff --git a/build_config.h b/build_config.h
+index 0e3bcb4..2367a81 100644
+--- a/build_config.h
++++ b/build_config.h
+@@ -15,14 +15,15 @@
+ //    Deprecated: #if defined(OS_WIN)
+ //
+ //  Operating System:
+-//    IS_AIX / IS_ANDROID / IS_ASMJS / IS_CHROMEOS / IS_FREEBSD / IS_FUCHSIA /
++//    IS_AIX / IS_ANDROID / IS_ASMJS / IS_CHROMEOS / IS_DESKTOPOS /
++//    IS_FREEBSD / IS_FUCHSIA /
+ //    IS_IOS / IS_IOS_MACCATALYST / IS_IOS_TVOS / IS_LINUX / IS_MAC /
+ //    IS_NETBSD / IS_OPENBSD / IS_QNX / IS_SOLARIS / IS_WATCHOS / IS_WIN
+ //  Operating System family:
+ //    IS_APPLE: IOS or MAC or IOS_MACCATALYST or IOS_TVOS or WATCHOS
+ //    IS_BSD: FREEBSD or NETBSD or OPENBSD
+-//    IS_POSIX: AIX or ANDROID or ASMJS or CHROMEOS or FREEBSD or IOS or LINUX
+-//              or MAC or NETBSD or OPENBSD or QNX or SOLARIS
++//    IS_POSIX: AIX or ANDROID or ASMJS or CHROMEOS or DESKTOPOS or FREEBSD or
++//              IOS or LINUX or MAC or NETBSD or OPENBSD or QNX or SOLARIS
+ 
+ // This file also adds defines specific to the platform, architecture etc.
+ //
+@@ -104,6 +105,8 @@
+ #define OS_WIN 1
+ #elif defined(__Fuchsia__)
+ #define OS_FUCHSIA 1
++#elif defined(__desktopos__)
++#define OS_DESKTOPOS 1
+ #elif defined(__FreeBSD__)
+ #define OS_FREEBSD 1
+ #elif defined(__NetBSD__)
+@@ -142,7 +145,7 @@
+     defined(OS_FREEBSD) || defined(OS_IOS) || defined(OS_LINUX) ||   \
+     defined(OS_CHROMEOS) || defined(OS_MAC) || defined(OS_NETBSD) || \
+     defined(OS_OPENBSD) || defined(OS_QNX) || defined(OS_SOLARIS) || \
+-    defined(OS_ZOS)
++    defined(OS_ZOS) || defined(OS_DESKTOPOS)
+ #define OS_POSIX 1
+ #endif
+ 
+@@ -183,6 +186,12 @@
+ #define BUILDFLAG_INTERNAL_IS_CHROMEOS() (0)
+ #endif
+ 
++#if defined(OS_DESKTOPOS)
++#define BUILDFLAG_INTERNAL_IS_DESKTOPOS() (1)
++#else
++#define BUILDFLAG_INTERNAL_IS_DESKTOPOS() (0)
++#endif
++
+ #if defined(OS_FREEBSD)
+ #define BUILDFLAG_INTERNAL_IS_FREEBSD() (1)
+ #else
+diff --git a/config/BUILDCONFIG.gn b/config/BUILDCONFIG.gn
+index bc4236a..488cf9b 100644
+--- a/config/BUILDCONFIG.gn
++++ b/config/BUILDCONFIG.gn
+@@ -297,6 +297,8 @@ if (target_os == "android") {
+   _default_toolchain = "//build/toolchain/aix:$target_cpu"
+ } else if (target_os == "zos") {
+   _default_toolchain = "//build/toolchain/zos:$target_cpu"
++} else if (target_os == "desktopos") {
++  _default_toolchain = "//build/toolchain/desktopos:$target_cpu"
+ } else if (target_os == "emscripten") {
+   # Because it's too hard to remove all targets from //BUILD.gn that do not work
+   # with it.
+@@ -335,6 +337,10 @@ if (custom_toolchain != "") {
+ 
+ is_android = current_os == "android"
+ is_chromeos = current_os == "chromeos"
++
++# DesktopOS is a Unix built on handles, channels and reservations, whose
++# native backends follow Fuchsia's; see build/config/desktopos.
++is_desktopos = current_os == "desktopos"
+ is_fuchsia = current_os == "fuchsia"
+ is_ios = current_os == "ios"
+ is_linux = current_os == "linux"
+diff --git a/config/c++/c++.gni b/config/c++/c++.gni
+index 9455c44..0b641ef 100644
+--- a/config/c++/c++.gni
++++ b/config/c++/c++.gni
+@@ -14,7 +14,10 @@ declare_args() {
+   #
+   # WARNING: Bringing your own C++ standard library is deprecated and will not
+   # be supported in the future. This flag will be removed.
+-  use_custom_libcxx = true
++  #
++  # DesktopOS programs use the SDK's libc++, the C++ library the system's own
++  # libraries are built against.
++  use_custom_libcxx = !is_desktopos
+ 
+   # Use libc++ instead of stdlibc++ when using the host_cpu toolchain, even if
+   # use_custom_libcxx is false. This is useful for cross-compiles where a custom
+@@ -113,7 +116,10 @@ assert(
+ # The saigo libc++ is distinct from the custom hermetic libc++. However, since
+ # the Chrome team controls the saigo toolchain, it is safe to unconditionally
+ # enable libc++ hardening there as well.
+-use_safe_libcxx = use_custom_libcxx && enable_safe_libcxx
++#
++# The DesktopOS SDK's libc++ is built from the same LLVM as its compiler, with
++# hardening available to every translation unit that asks for it.
++use_safe_libcxx = (use_custom_libcxx || is_desktopos) && enable_safe_libcxx
+ 
+ # libc++abi needs to be exported from executables to be picked up by shared
+ # libraries on certain instrumented builds.
+diff --git a/config/clang/BUILD.gn b/config/clang/BUILD.gn
+index 299504f..caa30d0 100644
+--- a/config/clang/BUILD.gn
++++ b/config/clang/BUILD.gn
+@@ -5,6 +5,7 @@
+ import("//build/config/pch.gni")
+ import("//build/config/rust.gni")
+ import("clang.gni")
++import("//build/config/desktopos/config.gni")
+ 
+ if (is_ios) {
+   # For `target_environment` and `target_platform`.
+@@ -176,6 +177,13 @@ template("clang_lib") {
+ 
+     config(target_name) {
+     }
++  } else if (is_desktopos) {
++    # The SDK carries compiler-rt's builtins, and no other runtime.
++    config(target_name) {
++      if (invoker.libname == "builtins") {
++        libs = [ "$desktopos_sdk/lib/libclang_rt.builtins.a" ]
++      }
++    }
+   } else {
+     config(target_name) {
+       _dir = ""
+diff --git a/config/clang/clang.gni b/config/clang/clang.gni
+index 1e5dc57..f9b23ef 100644
+--- a/config/clang/clang.gni
++++ b/config/clang/clang.gni
+@@ -63,7 +63,7 @@ declare_args() {
+   # Indicates if the build should use the Chrome-specific plugins for enforcing
+   # coding guidelines, etc. Only used when compiling with Chromium's Clang.
+   # Setting this enables all of the functionality of the plugin.
+-  clang_use_chrome_plugins = is_clang && current_os != "zos"
++  clang_use_chrome_plugins = is_clang && current_os != "zos" && !is_desktopos
+ }
+ 
+ declare_args() {
+@@ -136,3 +136,16 @@ if (is_win) {
+ } else {
+   clang_arg_prefix = ""
+ }
++
++# The clang that compiles for current_os, whose resource directory and runtime
++# libraries go with what it compiles. DesktopOS is compiled by the toolchain its
++# SDK was exported with (build/toolchain/desktopos), and everything else, the
++# host tools among it, by clang_base_path's. clang_base_path itself stays
++# Chromium's for every toolchain, since GN evaluates each toolchain's
++# definition, and so its tools' paths, in the default toolchain.
++import("//build/config/desktopos/config.gni")
++if (is_desktopos) {
++  current_clang_base_path = desktopos_clang_base_path
++} else {
++  current_clang_base_path = clang_base_path
++}
+diff --git a/config/compiler/BUILD.gn b/config/compiler/BUILD.gn
+index c106acf..a91760e 100644
+--- a/config/compiler/BUILD.gn
++++ b/config/compiler/BUILD.gn
+@@ -357,6 +357,8 @@ config("compiler") {
+     configs += [ "//build/config/ios:compiler" ]
+   } else if (is_fuchsia) {
+     configs += [ "//build/config/fuchsia:compiler" ]
++  } else if (is_desktopos) {
++    configs += [ "//build/config/desktopos:compiler" ]
+   } else if (current_os == "aix") {
+     configs += [ "//build/config/aix:compiler" ]
+   } else if (current_os == "zos") {
+@@ -1479,7 +1481,7 @@ config("compiler_deterministic") {
+ 
+ config("clang_revision") {
+   if (is_clang && clang_base_path == default_clang_base_path &&
+-      current_os != "zos") {
++      current_os != "zos" && !is_desktopos) {
+     _perform_consistency_checks = current_toolchain == default_toolchain
+     if (llvm_force_head_revision) {
+       _head_revision_stamp_path = "//third_party/llvm-build/force_head_revision"
+@@ -1532,9 +1534,9 @@ config("clang_revision") {
+     }
+ 
+     if (toolchain_has_rust && _perform_consistency_checks &&
+-        !rust_force_head_revision) {
++        !rust_force_head_revision && use_chromium_rust_toolchain) {
+       # Ensure that synced rust, crubit, and bindgen versions match what's in
+-      # git.
++      # git. A toolchain named by rust_sysroot_absolute is not one of them.
+       _rust_update_lines =
+           read_file("//tools/rust/update_rust.py", "list lines")
+       _version_lines =
+@@ -1967,7 +1969,9 @@ config("default_warnings") {
+       "-Wno-psabi",
+     ]
+ 
+-    if (!is_wasm) {
++    # The DesktopOS SDK's clang is a release older than Chromium's and does not
++    # know this warning.
++    if (!is_wasm && !is_desktopos) {
+       cflags += [
+         # TODO(crbug.com/526996813): Figure out what to do about this.
+         "-Wno-stringop-overread",
+diff --git a/config/compiler_cpu_abi.gn b/config/compiler_cpu_abi.gn
+index ae62bab..0e19ffc 100644
+--- a/config/compiler_cpu_abi.gn
++++ b/config/compiler_cpu_abi.gn
+@@ -48,7 +48,14 @@ if (is_chromeos_device && is_chromeos) {
+ if ((is_posix && !is_apple) || is_fuchsia) {
+   # simplicity we always explicitly set the architecture.
+   if (current_cpu == "x64") {
+-    if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
++    if (is_desktopos) {
++      # The SDK's baseline, which its own libraries and Rust's target share.
++      cpu_abi_cflags += [
++        "--target=x86_64-unknown-desktopos",
++        "-march=x86-64-v3",
++      ]
++      cpu_abi_ldflags += [ "--target=x86_64-unknown-desktopos" ]
++    } else if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
+       cpu_abi_cflags += [ "--target=x86_64-unknown-linux-gnu" ]
+       cpu_abi_ldflags += [ "--target=x86_64-unknown-linux-gnu" ]
+     } else {
+@@ -83,7 +90,10 @@ if ((is_posix && !is_apple) || is_fuchsia) {
+       "-mfloat-abi=$arm_float_abi",
+     ]
+   } else if (current_cpu == "arm64") {
+-    if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
++    if (is_desktopos) {
++      cpu_abi_cflags += [ "--target=aarch64-unknown-desktopos" ]
++      cpu_abi_ldflags += [ "--target=aarch64-unknown-desktopos" ]
++    } else if (is_clang && !is_android && !is_fuchsia && !is_chromeos_device) {
+       cpu_abi_cflags += [ "--target=aarch64-linux-gnu" ]
+       cpu_abi_ldflags += [ "--target=aarch64-linux-gnu" ]
+     }
+diff --git a/config/desktopos/BUILD.gn b/config/desktopos/BUILD.gn
+new file mode 100644
+index 0000000..d9d87e3
+--- /dev/null
++++ b/config/desktopos/BUILD.gn
+@@ -0,0 +1,17 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_desktopos)
++
++config("compiler") {
++  # The C library is mlibc, which, like glibc, declares its extensions only
++  # when asked. clang predefines this for C++ on Linux, which Chromium's code
++  # is written against; the DesktopOS target does not.
++  defines = [ "_GNU_SOURCE" ]
++
++  # The first thread's stack is 1 MiB unless the program asks for more (see
++  # the Loader's initial stack in the OS's library/loader.md). Raise it to 8 MiB,
++  # as Fuchsia's config does and Linux's RLIMIT_STACK usually gives.
++  ldflags = [ "-Wl,-z,stack-size=0x800000" ]
++}
+diff --git a/config/desktopos/config.gni b/config/desktopos/config.gni
+new file mode 100644
+index 0000000..62fa8b1
+--- /dev/null
++++ b/config/desktopos/config.gni
+@@ -0,0 +1,25 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++declare_args() {
++  # The DesktopOS SDK, exported by `ninja sdk` in a DesktopOS build directory:
++  # the sysroot the desktopos toolchain compiles and links against.
++  desktopos_sdk = ""
++
++  # The toolchain the SDK was exported with. The SDK's own objects are ThinLTO
++  # bitcode, so its clang compiles and links everything for DesktopOS. Host
++  # tools keep clang_base_path.
++  desktopos_clang_base_path = ""
++
++  # The major version of that clang, which names its resource directory.
++  desktopos_clang_version = ""
++}
++
++if (current_cpu == "x64") {
++  desktopos_triple = "x86_64-unknown-desktopos"
++} else if (current_cpu == "arm64") {
++  desktopos_triple = "aarch64-unknown-desktopos"
++} else {
++  desktopos_triple = ""
++}
+diff --git a/config/rust.gni b/config/rust.gni
+index 146007f..cfeaa41 100644
+--- a/config/rust.gni
++++ b/config/rust.gni
+@@ -264,6 +264,9 @@ if (is_linux || is_chromeos) {
+   } else {
+     assert(false, "Unknown Android ABI: " + android_abi_target)
+   }
++} else if (is_desktopos) {
++  import("//build/config/desktopos/config.gni")
++  rust_abi_target = desktopos_triple
+ } else if (is_fuchsia) {
+   if (current_cpu == "arm64") {
+     rust_abi_target = "aarch64-unknown-fuchsia"
+@@ -431,8 +434,10 @@ rustc_wrapper_inputs = [
+   "//build/rust/gni_impl/rustc_wrapper.py",
+ ]
+ 
+-if (host_os == "win") {
+-  rustc_wrapper_inputs += [ "//third_party/rust-toolchain/bin/rustc.exe" ]
+-} else {
+-  rustc_wrapper_inputs += [ "//third_party/rust-toolchain/bin/rustc" ]
++if (enable_rust) {
++  if (host_os == "win") {
++    rustc_wrapper_inputs += [ "$rust_sysroot/bin/rustc.exe" ]
++  } else {
++    rustc_wrapper_inputs += [ "$rust_sysroot/bin/rustc" ]
++  }
+ }
+diff --git a/config/sysroot.gni b/config/sysroot.gni
+index e7aaa18..c5cf7a1 100644
+--- a/config/sysroot.gni
++++ b/config/sysroot.gni
+@@ -24,6 +24,10 @@ if (sysroot == "") {
+   if (current_os == target_os && current_cpu == target_cpu &&
+       target_sysroot != "") {
+     sysroot = target_sysroot
++  } else if (is_desktopos) {
++    # The SDK is laid out as the sysroot of clang's DesktopOS targets.
++    import("//build/config/desktopos/config.gni")
++    sysroot = desktopos_sdk
+   } else if (is_android) {
+     import("//build/config/android/config.gni")
+ 
+diff --git a/rust/allocator/BUILD.gn b/rust/allocator/BUILD.gn
+index 4ba75d9..830a670 100644
+--- a/rust/allocator/BUILD.gn
++++ b/rust/allocator/BUILD.gn
+@@ -69,6 +69,13 @@ if (toolchain_has_rust) {
+ 
+     # TODO(https://crbug.com/410596442): Stop using unstable features here.
+     configs -= [ "//build/config/compiler:disallow_unstable_features" ]
++
++    # The shim's empty weak functions each need a symbol of their own. A
++    # release rustc merges identical functions into aliases, which Mach-O
++    # cannot keep global, so the host tools' links would not find them.
++    if (!use_chromium_rust_toolchain) {
++      rustflags = [ "-Zmerge-functions=disabled" ]
++    }
+   }
+ 
+   if (rust_allocator_uses_allocator_impls_h) {
+diff --git a/rust/cargo_crate.gni b/rust/cargo_crate.gni
+index f55cfef..ac3a0e9 100644
+--- a/rust/cargo_crate.gni
++++ b/rust/cargo_crate.gni
+@@ -470,9 +470,9 @@ template("cargo_crate") {
+       ]
+ 
+       if (host_os == "win") {
+-        inputs += [ "//third_party/rust-toolchain/bin/rustc.exe" ]
++        inputs += [ "$rust_sysroot/bin/rustc.exe" ]
+       } else {
+-        inputs += [ "//third_party/rust-toolchain/bin/rustc" ]
++        inputs += [ "$rust_sysroot/bin/rustc" ]
+       }
+ 
+       build_script_target = ":${_build_script_name}($rust_macro_toolchain)"
+diff --git a/rust/gni_impl/run_bindgen.py b/rust/gni_impl/run_bindgen.py
+index 1d57eaa..6018cae 100755
+--- a/rust/gni_impl/run_bindgen.py
++++ b/rust/gni_impl/run_bindgen.py
+@@ -51,7 +51,7 @@ def main():
+     )
+     (
+         parser.add_argument(
+-            "--rustfmt-exe", help="Path to rustfmt", required=True
++            "--rustfmt-exe", help="Path to rustfmt, if the bindings are formatted"
+         ),
+     )
+     parser.add_argument(
+@@ -146,11 +146,12 @@ def main():
+         try:
+             subprocess.check_call([args.bindgen_exe, *genargs], env=env)
+ 
+-            fmtargs = [
+-                args.output,
+-                "--config=normalize_doc_attributes=true",
+-            ]
+-            subprocess.check_call([args.rustfmt_exe, *fmtargs])
++            if args.rustfmt_exe:
++                fmtargs = [
++                    args.output,
++                    "--config=normalize_doc_attributes=true",
++                ]
++                subprocess.check_call([args.rustfmt_exe, *fmtargs])
+ 
+             PrependVersionLine(args.output)
+         except:
+diff --git a/rust/known-target-triples.txt b/rust/known-target-triples.txt
+index fc4780b..ac4c474 100644
+--- a/rust/known-target-triples.txt
++++ b/rust/known-target-triples.txt
+@@ -15,6 +15,7 @@ aarch64-apple-tvos
+ aarch64-apple-tvos-sim
+ aarch64-linux-android
+ aarch64-pc-windows-msvc
++aarch64-unknown-desktopos
+ aarch64-unknown-fuchsia
+ aarch64-unknown-linux-gnu
+ arm64e-apple-ios
+@@ -39,6 +40,7 @@ x86_64-apple-ios-macabi
+ x86_64-apple-tvos
+ x86_64-linux-android
+ x86_64-pc-windows-msvc
++x86_64-unknown-desktopos
+ x86_64-unknown-fuchsia
+ x86_64-unknown-linux-gnu
+ powerpc64le-unknown-linux-gnu
+diff --git a/rust/rust_bindgen_generator.gni b/rust/rust_bindgen_generator.gni
+index 3511de1..6e475c6 100644
+--- a/rust/rust_bindgen_generator.gni
++++ b/rust/rust_bindgen_generator.gni
+@@ -24,6 +24,12 @@ if (!use_chromium_rust_toolchain &&
+   _rustfmt_path = "${_rustfmt_path}.exe"
+ }
+ 
++# A toolchain named by rust_sysroot_absolute may have no rustfmt, such as the
++# DesktopOS SDK's. The bindings are then left as bindgen wrote them.
++if (!use_chromium_rust_toolchain && !path_exists(_rustfmt_path)) {
++  _rustfmt_path = ""
++}
++
+ # On Windows, the libclang.dll is beside the bindgen.exe, otherwise it is in
+ # ../lib.
+ _libclang_path = rust_bindgen_root
+@@ -154,7 +160,6 @@ template("rust_bindgen_generator") {
+       # header as public instead.
+       invoker.header,
+       _bindgen_path,
+-      _rustfmt_path,
+       "//build/action_helpers.py",
+       "//build/gn_helpers.py",
+       "//build/rust/gni_impl/filter_clang_args.py",
+@@ -163,11 +168,21 @@ template("rust_bindgen_generator") {
+     depfile = "$target_out_dir/${target_name}.d"
+     outputs = [ output_file ]
+ 
++    if (_rustfmt_path != "") {
++      inputs += [ _rustfmt_path ]
++    }
++
+     args = [
+       "--bindgen-exe",
+       rebase_path(_bindgen_path, root_build_dir),
+-      "--rustfmt-exe",
+-      rebase_path(_rustfmt_path, root_build_dir),
++    ]
++    if (_rustfmt_path != "") {
++      args += [
++        "--rustfmt-exe",
++        rebase_path(_rustfmt_path, root_build_dir),
++      ]
++    }
++    args += [
+       "--header",
+       rebase_path(invoker.header, root_build_dir),
+       "--depfile",
+@@ -240,7 +255,7 @@ template("rust_bindgen_generator") {
+     # make it behave consistently with our other command line flags and allows
+     # system headers to be found.
+     clang_resource_dir =
+-        rebase_path(clang_base_path + "/lib/clang/" + clang_version,
++        rebase_path(current_clang_base_path + "/lib/clang/" + clang_version,
+                     root_build_dir)
+     args += [
+       "-resource-dir",
+diff --git a/rust/std/BUILD.gn b/rust/std/BUILD.gn
+index 47fa068..91b7639 100644
+--- a/rust/std/BUILD.gn
++++ b/rust/std/BUILD.gn
+@@ -67,18 +67,21 @@ if (toolchain_has_rust) {
+   # Different Rust toolchains may add or remove files relative to the above
+   # list. That can be specified in gn args for anyone using (for instance)
+   # nightly or some other experimental toolchain, prior to it becoming official.
+-  stdlib_files -= removed_rust_stdlib_libs
++  stdlib_files -= filter_include(stdlib_files, removed_rust_stdlib_libs)
+   stdlib_files += added_rust_stdlib_libs
+ 
+   # rlib files which are distributed alongside Rust's prebuilt stdlib, but we
+   # don't need to pass to the C++ linker because they're used for specialized
+-  # purposes.
++  # purposes. A toolchain built without the profiler runtime, such as the
++  # DesktopOS SDK's, removes profiler_builtins with removed_rust_stdlib_libs.
+   skip_stdlib_files = [
+     "profiler_builtins",
+     "rustc_std_workspace_alloc",
+     "rustc_std_workspace_core",
+     "rustc_std_workspace_std",
+   ]
++  skip_stdlib_files -=
++      filter_include(skip_stdlib_files, removed_rust_stdlib_libs)
+ 
+   config("stdlib_dependent_libs") {
+     # TODO(crbug.com/40264561): These should really be `libs`, however that
+@@ -270,9 +273,9 @@ if (toolchain_has_rust) {
+       out_depfile = rebase_path(depfile, root_build_dir)
+ 
+       if (host_os == "win") {
+-        inputs = [ "//third_party/rust-toolchain/bin/rustc.exe" ]
++        inputs = [ "$rust_sysroot/bin/rustc.exe" ]
+       } else {
+-        inputs = [ "//third_party/rust-toolchain/bin/rustc" ]
++        inputs = [ "$rust_sysroot/bin/rustc" ]
+       }
+ 
+       # For the rustc sysroot we must include even the rlibs we don't pass to
+diff --git a/toolchain/desktopos/BUILD.gn b/toolchain/desktopos/BUILD.gn
+new file mode 100644
+index 0000000..96bec6c
+--- /dev/null
++++ b/toolchain/desktopos/BUILD.gn
+@@ -0,0 +1,41 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//build/config/desktopos/config.gni")
++import("//build/toolchain/gcc_toolchain.gni")
++
++# DesktopOS programs are compiled and linked by the SDK's clang, whose
++# desktopos driver takes the SDK as its sysroot and adds the libraries every
++# DesktopOS program links. See build/config/desktopos/config.gni.
++template("desktopos_toolchain") {
++  gcc_toolchain(target_name) {
++    assert(desktopos_sdk != "", "desktopos_sdk must name a DesktopOS SDK")
++    assert(desktopos_clang_base_path != "",
++           "desktopos_clang_base_path must name the SDK's toolchain")
++
++    prefix = "$desktopos_clang_base_path/bin"
++    cc = "$prefix/clang"
++    cxx = "$prefix/clang++"
++    ld = cxx
++    readelf = "$prefix/llvm-readelf"
++    ar = "$prefix/llvm-ar"
++    nm = "$prefix/llvm-nm"
++
++    # The compiler's version, plugins and libc++ follow from current_os; see
++    # build/config/clang/clang.gni.
++    toolchain_args = {
++      current_os = "desktopos"
++      current_cpu = invoker.cpu
++      is_clang = true
++    }
++  }
++}
++
++desktopos_toolchain("x64") {
++  cpu = "x64"
++}
++
++desktopos_toolchain("arm64") {
++  cpu = "arm64"
++}
+diff --git a/toolchain/toolchain.gni b/toolchain/toolchain.gni
+index 9aafac8..851f4a7 100644
+--- a/toolchain/toolchain.gni
++++ b/toolchain/toolchain.gni
+@@ -40,8 +40,15 @@ declare_args() {
+   system_headers_in_deps = !use_sysroot
+ }
+ 
++import("//build/config/desktopos/config.gni")
++
+ declare_args() {
+-  clang_version = "24"
++  # DesktopOS's is the SDK's toolchain's; see build/config/clang/clang.gni.
++  if (current_os == "desktopos") {
++    clang_version = desktopos_clang_version
++  } else {
++    clang_version = "24"
++  }
+ }
+ 
+ # Extension for shared library files (including leading dot).

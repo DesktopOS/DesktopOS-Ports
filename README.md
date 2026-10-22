@@ -15,6 +15,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
+| [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), a [gclient checkout](#gclient-ports) |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 
 ## Layout
@@ -24,6 +25,7 @@ ports.py
 external/<upstream>             one submodule per upstream, never modified
 <port>/port.py                  the recipe: how to build and stage the port
 <port>/patches/*.patch          changes to upstream, applied to a copy
+<port>/patches/<repository>/    a gclient port's changes, per repository of its checkout
 <port>/src/                     DesktopOS-specific code, such as Doom's adapter
 <port>/icons.json, icons/       the bundle's icon set: its manifest and SVGs
 <port>/meson.build              only when upstream's build cannot be used
@@ -35,6 +37,8 @@ build/crates/<port>/            a Rust port's crates, vendored from its Cargo.lo
 out/<arch>/<Bundle>/            the staged bundles
 work/<port>/                    an upstream checkout being edited
 work/crates/<name>-<version>/   a crate being edited
+build/gclient/<port>/           a gclient port's checkout, patched in place
+build/gclient/depot_tools/      depot_tools at the revision ports.py pins
 ```
 
 `build/`, `out/` and `work/` are not tracked.
@@ -96,7 +100,8 @@ a patch that no longer applies.
 
 ## Recipes
 
-`<port>/port.py` defines `UPSTREAM`, the submodule path, `BUNDLE`, the bundle's name,
+`<port>/port.py` defines `UPSTREAM`, the submodule path, or `GCLIENT`, the solution of a
+[gclient port](#gclient-ports), `BUNDLE`, the bundle's name,
 `USES`, the services the program opens beyond the OS's baseline (optional; see
 [declared use](../DesktopOS/library/loader.md#declared-use)), `JIT`, true for a program
 that makes memory executable, as a JIT compiler does (optional; see
@@ -108,7 +113,7 @@ architectures it is built for (optional; every one by default, and `--arch all` 
 skip the others), and `build(port)`. `port`
 provides:
 
-- `port.source`, the patched copy of upstream; `port.directory`, the recipe's
+- `port.source`, the patched copy of upstream, or a gclient port's solution directory; `port.directory`, the recipe's
   directory; `port.build`, the build directory; `port.architecture`; and `port.sdk`.
 - `port.meson(options=..., source=...)` configures `source` (the recipe's directory by
   default) with the SDK's cross file and the given `-D` options, then builds it.
@@ -118,6 +123,8 @@ provides:
 - `port.cargo(manifest=..., features=[...], default_features=True)` builds a cargo package,
   upstream's `Cargo.toml` by default, with the SDK's `desktop-cargo` in `build/<arch>/<port>`,
   and returns the directory its release programs are in. See [Rust ports](#rust-ports).
+- `port.gn(targets, args={...})` builds a gclient port's GN targets for DesktopOS and returns the
+  build directory. See [gclient ports](#gclient-ports).
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
   `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT`, `FILES` and
@@ -132,7 +139,7 @@ Upstream's build system comes first. A Meson or CMake project configures with th
 cross or toolchain file unchanged, and autotools or a plain Makefile takes
 `CC=desktop-cc`. A recipe writes its own `meson.build` only when upstream's build cannot
 be driven that way, as DoomGeneric's cannot. `ports.py` wraps Meson builds, CMake dependency
-builds and cargo builds.
+builds, cargo builds and GN builds.
 
 ## Rust ports
 
@@ -165,6 +172,49 @@ A Rust port builds with cargo, through the SDK's `desktop-cargo`
 | [errno-0.3.14](crates/errno-0.3.14) | errno is `__errno_location()` |
 | [rustix-1.1.3](crates/rustix-1.1.3) | ioctl requests are `unsigned long`; no terminal exclusive mode |
 | [uzers-0.12.2](crates/uzers-0.12.2) | The Linux fields of `passwd` and `group` |
+
+## gclient ports
+
+Chromium and V8 are checked out with gclient, which fetches a solution and the repositories its
+`DEPS` pins, and built with GN, so a port of either names a gclient solution instead of a
+submodule. [v8](v8/port.py) is the first.
+
+- **The checkout.** `GCLIENT` in the recipe is the solution: `name`, `url`, the `revision` to pin,
+  and optional `custom_deps` and `custom_vars`. `ports.py` writes it as `build/gclient/<port>/.gclient`
+  and syncs it with `gclient sync --no-history --shallow`, gclient's counterpart of the depth-one
+  submodules, again only when the solution changes. A dependency `custom_deps` leaves out that
+  was fetched from Cloud Storage rather than git is deleted, since gclient leaves those behind.
+  gclient and the build scripts come from depot_tools, which `ports.py` clones without history
+  into `build/gclient/depot_tools` at `DEPOT_TOOLS_REVISION` and runs with self-updating and
+  metrics off.
+- **Patches, in place.** A Chromium checkout is tens of gigabytes, too much to copy for every
+  build as other ports' upstreams are. So `<port>/patches/<repository>/*.patch` are applied in the
+  checkout itself, as commits on a `desktopos` branch of each repository they change, starting
+  from the revision gclient checked out, which is tagged `ports-upstream`. They are applied again
+  only when a patch changes, and never over uncommitted changes or commits that have not been
+  saved.
+- **Editing.** The checkout is where a gclient port is edited, since its build is the one to test
+  with:
+
+  ```sh
+  ./ports.py edit v8 --repository v8/third_party/abseil-cpp   # also put abseil on its desktopos branch
+  # edit, commit in build/gclient/v8/<repository>, build
+  ./ports.py save v8                                           # format-patch every repository back
+  ```
+
+  `edit` puts each repository that already has patches, and each one `--repository` names, on
+  its `desktopos` branch. `save` writes every such repository's commits back and records them
+  as applied, so the next build leaves them alone.
+- **Building.** `port.gn(targets, args)` builds in the checkout's `out/desktopos-<arch>`, since
+  GN keeps a build directory inside the tree its paths are relative to. It writes `args.gn` with
+  `target_os = "desktopos"`, the SDK, the SDK's toolchain, and the toolchain's Rust, bindgen and
+  libclang, then the recipe's own arguments, and runs `gn gen` when they change and the
+  checkout's own Ninja. A new SDK export runs `gn clean` first. The `desktopos` toolchain the
+  patches add to Chromium's `build/` compiles and links with the SDK's clang against the SDK as
+  sysroot, while the host tools, such as V8's snapshot generator, build with the checkout's own
+  clang as in any Mac build. Rust, for both, is the SDK's rustc with its prebuilt standard
+  library, which Chromium's rules run with `RUSTC_BOOTSTRAP=1`. bindgen and libclang come from
+  `tools/toolchain.py bindgen` in the OS checkout ([toolchain](../DesktopOS/toolchain/README.md#bindgen)).
 
 ## Launcher entries
 
