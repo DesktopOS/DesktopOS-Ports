@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 13:03:00 -0400
+Subject: [PATCH 08/11] Build bytemuck without portable SIMD on another Rust
+
+core::simd's API in the SDK's Rust is not the one bytemuck's
+nightly_portable_simd feature expects, so enable it only with Chromium's
+own toolchain.
+---
+ third_party/rust/bytemuck/v1/BUILD.gn | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/third_party/rust/bytemuck/v1/BUILD.gn b/third_party/rust/bytemuck/v1/BUILD.gn
+index 87488b0b71..9e27b4506f 100644
+--- a/third_party/rust/bytemuck/v1/BUILD.gn
++++ b/third_party/rust/bytemuck/v1/BUILD.gn
+@@ -52,10 +52,16 @@ cargo_crate("lib") {
+     "derive",
+     "extern_crate_alloc",
+     "min_const_generics",
+-    "nightly_portable_simd",
+     "rustversion",
+   ]
+ 
++  # Its implementations for core::simd follow the nightly Chromium pins; a
++  # toolchain named by rust_sysroot_absolute, such as the DesktopOS SDK's
++  # release, may have a different one.
++  if (use_chromium_rust_toolchain) {
++    features += [ "nightly_portable_simd" ]
++  }
++
+   # `gnrt_config.toml` for this crate specifies `allow_unstable_features`.
+   rustflags = [ "-Zallow-features=portable_simd" ]
+ 

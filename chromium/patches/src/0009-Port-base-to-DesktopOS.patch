@@ -1,0 +1,1893 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 13:03:08 -0400
+Subject: [PATCH 09/11] Port base to DesktopOS
+
+DesktopOS is POSIX with native backends where its handles differ:
+processes launch through posix_spawn and are found and measured through
+the system's process list, shared memory regions are pagesets carried
+as handle descriptors, thread types map onto the scheduler's priorities
+and latencies, and a child's exit is awaited on its process handle. The
+message pump is epoll's.
+---
+ base/BUILD.gn                                 |  51 +++-
+ base/base_paths_posix.cc                      |  24 ++
+ base/debug/debugger_posix.cc                  |  10 +
+ base/debug/stack_trace_posix.cc               |  11 +-
+ base/files/drive_info_posix.cc                |   3 +
+ base/files/file_posix.cc                      |   3 +-
+ base/files/important_file_writer_cleaner.cc   |   3 +-
+ base/memory/platform_shared_memory_region.h   |   5 +
+ ...platform_shared_memory_region_desktopos.cc | 274 +++++++++++++++++
+ base/message_loop/message_pump_for_ui.h       |   8 +-
+ base/posix/safe_strerror.cc                   |   4 +
+ base/posix/unix_domain_socket.cc              |   5 +-
+ base/process/desktopos_processes.h            |  23 ++
+ base/process/launch_desktopos.cc              | 276 ++++++++++++++++++
+ base/process/memory_desktopos.cc              |  51 ++++
+ base/process/process_desktopos.cc             |  55 ++++
+ base/process/process_handle_desktopos.cc      |  62 ++++
+ base/process/process_iterator.h               |   3 +
+ base/process/process_iterator_desktopos.cc    |  50 ++++
+ base/process/process_metrics.h                |   4 +-
+ base/process/process_metrics_desktopos.cc     | 115 ++++++++
+ base/process/process_metrics_posix.cc         |   5 +-
+ base/process/process_posix.cc                 |  32 ++
+ base/process/set_process_title.cc             |   2 +-
+ base/rand_util_posix.cc                       |   4 +-
+ base/system/sys_info_desktopos.cc             |  46 +++
+ base/system/sys_info_posix.cc                 |   4 +
+ base/threading/platform_thread_desktopos.cc   | 112 +++++++
+ base/threading/platform_thread_metrics.cc     |   6 +-
+ base/threading/platform_thread_metrics.h      |   6 +-
+ .../platform_thread_metrics_desktopos.cc      |  42 +++
+ base/threading/platform_thread_posix.cc       |   9 +-
+ base/time/time.h                              |   3 +-
+ base/time/time_now_posix.cc                   |   4 +-
+ base/trace_event/malloc_dump_provider.cc      |   8 +-
+ base/trace_event/process_memory_dump.cc       |   7 +-
+ 36 files changed, 1292 insertions(+), 38 deletions(-)
+ create mode 100644 base/memory/platform_shared_memory_region_desktopos.cc
+ create mode 100644 base/process/desktopos_processes.h
+ create mode 100644 base/process/launch_desktopos.cc
+ create mode 100644 base/process/memory_desktopos.cc
+ create mode 100644 base/process/process_desktopos.cc
+ create mode 100644 base/process/process_handle_desktopos.cc
+ create mode 100644 base/process/process_iterator_desktopos.cc
+ create mode 100644 base/process/process_metrics_desktopos.cc
+ create mode 100644 base/system/sys_info_desktopos.cc
+ create mode 100644 base/threading/platform_thread_desktopos.cc
+ create mode 100644 base/threading/platform_thread_metrics_desktopos.cc
+
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index 9569528f10..d8cbf5b7a2 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -172,7 +172,7 @@ buildflag_header("ios_cronet_buildflags") {
+   flags = [ "CRONET_BUILD=$is_cronet_build" ]
+ }
+ 
+-use_epoll = is_linux || is_chromeos || is_android
++use_epoll = is_linux || is_chromeos || is_android || is_desktopos
+ 
+ generate_allowlist_from_histograms_file("memory_dump_provider_name_variants") {
+   namespace = "trace_event_metrics"
+@@ -1760,15 +1760,22 @@ component("base") {
+       "native_library_posix.cc",
+       "posix/can_lower_nice_to.cc",
+       "posix/can_lower_nice_to.h",
+-      "process/launch_posix.cc",
+       "profiler/module_cache_posix.cc",
+       "profiler/stack_base_address_posix.cc",
+       "profiler/stack_base_address_posix.h",
+-      "profiler/stack_copier_signal.cc",
+-      "profiler/stack_copier_signal.h",
+-      "profiler/thread_delegate_posix.cc",
+-      "profiler/thread_delegate_posix.h",
+     ]
++
++    # DesktopOS launches rather than forks, and has no signals to sample a
++    # thread with, which the sampling profiler does not support there.
++    if (!is_desktopos) {
++      sources += [
++        "process/launch_posix.cc",
++        "profiler/stack_copier_signal.cc",
++        "profiler/stack_copier_signal.h",
++        "profiler/thread_delegate_posix.cc",
++        "profiler/thread_delegate_posix.h",
++      ]
++    }
+   }
+ 
+   if (is_posix && !is_android) {
+@@ -1809,6 +1816,28 @@ component("base") {
+     }
+   }
+ 
++  # DesktopOS, a POSIX system whose processes are launched rather than forked
++  # and whose shared memory is pagesets; see process/launch_desktopos.cc and
++  # memory/platform_shared_memory_region_desktopos.cc.
++  if (is_desktopos) {
++    sources += [
++      "base_paths_posix.cc",
++      "debug/elf_reader.cc",
++      "debug/elf_reader.h",
++      "files/file_path_watcher_stub.cc",
++      "process/launch_desktopos.cc",
++      "process/memory_desktopos.cc",
++      "process/desktopos_processes.h",
++      "process/process_handle_desktopos.cc",
++      "process/process_iterator_desktopos.cc",
++      "process/process_desktopos.cc",
++      "process/process_metrics_desktopos.cc",
++      "system/sys_info_desktopos.cc",
++      "threading/platform_thread_desktopos.cc",
++      "threading/platform_thread_metrics_desktopos.cc",
++    ]
++  }
++
+   if (is_linux || is_chromeos) {
+     sources += [
+       "base_paths_posix.cc",
+@@ -2455,10 +2484,14 @@ component("base") {
+   if (is_posix && !is_android && !is_apple) {
+     sources += [
+       "memory/platform_shared_memory_mapper_posix.cc",
+-      "memory/platform_shared_memory_region_posix.cc",
+       "version_info/nix/version_extra_utils.cc",
+       "version_info/nix/version_extra_utils.h",
+     ]
++    if (is_desktopos) {
++      sources += [ "memory/platform_shared_memory_region_desktopos.cc" ]
++    } else {
++      sources += [ "memory/platform_shared_memory_region_posix.cc" ]
++    }
+   }
+ 
+   if (is_posix && !is_apple) {
+@@ -4439,8 +4472,10 @@ test("base_unittests") {
+       "posix/unix_domain_socket_unittest.cc",
+     ]
+     if (!is_apple) {
++      sources += [ "profiler/stack_base_address_posix_unittest.cc" ]
++    }
++    if (!is_apple && !is_desktopos) {
+       sources += [
+-        "profiler/stack_base_address_posix_unittest.cc",
+         "profiler/stack_copier_signal_unittest.cc",
+         "profiler/thread_delegate_posix_unittest.cc",
+       ]
+diff --git a/base/base_paths_posix.cc b/base/base_paths_posix.cc
+index 284e5382bf..e2dfc30c22 100644
+--- a/base/base_paths_posix.cc
++++ b/base/base_paths_posix.cc
+@@ -31,6 +31,8 @@
+ #include <sys/sysctl.h>
+ #elif BUILDFLAG(IS_SOLARIS) || BUILDFLAG(IS_AIX)
+ #include <stdlib.h>
++#elif BUILDFLAG(IS_DESKTOPOS)
++#include <sys/auxv.h>
+ #endif
+ 
+ namespace base {
+@@ -61,6 +63,15 @@ bool PathProviderPosix(int key, FilePath* result) {
+       }
+       *result = FilePath(bin_dir);
+       return true;
++#elif BUILDFLAG(IS_DESKTOPOS)
++      // The path the Loader found the program at, which it passes as
++      // AT_EXECFN (see the OS checkout's library/loader.md).
++      const char* path = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
++      if (!path) {
++        NOTREACHED() << "Unable to resolve AT_EXECFN.";
++      }
++      *result = MakeAbsoluteFilePath(FilePath(path));
++      return true;
+ #elif BUILDFLAG(IS_OPENBSD) || BUILDFLAG(IS_AIX)
+       // There is currently no way to get the executable path on OpenBSD
+       char* cpath;
+@@ -73,6 +84,10 @@ bool PathProviderPosix(int key, FilePath* result) {
+ #endif
+     }
+     case DIR_SRC_TEST_DATA_ROOT: {
++#if BUILDFLAG(IS_DESKTOPOS)
++      // A test's data is installed beside it, in its bundle.
++      return PathService::Get(DIR_EXE, result);
++#else
+       FilePath path;
+       // On POSIX, unit tests execute two levels deep from the source root.
+       // For example:  out/{Debug|Release}/net_unittest
+@@ -84,7 +99,15 @@ bool PathProviderPosix(int key, FilePath* result) {
+       DLOG(ERROR) << "Couldn't find your source root.  "
+                   << "Try running from your chromium/src directory.";
+       return false;
++#endif
+     }
++#if BUILDFLAG(IS_DESKTOPOS)
++    // DesktopOS has neither XDG's directories nor its own counterparts of
++    // these yet.
++    case DIR_USER_DESKTOP:
++    case DIR_CACHE:
++      return false;
++#else
+     case DIR_USER_DESKTOP:
+       *result = nix::GetXDGUserDirectory("DESKTOP", "Desktop");
+       return true;
+@@ -95,6 +118,7 @@ bool PathProviderPosix(int key, FilePath* result) {
+       *result = cache_dir;
+       return true;
+     }
++#endif
+   }
+   return false;
+ }
+diff --git a/base/debug/debugger_posix.cc b/base/debug/debugger_posix.cc
+index c5591140dd..05882988cf 100644
+--- a/base/debug/debugger_posix.cc
++++ b/base/debug/debugger_posix.cc
+@@ -243,6 +243,16 @@ void VerifyDebugger() {
+ #endif
+ }
+ 
++#elif BUILDFLAG(IS_DESKTOPOS)
++
++bool BeingDebugged() {
++  // A DesktopOS program is debugged only when lldb-server launches it, and
++  // nothing tells the program it was.
++  return false;
++}
++
++void VerifyDebugger() {}
++
+ #else
+ 
+ bool BeingDebugged() {
+diff --git a/base/debug/stack_trace_posix.cc b/base/debug/stack_trace_posix.cc
+index d4b6111077..5aa891b258 100644
+--- a/base/debug/stack_trace_posix.cc
++++ b/base/debug/stack_trace_posix.cc
+@@ -14,7 +14,6 @@
+ #include <string.h>
+ #include <sys/param.h>
+ #include <sys/stat.h>
+-#include <sys/syscall.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
+@@ -45,9 +44,9 @@
+ #endif
+ 
+ // Surprisingly, uClibc defines __GLIBC__ in some build configs, but
+-// execinfo.h and backtrace(3) are really only present in glibc and in macOS
+-// libc.
+-#if BUILDFLAG(IS_APPLE) || \
++// execinfo.h and backtrace(3) are really only present in glibc, in macOS
++// libc and in DesktopOS's.
++#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_DESKTOPOS) || \
+     (defined(__GLIBC__) && !defined(__UCLIBC__) && !defined(__AIX))
+ #define HAVE_BACKTRACE
+ #include <execinfo.h>
+@@ -66,6 +65,10 @@
+ #include <AvailabilityMacros.h>
+ #endif
+ 
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#include <sys/syscall.h>
++#endif
++
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ #include <sys/prctl.h>
+ 
+diff --git a/base/files/drive_info_posix.cc b/base/files/drive_info_posix.cc
+index 486f8f93b2..37076d0e0c 100644
+--- a/base/files/drive_info_posix.cc
++++ b/base/files/drive_info_posix.cc
+@@ -30,6 +30,9 @@ std::optional<DriveInfo> GetFileDriveInfo(const FilePath& file_path) {
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
+   drive_info.has_seek_penalty = false;
+   return drive_info;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS does not report what a volume is stored on.
++  return drive_info;
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   constexpr char kRotationalFormat[] =
+       "/sys/dev/block/%lu:%lu/queue/rotational";
+diff --git a/base/files/file_posix.cc b/base/files/file_posix.cc
+index f6205d4f23..e62e985cc4 100644
+--- a/base/files/file_posix.cc
++++ b/base/files/file_posix.cc
+@@ -89,7 +89,8 @@ bool IsOpenAppend(PlatformFile file) {
+ }
+ 
+ int CallFtruncate(PlatformFile file, int64_t length) {
+-#if BUILDFLAG(IS_BSD) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_BSD) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   return HANDLE_EINTR(ftruncate(file, length));
+ #else
+   return HANDLE_EINTR(ftruncate64(file, length));
+diff --git a/base/files/important_file_writer_cleaner.cc b/base/files/important_file_writer_cleaner.cc
+index 33629637b6..a47f345a29 100644
+--- a/base/files/important_file_writer_cleaner.cc
++++ b/base/files/important_file_writer_cleaner.cc
+@@ -27,7 +27,8 @@ namespace base {
+ namespace {
+ 
+ base::Time GetUpperBoundTime() {
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   // If process creation time is not available then use instance creation
+   // time as the upper-bound for old files. Modification times may be
+   // rounded-down to coarse-grained increments, e.g. FAT has 2s granularity,
+diff --git a/base/memory/platform_shared_memory_region.h b/base/memory/platform_shared_memory_region.h
+index 2208550e76..4da3d744cb 100644
+--- a/base/memory/platform_shared_memory_region.h
++++ b/base/memory/platform_shared_memory_region.h
+@@ -104,8 +104,13 @@ class BASE_EXPORT PlatformSharedMemoryRegion {
+ #if BUILDFLAG(IS_FUCHSIA)
+     kNotVmo,
+ #endif
++#if BUILDFLAG(IS_DESKTOPOS)
++    kNotPageset,
++#endif
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+     kFcntlFailed,
++#endif
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+     kReadOnlyFdNotReadOnly,
+     kUnexpectedReadOnlyFd,
+ #endif
+diff --git a/base/memory/platform_shared_memory_region_desktopos.cc b/base/memory/platform_shared_memory_region_desktopos.cc
+new file mode 100644
+index 0000000000..b0c159faee
+--- /dev/null
++++ b/base/memory/platform_shared_memory_region_desktopos.cc
+@@ -0,0 +1,274 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <base/files.h>
++#include <base/system/handle.h>
++#include <base/system/object.h>
++#include <base/system/pageset.h>
++#include <unistd.h>
++
++#include <limits>
++
++#include "base/bits.h"
++#include "base/check_op.h"
++#include "base/logging.h"
++#include "base/memory/page_size.h"
++#include "base/memory/platform_shared_memory_region.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/types/expected.h"
++
++// A region is a pageset, held in a handle descriptor: a descriptor that a local
++// socket passes as its handle, and that mmap maps with the rights the handle
++// has (see the OS checkout's services/files.md). So it is shared and mapped as
++// a POSIX region's file is, and Mojo carries it as any descriptor. The handle's
++// rights are what makes a region read-only, as Fuchsia's VMO rights do: a
++// writable region keeps a second descriptor, on a read-only duplicate of the
++// handle, for ConvertToReadOnly(), as POSIX keeps a second open file.
++
++namespace base::subtle {
++
++namespace {
++
++constexpr auto kReadRights = desktop::PagesetRights::kDuplicate |
++                             desktop::PagesetRights::kTransfer |
++                             desktop::PagesetRights::kRead;
++constexpr auto kWriteRights = kReadRights | desktop::PagesetRights::kWrite;
++
++// A descriptor on `pageset`, which it takes, with `rights`; invalid on failure.
++ScopedFD Wrap(desktop::Handle pageset, desktop::PagesetRights rights) {
++  const auto* files = desktop::base::fileOperations();
++  int fd = -1;
++  if (!files || !files->wrapHandle ||
++      files->wrapHandle(pageset, desktop::HandleRights(rights), &fd)) {
++    DLOG(ERROR) << "wrapHandle failed";
++    return ScopedFD();
++  }
++  return ScopedFD(fd);
++}
++
++struct Described {
++  bool writable = false;
++  uint64_t size = 0;
++};
++
++// What a descriptor holds: a pageset, how large, and whether its handle may
++// write. Empty if it holds no pageset.
++std::optional<Described> Describe(int fd) {
++  const auto* files = desktop::base::fileOperations();
++  desktop::Handle held;
++  desktop::HandleRights rights;
++  if (!files || !files->readHandle || files->readHandle(fd, &held, &rights)) {
++    return std::nullopt;
++  }
++  desktop::ObjectInfo info{};
++  bool known = desktop::base::objectInfo(held, &info) ==
++               desktop::SystemCallError::kSuccess;
++  desktop::base::handleClose(held);
++  if (!known || info.type != desktop::ObjectType::kPageset) {
++    return std::nullopt;
++  }
++  return Described{
++      .writable = (static_cast<uint64_t>(rights) &
++                   static_cast<uint64_t>(desktop::PagesetRights::kWrite)) != 0,
++      .size = info.pageset.size};
++}
++
++}  // namespace
++
++// static
++expected<PlatformSharedMemoryRegion, PlatformSharedMemoryRegion::TakeError>
++PlatformSharedMemoryRegion::TakeOrFail(ScopedFDPair handle,
++                                       Mode mode,
++                                       size_t size,
++                                       const UnguessableToken& guid) {
++  if (!handle.fd.is_valid()) {
++    return {};
++  }
++
++  if (size == 0) {
++    return {};
++  }
++
++  if (size > static_cast<size_t>(std::numeric_limits<int>::max())) {
++    return {};
++  }
++
++  expected<void, TakeError> result =
++      CheckPlatformHandlePermissionsCorrespondToMode(handle.get(), mode, size);
++  if (!result.has_value()) {
++    return unexpected(result.error());
++  }
++
++  return PlatformSharedMemoryRegion(std::move(handle), mode, size, guid);
++}
++
++// static
++PlatformSharedMemoryRegion PlatformSharedMemoryRegion::Take(
++    ScopedFD handle,
++    Mode mode,
++    size_t size,
++    const UnguessableToken& guid) {
++  CHECK_NE(mode, Mode::kWritable);
++  return Take(ScopedFDPair(std::move(handle), ScopedFD()), mode, size, guid);
++}
++
++FDPair PlatformSharedMemoryRegion::GetPlatformHandle() const {
++  return handle_.get();
++}
++
++bool PlatformSharedMemoryRegion::IsValid() const {
++  return handle_.fd.is_valid() &&
++         (mode_ == Mode::kWritable ? handle_.readonly_fd.is_valid() : true);
++}
++
++PlatformSharedMemoryRegion PlatformSharedMemoryRegion::Duplicate() const {
++  if (!IsValid()) {
++    return {};
++  }
++
++  CHECK_NE(mode_, Mode::kWritable)
++      << "Duplicating a writable shared memory region is prohibited";
++
++  ScopedFD duped_fd(HANDLE_EINTR(dup(handle_.fd.get())));
++  if (!duped_fd.is_valid()) {
++    DPLOG(ERROR) << "dup(" << handle_.fd.get() << ") failed";
++    return {};
++  }
++
++  return PlatformSharedMemoryRegion({std::move(duped_fd), ScopedFD()}, mode_,
++                                    size_, guid_);
++}
++
++bool PlatformSharedMemoryRegion::ConvertToReadOnly() {
++  if (!IsValid()) {
++    return false;
++  }
++
++  CHECK_EQ(mode_, Mode::kWritable)
++      << "Only writable shared memory region can be converted to read-only";
++
++  handle_.fd.reset(handle_.readonly_fd.release());
++  mode_ = Mode::kReadOnly;
++  return true;
++}
++
++bool PlatformSharedMemoryRegion::ConvertToUnsafe() {
++  if (!IsValid()) {
++    return false;
++  }
++
++  CHECK_EQ(mode_, Mode::kWritable)
++      << "Only writable shared memory region can be converted to unsafe";
++
++  handle_.readonly_fd.reset();
++  mode_ = Mode::kUnsafe;
++  return true;
++}
++
++// static
++PlatformSharedMemoryRegion PlatformSharedMemoryRegion::Create(Mode mode,
++                                                              size_t size) {
++  if (size == 0) {
++    return {};
++  }
++
++  // Pagesets are whole pages. The rounding may overflow, so check that the
++  // result doesn't decrease.
++  size_t rounded_size = bits::AlignUp(size, GetPageSize());
++  if (rounded_size < size ||
++      rounded_size > static_cast<size_t>(std::numeric_limits<int>::max())) {
++    return {};
++  }
++
++  CHECK_NE(mode, Mode::kReadOnly) << "Creating a region in read-only mode will "
++                                     "lead to this region being non-modifiable";
++
++  // Allocated whole, which costs nothing until a page is touched. The pages
++  // are charged to this process wherever they are mapped.
++  desktop::PagesetHandle pageset;
++  if (desktop::base::pagesetCreate(rounded_size, 0, &pageset) !=
++      desktop::SystemCallError::kSuccess) {
++    DLOG(ERROR) << "pagesetCreate failed";
++    return {};
++  }
++  if (desktop::base::pagesetAlloc(pageset, 0, rounded_size) !=
++      desktop::SystemCallError::kSuccess) {
++    DLOG(ERROR) << "pagesetAlloc failed";
++    desktop::base::handleClose(pageset);
++    return {};
++  }
++
++  // A read-only duplicate first, while the creator's handle still has every
++  // right; then the creator's is reduced to what a writable region needs.
++  desktop::Handle readable;
++  if (mode == Mode::kWritable &&
++      desktop::base::handleDuplicate(pageset, desktop::HandleRights(kReadRights),
++                                     &readable) !=
++          desktop::SystemCallError::kSuccess) {
++    desktop::base::handleClose(pageset);
++    return {};
++  }
++  desktop::Handle writable;
++  if (desktop::base::handleReplace(pageset, desktop::HandleRights(kWriteRights),
++                                   &writable) !=
++      desktop::SystemCallError::kSuccess) {
++    if (mode == Mode::kWritable) {
++      desktop::base::handleClose(readable);
++    }
++    desktop::base::handleClose(pageset);
++    return {};
++  }
++
++  ScopedFD fd = Wrap(writable, kWriteRights);
++  ScopedFD readonly_fd;
++  if (mode == Mode::kWritable) {
++    readonly_fd = Wrap(readable, kReadRights);
++  }
++  if (!fd.is_valid() || (mode == Mode::kWritable && !readonly_fd.is_valid())) {
++    return {};
++  }
++
++  return PlatformSharedMemoryRegion({std::move(fd), std::move(readonly_fd)},
++                                    mode, size, UnguessableToken::Create());
++}
++
++expected<void, PlatformSharedMemoryRegion::TakeError>
++PlatformSharedMemoryRegion::CheckPlatformHandlePermissionsCorrespondToMode(
++    PlatformSharedMemoryHandle handle,
++    Mode mode,
++    size_t size) {
++  std::optional<Described> described = Describe(handle.fd);
++  if (!described || described->size < size) {
++    return unexpected(TakeError::kNotPageset);
++  }
++  if (described->writable != (mode != Mode::kReadOnly)) {
++    return unexpected(mode == Mode::kReadOnly
++                          ? TakeError::kExpectedReadOnlyButNot
++                          : TakeError::kExpectedWritableButNot);
++  }
++
++  if (mode == Mode::kWritable) {
++    std::optional<Described> readonly = Describe(handle.readonly_fd);
++    if (!readonly || readonly->writable) {
++      return unexpected(TakeError::kReadOnlyFdNotReadOnly);
++    }
++    return ok();
++  }
++
++  // The second descriptor must be invalid in kReadOnly and kUnsafe modes.
++  if (handle.readonly_fd != -1) {
++    return unexpected(TakeError::kUnexpectedReadOnlyFd);
++  }
++
++  return ok();
++}
++
++PlatformSharedMemoryRegion::PlatformSharedMemoryRegion(
++    ScopedFDPair handle,
++    Mode mode,
++    size_t size,
++    const UnguessableToken& guid)
++    : handle_(std::move(handle)), mode_(mode), size_(size), guid_(guid) {}
++
++}  // namespace base::subtle
+diff --git a/base/message_loop/message_pump_for_ui.h b/base/message_loop/message_pump_for_ui.h
+index e421d75201..3877b9d51a 100644
+--- a/base/message_loop/message_pump_for_ui.h
++++ b/base/message_loop/message_pump_for_ui.h
+@@ -20,7 +20,8 @@
+ // No MessagePumpForUI, see below.
+ #elif defined(USE_GLIB)
+ #include "base/message_loop/message_pump_glib.h"
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #include "base/message_loop/message_pump_epoll.h"
+ #elif BUILDFLAG(IS_FUCHSIA)
+ #include "base/message_loop/message_pump_fuchsia.h"
+@@ -43,7 +44,10 @@ using MessagePumpForUI = MessagePump;
+ // TODO(abarth): Figure out if we need this.
+ #elif defined(USE_GLIB)
+ using MessagePumpForUI = MessagePumpGlib;
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_BSD) || \
++    BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS's UI threads wait as I/O threads do until Ozone has a pump of its
++// own there.
+ using MessagePumpForUI = MessagePumpEpoll;
+ #elif BUILDFLAG(IS_FUCHSIA)
+ using MessagePumpForUI = MessagePumpFuchsia;
+diff --git a/base/posix/safe_strerror.cc b/base/posix/safe_strerror.cc
+index e716e819fa..2f7e93423d 100644
+--- a/base/posix/safe_strerror.cc
++++ b/base/posix/safe_strerror.cc
+@@ -25,6 +25,10 @@ namespace base {
+ // on those later versions. For parity, add the same condition as bionic.
+ #elif defined(__BIONIC__) && defined(_GNU_SOURCE) && __ANDROID_API__ >= 23
+ #define USE_HISTORICAL_STRERROR_R 1
++// DesktopOS's C library, mlibc, declares the GNU-specific one under
++// _GNU_SOURCE, as glibc does.
++#elif defined(__desktopos__) && defined(_GNU_SOURCE)
++#define USE_HISTORICAL_STRERROR_R 1
+ #else
+ #define USE_HISTORICAL_STRERROR_R 0
+ #endif
+diff --git a/base/posix/unix_domain_socket.cc b/base/posix/unix_domain_socket.cc
+index 0490c59403..e8d33cf6d7 100644
+--- a/base/posix/unix_domain_socket.cc
++++ b/base/posix/unix_domain_socket.cc
+@@ -69,7 +69,7 @@ bool UnixDomainSocket::SendMsg(int fd,
+ 
+     struct cmsghdr* cmsg;
+     msg.msg_control = control_buffer;
+-#if BUILDFLAG(IS_APPLE)
++#if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_DESKTOPOS)
+     msg.msg_controllen = checked_cast<socklen_t>(control_len);
+ #else
+     msg.msg_controllen = control_len;
+@@ -79,6 +79,9 @@ bool UnixDomainSocket::SendMsg(int fd,
+     cmsg->cmsg_type = SCM_RIGHTS;
+ #if BUILDFLAG(IS_APPLE)
+     cmsg->cmsg_len = checked_cast<u_int>(CMSG_LEN(sizeof(int) * fds.size()));
++#elif BUILDFLAG(IS_DESKTOPOS)
++    cmsg->cmsg_len =
++        checked_cast<socklen_t>(CMSG_LEN(sizeof(int) * fds.size()));
+ #else
+     cmsg->cmsg_len = CMSG_LEN(sizeof(int) * fds.size());
+ #endif
+diff --git a/base/process/desktopos_processes.h b/base/process/desktopos_processes.h
+new file mode 100644
+index 0000000000..14e20b9c58
+--- /dev/null
++++ b/base/process/desktopos_processes.h
+@@ -0,0 +1,23 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef BASE_PROCESS_DESKTOPOS_PROCESSES_H_
++#define BASE_PROCESS_DESKTOPOS_PROCESSES_H_
++
++#include <base/system/process.h>
++#include <stdint.h>
++
++#include <optional>
++
++// The kernel's process list, which names every process by its ID (the pid the
++// C library reports) without granting a handle to any. What base reports of a
++// process other than this one comes from it.
++namespace base::internal {
++
++// The entry for process `id`, or nullopt if it is not running.
++std::optional<desktop::ProcessListEntry> FindDesktopProcess(uint64_t id);
++
++}  // namespace base::internal
++
++#endif  // BASE_PROCESS_DESKTOPOS_PROCESSES_H_
+diff --git a/base/process/launch_desktopos.cc b/base/process/launch_desktopos.cc
+new file mode 100644
+index 0000000000..beb8b959c2
+--- /dev/null
++++ b/base/process/launch_desktopos.cc
+@@ -0,0 +1,276 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <fcntl.h>
++#include <limits.h>
++#include <pthread.h>
++#include <spawn.h>
++#include <string.h>
++#include <sys/wait.h>
++#include <unistd.h>
++
++#include "base/command_line.h"
++#include "base/containers/heap_array.h"
++#include "base/files/scoped_file.h"
++#include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/posix/eintr_wrapper.h"
++#include "base/process/environment_internal.h"
++#include "base/process/launch.h"
++#include "base/threading/scoped_blocking_call.h"
++#include "base/threading/thread_restrictions.h"
++#include "base/trace_event/trace_event.h"
++
++// DesktopOS has no fork or exec: a process is built by the Loader from a
++// program, its arguments and environment, three streams and the handles it is
++// given. posix_spawn() is that launch, so this follows launch_mac.cc. A
++// descriptor reaches the child only if fds_to_remap places it: onto standard
++// input, output or error, any descriptor, which becomes that stream; above them,
++// a local socket or a handle descriptor, which travels as a handle (see the OS
++// checkout's services/local-sockets.md).
++
++namespace base {
++
++void CheckPThreadStackMinIsSafe() {
++  static_assert(__builtin_constant_p(PTHREAD_STACK_MIN),
++                "Always constant on DesktopOS");
++}
++
++namespace {
++
++// posix_spawn's functions return an errno value rather than setting errno.
++#define DPSXCHECK(expr)                                              \
++  do {                                                               \
++    int rv = (expr);                                                 \
++    DCHECK_EQ(rv, 0) << #expr << ": -" << rv << " " << strerror(rv); \
++  } while (0)
++
++class PosixSpawnFileActions {
++ public:
++  PosixSpawnFileActions() {
++    DPSXCHECK(posix_spawn_file_actions_init(&file_actions_));
++  }
++
++  PosixSpawnFileActions(const PosixSpawnFileActions&) = delete;
++  PosixSpawnFileActions& operator=(const PosixSpawnFileActions&) = delete;
++
++  ~PosixSpawnFileActions() {
++    DPSXCHECK(posix_spawn_file_actions_destroy(&file_actions_));
++  }
++
++  void Dup2(int filedes, int newfiledes) {
++    DPSXCHECK(
++        posix_spawn_file_actions_adddup2(&file_actions_, filedes, newfiledes));
++  }
++
++  void Chdir(const char* path) {
++    DPSXCHECK(posix_spawn_file_actions_addchdir(&file_actions_, path));
++  }
++
++  const posix_spawn_file_actions_t* get() const { return &file_actions_; }
++
++ private:
++  posix_spawn_file_actions_t file_actions_;
++};
++
++struct GetAppOutputOptions {
++  // Whether to pipe stderr to stdout in |output|.
++  bool include_stderr = false;
++  // Caller-supplied string pointer for the output.
++  raw_ptr<std::string> output = nullptr;
++  // Result exit code of Process::Wait().
++  int exit_code = 0;
++};
++
++bool GetAppOutputInternal(const std::vector<std::string>& argv,
++                          GetAppOutputOptions* gao_options) {
++  TRACE_EVENT0("base", "GetAppOutput");
++
++  ScopedFD read_fd, write_fd;
++  {
++    int pipefds[2];
++    if (pipe(pipefds) != 0) {
++      DPLOG(ERROR) << "pipe";
++      return false;
++    }
++    read_fd.reset(pipefds[0]);
++    write_fd.reset(pipefds[1]);
++  }
++
++  LaunchOptions launch_options;
++  launch_options.fds_to_remap.emplace_back(write_fd.get(), STDOUT_FILENO);
++  if (gao_options->include_stderr) {
++    launch_options.fds_to_remap.emplace_back(write_fd.get(), STDERR_FILENO);
++  }
++
++  Process process = LaunchProcess(argv, launch_options);
++  if (!process.IsValid()) {
++    return false;
++  }
++
++  // Close this process's write end, so that the read loop below ends when the
++  // child's does.
++  write_fd.reset();
++
++  // Read the child's output before waiting for its exit, otherwise the pipe
++  // may fill up if the process is producing a lot of output.
++  std::string* output = gao_options->output;
++  output->clear();
++
++  const size_t kBufferSize = 1024;
++  size_t total_bytes_read = 0;
++  ssize_t read_this_pass = 0;
++  do {
++    output->resize(output->size() + kBufferSize);
++    read_this_pass = HANDLE_EINTR(
++        read(read_fd.get(), &(*output)[total_bytes_read], kBufferSize));
++    if (read_this_pass >= 0) {
++      total_bytes_read += static_cast<size_t>(read_this_pass);
++      output->resize(total_bytes_read);
++    }
++  } while (read_this_pass > 0);
++
++  // A process launched with GetAppOutput*() shouldn't wait back on the process
++  // that launched it, so waiting for it here is allowed.
++  internal::GetAppOutputScopedAllowBaseSyncPrimitives allow_wait;
++  if (!process.WaitForExit(&gao_options->exit_code)) {
++    return false;
++  }
++
++  return read_this_pass == 0;
++}
++
++}  // namespace
++
++Process LaunchProcess(const CommandLine& cmdline,
++                      const LaunchOptions& options) {
++  return LaunchProcess(cmdline.argv(), options);
++}
++
++Process LaunchProcess(const std::vector<std::string>& argv,
++                      const LaunchOptions& options) {
++  TRACE_EVENT0("base", "LaunchProcess");
++
++  PosixSpawnFileActions file_actions;
++
++  // Standard input is /dev/null unless fds_to_remap gives the child one, as on
++  // other systems; standard output and error are this process's by default.
++  bool null_stdin = true;
++  for (const auto& dup2_pair : options.fds_to_remap) {
++    if (dup2_pair.second == STDIN_FILENO) {
++      null_stdin = false;
++    }
++    file_actions.Dup2(dup2_pair.first, dup2_pair.second);
++  }
++
++  ScopedFD dev_null;
++  if (null_stdin) {
++    dev_null.reset(HANDLE_EINTR(open("/dev/null", O_RDONLY)));
++    if (!dev_null.is_valid()) {
++      DPLOG(ERROR) << "open /dev/null";
++      return Process();
++    }
++    file_actions.Dup2(dev_null.get(), STDIN_FILENO);
++  }
++
++  if (!options.current_directory.empty()) {
++    file_actions.Chdir(options.current_directory.value().c_str());
++  }
++
++  std::vector<char*> argv_cstr;
++  argv_cstr.reserve(argv.size() + 1);
++  for (const auto& arg : argv) {
++    argv_cstr.push_back(const_cast<char*>(arg.c_str()));
++  }
++  argv_cstr.push_back(nullptr);
++
++  base::span<const char* const> new_environ;
++  if (!options.clear_environment) {
++    new_environ = internal::GetEnvironment();
++  }
++
++  base::HeapArray<char*> owned_environ;
++  if (!options.environment.empty() || options.clear_environment) {
++    // SAFETY: AlterEnvironment() requires each string in the input span to be
++    // null-terminated, which internal::GetEnvironment() promises.
++    owned_environ = UNSAFE_BUFFERS(
++        internal::AlterEnvironment(new_environ, options.environment));
++  }
++
++  const char* executable_path = !options.real_path.empty()
++                                    ? options.real_path.value().c_str()
++                                    : argv_cstr[0];
++
++  // DesktopOS's posix_spawnp() resolves the name as the Loader does, without
++  // searching PATH. Process groups and resource limits are not this system's,
++  // so new_process_group and maximize_rlimits change nothing.
++  pid_t pid;
++  // SAFETY: posix_spawnp() does not modify the environment array or its
++  // strings, so casting away constness to match its signature is safe.
++  int rv = posix_spawnp(
++      &pid, executable_path, file_actions.get(), nullptr, &argv_cstr[0],
++      owned_environ.empty() ? const_cast<char**>(new_environ.data())
++                            : owned_environ.data());
++  if (rv != 0) {
++    DLOG(ERROR) << "posix_spawnp(" << executable_path << "): -" << rv << " "
++                << strerror(rv);
++    return Process();
++  }
++
++  if (options.wait) {
++    // While this isn't strictly disk IO, waiting for another process to
++    // finish is the sort of thing ThreadRestrictions is trying to prevent.
++    ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
++    pid_t ret = HANDLE_EINTR(waitpid(pid, nullptr, 0));
++    DPCHECK(ret > 0);
++  }
++
++  return Process(pid);
++}
++
++bool GetAppOutput(const CommandLine& cl, std::string* output) {
++  return GetAppOutput(cl.argv(), output);
++}
++
++bool GetAppOutputAndError(const CommandLine& cl, std::string* output) {
++  return GetAppOutputAndError(cl.argv(), output);
++}
++
++bool GetAppOutputWithExitCode(const CommandLine& cl,
++                              std::string* output,
++                              int* exit_code) {
++  return GetAppOutputWithExitCode(cl.argv(), output, exit_code);
++}
++
++bool GetAppOutput(const std::vector<std::string>& argv, std::string* output) {
++  GetAppOutputOptions options;
++  options.output = output;
++  return GetAppOutputInternal(argv, &options) &&
++         options.exit_code == EXIT_SUCCESS;
++}
++
++bool GetAppOutputAndError(const std::vector<std::string>& argv,
++                          std::string* output) {
++  GetAppOutputOptions options;
++  options.include_stderr = true;
++  options.output = output;
++  return GetAppOutputInternal(argv, &options) &&
++         options.exit_code == EXIT_SUCCESS;
++}
++
++bool GetAppOutputWithExitCode(const std::vector<std::string>& argv,
++                              std::string* output,
++                              int* exit_code) {
++  GetAppOutputOptions options;
++  options.output = output;
++  bool rv = GetAppOutputInternal(argv, &options);
++  *exit_code = options.exit_code;
++  return rv;
++}
++
++void RaiseProcessToHighPriority() {
++  // No program may raise its own priority on DesktopOS.
++}
++
++}  // namespace base
+diff --git a/base/process/memory_desktopos.cc b/base/process/memory_desktopos.cc
+new file mode 100644
+index 0000000000..0d75df3549
+--- /dev/null
++++ b/base/process/memory_desktopos.cc
+@@ -0,0 +1,51 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/memory.h"
++
++#include "partition_alloc/buildflags.h"
++
++#if PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
++#include "partition_alloc/shim/allocator_shim.h"
++#endif
++
++#include <stdlib.h>
++
++namespace base {
++
++void EnableTerminationOnOutOfMemory() {
++  // Nothing to be done here.
++}
++
++void EnableTerminationOnHeapCorruption() {
++  // Nothing to be done here.
++}
++
++bool UncheckedCalloc(size_t num_items, size_t size, void** result) {
++#if PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
++  *result = allocator_shim::UncheckedCalloc(num_items, size);
++#else
++  *result = calloc(num_items, size);
++#endif
++  return *result != nullptr;
++}
++
++bool UncheckedMalloc(size_t size, void** result) {
++#if PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
++  *result = allocator_shim::UncheckedAlloc(size);
++#else
++  *result = malloc(size);
++#endif
++  return *result != nullptr;
++}
++
++void UncheckedFree(void* ptr) {
++#if PA_BUILDFLAG(USE_ALLOCATOR_SHIM)
++  allocator_shim::UncheckedFree(ptr);
++#else
++  free(ptr);
++#endif
++}
++
++}  // namespace base
+diff --git a/base/process/process_desktopos.cc b/base/process/process_desktopos.cc
+new file mode 100644
+index 0000000000..818f4d7e37
+--- /dev/null
++++ b/base/process/process_desktopos.cc
+@@ -0,0 +1,55 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/process.h"
++
++#include <errno.h>
++#include <sys/resource.h>
++
++#include "base/logging.h"
++#include "base/time/time.h"
++
++// A DesktopOS process's priority is its level, which setpriority() sets
++// through nice values. No program may raise a process above normal, nor change
++// its own, so a launcher can lower and restore its children's and that is all
++// (see the OS checkout's kernel/scheduling.md).
++
++namespace base {
++
++namespace {
++
++// The nice value of a backgrounded process, as on Linux.
++constexpr int kBackgroundPriority = 10;
++constexpr int kForegroundPriority = 0;
++
++}  // namespace
++
++Time Process::CreationTime() const {
++  // DesktopOS does not record when a process started.
++  return Time();
++}
++
++// static
++bool Process::CanSetPriority() {
++  return true;
++}
++
++Process::Priority Process::GetPriority() const {
++  DCHECK(IsValid());
++  return GetOSPriority() >= kBackgroundPriority ? Priority::kBestEffort
++                                                : Priority::kUserBlocking;
++}
++
++bool Process::SetPriority(Priority priority) {
++  DCHECK(IsValid());
++  int value = priority == Priority::kBestEffort ? kBackgroundPriority
++                                                : kForegroundPriority;
++  if (setpriority(PRIO_PROCESS, static_cast<id_t>(process_), value) != 0) {
++    DPLOG(ERROR) << "setpriority " << process_;
++    return false;
++  }
++  return true;
++}
++
++}  // namespace base
+diff --git a/base/process/process_handle_desktopos.cc b/base/process/process_handle_desktopos.cc
+new file mode 100644
+index 0000000000..ded9c210e5
+--- /dev/null
++++ b/base/process/process_handle_desktopos.cc
+@@ -0,0 +1,62 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/process_handle.h"
++
++#include <base/spawn.h>
++#include <base/system/handle.h>
++#include <sys/auxv.h>
++#include <unistd.h>
++
++#include "base/files/file_path.h"
++#include "base/process/desktopos_processes.h"
++
++namespace base {
++
++namespace internal {
++
++std::optional<desktop::ProcessListEntry> FindDesktopProcess(uint64_t id) {
++  desktop::ProcessListEntry entry{};
++  size_t count = 1;
++  if (desktop::base::processList(id, &entry, &count) !=
++          desktop::SystemCallError::kSuccess ||
++      count != 1 || entry.id != id) {
++    return std::nullopt;
++  }
++  return entry;
++}
++
++}  // namespace internal
++
++ProcessId GetParentProcessId(ProcessHandle process) {
++  if (process == GetCurrentProcessHandle()) {
++    return getppid();
++  }
++  // The kernel records the Loader as the creator of every process it starts,
++  // so a child this process launched is known by the C library instead.
++  const auto* spawn = desktop::base::spawnOperations();
++  desktop::ProcessHandle child;
++  if (spawn && spawn->child &&
++      spawn->child(static_cast<uint64_t>(process), &child) == 0) {
++    desktop::base::handleClose(child);
++    return GetCurrentProcId();
++  }
++  std::optional<desktop::ProcessListEntry> entry =
++      internal::FindDesktopProcess(static_cast<uint64_t>(process));
++  return entry && entry->parentId ? static_cast<ProcessId>(entry->parentId)
++                                  : -1;
++}
++
++FilePath GetProcessExecutablePath(ProcessHandle process) {
++  // A process knows the path it was started from (AT_EXECFN; see the OS
++  // checkout's library/loader.md). Of another, the kernel keeps only the
++  // image's name.
++  if (process == GetCurrentProcessHandle()) {
++    const char* path = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
++    return path ? FilePath(path) : FilePath();
++  }
++  return FilePath();
++}
++
++}  // namespace base
+diff --git a/base/process/process_iterator.h b/base/process/process_iterator.h
+index f777ddc2db..5be2ab6c53 100644
+--- a/base/process/process_iterator.h
++++ b/base/process/process_iterator.h
+@@ -115,6 +115,9 @@ class BASE_EXPORT ProcessIterator {
+ #elif BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_BSD)
+   std::vector<kinfo_proc> kinfo_procs_;
+   size_t index_of_kinfo_proc_ = 0;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The process ID the kernel's process list continues from.
++  uint64_t next_process_ = 1;
+ #elif BUILDFLAG(IS_POSIX)
+   struct DIRClose {
+     inline void operator()(DIR* x) const {
+diff --git a/base/process/process_iterator_desktopos.cc b/base/process/process_iterator_desktopos.cc
+new file mode 100644
+index 0000000000..0092ce5f91
+--- /dev/null
++++ b/base/process/process_iterator_desktopos.cc
+@@ -0,0 +1,50 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/process_iterator.h"
++
++#include <base/system/process.h>
++
++#include <string>
++
++namespace base {
++
++ProcessIterator::ProcessIterator(const ProcessFilter* filter)
++    : filter_(filter) {}
++
++ProcessIterator::~ProcessIterator() = default;
++
++bool ProcessIterator::CheckForNextProcess() {
++  // The kernel's list, one entry at a time from where the last ended. The
++  // kernel itself, ID zero, is not a process anything can act on.
++  for (;;) {
++    desktop::ProcessListEntry entry{};
++    size_t count = 1;
++    if (desktop::base::processList(next_process_, &entry, &count) !=
++            desktop::SystemCallError::kSuccess ||
++        count == 0) {
++      return false;
++    }
++    next_process_ = entry.id + 1;
++    if (entry.system) {
++      continue;
++    }
++
++    entry_.pid_ = static_cast<ProcessId>(entry.id);
++    entry_.ppid_ = static_cast<ProcessId>(entry.parentId);
++    entry_.gid_ = 0;
++    entry_.exe_file_.assign(entry.name, entry.nameLength);
++    entry_.cmd_line_args_.clear();
++    return true;
++  }
++}
++
++bool NamedProcessIterator::IncludeEntry() {
++  if (executable_name_ != entry().exe_file()) {
++    return false;
++  }
++  return ProcessIterator::IncludeEntry();
++}
++
++}  // namespace base
+diff --git a/base/process/process_metrics.h b/base/process/process_metrics.h
+index 5a6105d1b5..43ececea7f 100644
+--- a/base/process/process_metrics.h
++++ b/base/process/process_metrics.h
+@@ -88,7 +88,7 @@ struct ProcessMemoryInfo {
+ #endif  // BUILDFLAG(IS_APPLE)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   uint64_t rss_anon_bytes = 0;
+   uint64_t vm_swap_bytes = 0;
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
+@@ -311,7 +311,7 @@ BASE_EXPORT void IncreaseFdLimitTo(unsigned int max_descriptors);
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) ||      \
+     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_AIX) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+ // Data about system-wide memory consumption. Available on Windows, Mac, Linux,
+ // Android and Chrome OS.
+ //
+diff --git a/base/process/process_metrics_desktopos.cc b/base/process/process_metrics_desktopos.cc
+new file mode 100644
+index 0000000000..b4ea8da21d
+--- /dev/null
++++ b/base/process/process_metrics_desktopos.cc
+@@ -0,0 +1,115 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/process/process_metrics.h"
++
++#include <base/system/object.h>
++#include <base/system/process.h>
++#include <fcntl.h>
++#include <sys/resource.h>
++#include <unistd.h>
++
++#include "base/memory/page_size.h"
++#include "base/memory/ptr_util.h"
++#include "base/process/desktopos_processes.h"
++#include "base/trace_event/trace_event.h"
++
++// What the kernel reports of a process: its own through objectInfo and
++// processMemoryInfo, and any other's through the process list, by ID.
++
++namespace base {
++
++size_t GetSystemCommitCharge() {
++  // DesktopOS does not commit memory ahead of use.
++  return 0;
++}
++
++ProcessMetrics::ProcessMetrics(ProcessHandle process) : process_(process) {}
++
++// static
++std::unique_ptr<ProcessMetrics> ProcessMetrics::CreateProcessMetrics(
++    ProcessHandle process) {
++  return WrapUnique(new ProcessMetrics(process));
++}
++
++base::expected<TimeDelta, ProcessCPUUsageError>
++ProcessMetrics::GetCumulativeCPUUsage() {
++  TRACE_EVENT("base", "GetCumulativeCPUUsage");
++  // This process's own count includes the calling thread's current quantum;
++  // the list's does not.
++  if (process_ == GetCurrentProcessHandle()) {
++    desktop::ObjectInfo info{};
++    if (desktop::base::objectInfo(desktop::kCurrentProcess, &info) !=
++        desktop::SystemCallError::kSuccess) {
++      return base::unexpected(ProcessCPUUsageError::kSystemError);
++    }
++    return base::ok(Microseconds(info.process.processorMicroseconds));
++  }
++  std::optional<desktop::ProcessListEntry> entry =
++      internal::FindDesktopProcess(static_cast<uint64_t>(process_));
++  if (!entry) {
++    return base::unexpected(ProcessCPUUsageError::kProcessNotFound);
++  }
++  return base::ok(Microseconds(entry->processorMicroseconds));
++}
++
++base::expected<ProcessMemoryInfo, ProcessUsageError>
++ProcessMetrics::GetMemoryInfo() const {
++  std::optional<desktop::ProcessListEntry> entry =
++      internal::FindDesktopProcess(static_cast<uint64_t>(process_));
++  if (!entry) {
++    return base::unexpected(ProcessUsageError::kProcessNotFound);
++  }
++
++  const uint64_t page = GetPageSize();
++  ProcessMemoryInfo memory_info;
++  memory_info.resident_set_bytes = entry->residentPages * page;
++  memory_info.rss_anon_bytes = entry->privatePages * page;
++  // Compressed pages are the closest thing DesktopOS has to swap.
++  memory_info.vm_swap_bytes = entry->compressedPages * page;
++  return memory_info;
++}
++
++int ProcessMetrics::GetOpenFdCount() const {
++  if (process_ != GetCurrentProcessHandle()) {
++    return -1;
++  }
++  int limit = getdtablesize();
++  int count = 0;
++  for (int fd = 0; fd < limit; ++fd) {
++    if (fcntl(fd, F_GETFD) != -1) {
++      ++count;
++    }
++  }
++  return count;
++}
++
++int ProcessMetrics::GetOpenFdSoftLimit() const {
++  if (process_ != GetCurrentProcessHandle()) {
++    return -1;
++  }
++  struct rlimit limit;
++  if (getrlimit(RLIMIT_NOFILE, &limit) != 0) {
++    return -1;
++  }
++  return static_cast<int>(limit.rlim_cur);
++}
++
++bool GetSystemMemoryInfo(SystemMemoryInfo* meminfo) {
++  long total = sysconf(_SC_PHYS_PAGES);
++  long available = sysconf(_SC_AVPHYS_PAGES);
++  if (total < 0 || available < 0) {
++    return false;
++  }
++  const uint64_t page = GetPageSize();
++  meminfo->total = ByteSize(static_cast<uint64_t>(total) * page);
++  meminfo->free = ByteSize(static_cast<uint64_t>(available) * page);
++  return true;
++}
++
++ByteSize SystemMemoryInfo::GetAvailablePhysicalMemory() const {
++  return free;
++}
++
++}  // namespace base
+diff --git a/base/process/process_metrics_posix.cc b/base/process/process_metrics_posix.cc
+index 205200021c..60af1e6dce 100644
+--- a/base/process/process_metrics_posix.cc
++++ b/base/process/process_metrics_posix.cc
+@@ -58,6 +58,9 @@ static const rlim_t kSystemDefaultMaxFds = 256;
+ static const rlim_t kSystemDefaultMaxFds = 1024;
+ #elif BUILDFLAG(IS_AIX)
+ static const rlim_t kSystemDefaultMaxFds = 8192;
++#elif BUILDFLAG(IS_DESKTOPOS)
++// The descriptor table's ceiling, which RLIMIT_NOFILE starts at.
++static const rlim_t kSystemDefaultMaxFds = 4096;
+ #endif
+ 
+ size_t GetMaxFds() {
+@@ -136,7 +139,7 @@ size_t ProcessMetrics::GetMallocUsage() {
+   return stats.size_in_use;
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+   return GetMallocUsageMallinfo();
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   // TODO(fuchsia): Not currently exposed. https://crbug.com/735087.
+   return 0;
+ #endif
+diff --git a/base/process/process_posix.cc b/base/process/process_posix.cc
+index 79638efa06..29d4c81bbb 100644
+--- a/base/process/process_posix.cc
++++ b/base/process/process_posix.cc
+@@ -37,6 +37,14 @@
+ #include "TargetConditionals.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include <base/signal.h>
++#include <base/spawn.h>
++#include <base/system/handle.h>
++#include <base/system/object.h>
++#include <base/system/time.h>
++#endif
++
+ namespace {
+ 
+ #if !BUILDFLAG(IS_IOS) || (BUILDFLAG(IS_IOS) && TARGET_OS_SIMULATOR)
+@@ -73,6 +81,30 @@ bool WaitpidWithTimeout(base::ProcessHandle handle,
+     return HANDLE_EINTR(waitpid(handle, status, 0)) > 0;
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // A DesktopOS child's process handle is ready once it has ended, so the
++  // wait is for that, until the deadline, and then for the exit status.
++  const auto* spawn = desktop::base::spawnOperations();
++  desktop::ProcessHandle child;
++  if (spawn && spawn->child &&
++      spawn->child(static_cast<uint64_t>(handle), &child) == 0) {
++    uint64_t now = 0;
++    desktop::base::clockGet(desktop::Clock::kMonotonic, &now);
++    const uint64_t deadline =
++        now + static_cast<uint64_t>(wait.InNanoseconds());
++    int error;
++    do {
++      error = desktop::base::awaitSignals(child, desktop::kSignalReady,
++                                          deadline);
++    } while (error == EINTR);
++    desktop::base::handleClose(child);
++    if (error) {
++      return false;
++    }
++    return HANDLE_EINTR(waitpid(handle, status, 0)) > 0;
++  }
++#endif
++
+   pid_t ret_pid = HANDLE_EINTR(waitpid(handle, status, WNOHANG));
+   static const uint32_t kMaxSleepInMicroseconds = 1 << 18;  // ~256 ms.
+   uint32_t max_sleep_time_usecs = 1 << 10;                  // ~1 ms.
+diff --git a/base/process/set_process_title.cc b/base/process/set_process_title.cc
+index aacd4a841f..9289d6052e 100644
+--- a/base/process/set_process_title.cc
++++ b/base/process/set_process_title.cc
+@@ -44,7 +44,7 @@ namespace base {
+ 
+ // TODO(jrg): Find out if setproctitle or equivalent is available on Android.
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_SOLARIS) && \
+-    !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
++    !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+ void SetProcessTitleFromCommandLine(const char** main_argv) {
+   // Build a single string which consists of all the arguments separated
+diff --git a/base/rand_util_posix.cc b/base/rand_util_posix.cc
+index 6560a29287..4dcaeae03c 100644
+--- a/base/rand_util_posix.cc
++++ b/base/rand_util_posix.cc
+@@ -22,8 +22,10 @@
+ #else
+ #include <errno.h>
+ #include <fcntl.h>
+-#include <sys/syscall.h>
+ #include <unistd.h>
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#include <sys/syscall.h>
++#endif
+ 
+ #include "base/files/file_util.h"
+ #include "base/no_destructor.h"
+diff --git a/base/system/sys_info_desktopos.cc b/base/system/sys_info_desktopos.cc
+new file mode 100644
+index 0000000000..26ff4bc542
+--- /dev/null
++++ b/base/system/sys_info_desktopos.cc
+@@ -0,0 +1,46 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/system/sys_info.h"
++
++#include <unistd.h>
++
++#include <string>
++
++#include "base/byte_size.h"
++#include "base/numerics/safe_conversions.h"
++
++namespace base {
++
++namespace {
++
++ByteSize AmountOfMemory(int pages_name) {
++  long pages = sysconf(pages_name);
++  long page_size = sysconf(_SC_PAGESIZE);
++  if (pages < 0 || page_size < 0) {
++    return ByteSize(0);
++  }
++  return ByteSize(checked_cast<unsigned long>(page_size)) * pages;
++}
++
++}  // namespace
++
++ByteSize SysInfo::AmountOfTotalPhysicalMemoryImpl() {
++  return AmountOfMemory(_SC_PHYS_PAGES);
++}
++
++ByteSize SysInfo::AmountOfAvailablePhysicalMemoryImpl() {
++  return AmountOfMemory(_SC_AVPHYS_PAGES);
++}
++
++std::string SysInfo::CPUModelName() {
++  // DesktopOS does not report the processor's model.
++  return std::string();
++}
++
++SysInfo::HardwareInfo SysInfo::GetHardwareInfoSync() {
++  return {};
++}
++
++}  // namespace base
+diff --git a/base/system/sys_info_posix.cc b/base/system/sys_info_posix.cc
+index 5460a7f35e..c9315423c4 100644
+--- a/base/system/sys_info_posix.cc
++++ b/base/system/sys_info_posix.cc
+@@ -348,6 +348,10 @@ int SysInfo::NumberOfEfficientProcessorsImpl() {
+   return static_cast<int>(std::count(max_core_frequencies.begin(),
+                                      max_core_frequencies.end(),
+                                      *min_max_core_frequencies_it));
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS does not tell efficient cores apart; 0 keeps the thread pool's
++  // default behavior, as on Fuchsia.
++  return 0;
+ #else
+   NOTIMPLEMENTED();
+   return 0;
+diff --git a/base/threading/platform_thread_desktopos.cc b/base/threading/platform_thread_desktopos.cc
+new file mode 100644
+index 0000000000..3559776fb9
+--- /dev/null
++++ b/base/threading/platform_thread_desktopos.cc
+@@ -0,0 +1,112 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/threading/platform_thread.h"
++
++#include <base/system/thread.h>
++#include <pthread.h>
++
++#include <string>
++
++#include "base/check_op.h"
++#include "base/logging.h"
++#include "base/threading/platform_thread_internal_posix.h"
++
++// DesktopOS threads have a priority within their process's level, which a
++// thread can only lower (normal, low or idle), and a latency class saying how
++// soon they want a processor (see the OS checkout's kernel/scheduling.md). A
++// ThreadType is a pair of them, as on Fuchsia it is a scheduler role.
++
++namespace base {
++
++namespace {
++
++struct ThreadClass {
++  desktop::ThreadPriority priority;
++  desktop::ThreadLatency latency;
++};
++
++ThreadClass ClassOf(ThreadType thread_type) {
++  switch (thread_type) {
++    case ThreadType::kBackground:
++      return {desktop::ThreadPriority::kIdle,
++              desktop::ThreadLatency::kBackground};
++    case ThreadType::kUtility:
++      return {desktop::ThreadPriority::kLow, desktop::ThreadLatency::kNormal};
++    case ThreadType::kDefault:
++      return {desktop::ThreadPriority::kNormal,
++              desktop::ThreadLatency::kNormal};
++    case ThreadType::kPresentation:
++    case ThreadType::kAudioProcessing:
++    case ThreadType::kRealtimeAudio:
++      return {desktop::ThreadPriority::kNormal,
++              desktop::ThreadLatency::kInteractive};
++  }
++  return {desktop::ThreadPriority::kNormal, desktop::ThreadLatency::kNormal};
++}
++
++}  // namespace
++
++void InitThreading() {}
++
++void TerminateOnThread() {}
++
++size_t GetDefaultThreadStackSize(const pthread_attr_t& attributes) {
++  return 0;
++}
++
++// static
++void PlatformThreadBase::SetName(const std::string& name) {
++  // The kernel keeps a name shorter than kThreadNameSize bytes and refuses a
++  // longer one, which the thread name manager still records whole.
++  std::string kept = name.substr(0, desktop::kThreadNameSize - 1);
++  int error = pthread_setname_np(pthread_self(), kept.c_str());
++  DCHECK_EQ(error, 0);
++  SetNameCommon(name);
++}
++
++// static
++bool PlatformThreadBase::CanChangeThreadType(ThreadType from, ThreadType to) {
++  // Every class is within the process's own level, which is all a thread may
++  // ask for.
++  return true;
++}
++
++// static
++ThreadType PlatformThreadBase::GetCurrentEffectiveThreadTypeForTest() {
++  // DesktopOS has no way to read a thread's class back, so the ThreadType
++  // stored in TLS stands for it, as on Fuchsia.
++  return PlatformThread::GetCurrentThreadType();
++}
++
++namespace internal {
++
++void SetCurrentThreadTypeImpl(ThreadType thread_type,
++                              MessagePumpType pump_type_hint) {
++  ThreadClass wanted = ClassOf(thread_type);
++  if (desktop::base::threadSetPriority(desktop::kCurrentThread,
++                                       wanted.priority) !=
++      desktop::SystemCallError::kSuccess) {
++    DLOG(ERROR) << "threadSetPriority failed";
++  }
++  if (desktop::base::threadSetLatency(wanted.latency) !=
++      desktop::SystemCallError::kSuccess) {
++    DLOG(ERROR) << "threadSetLatency failed";
++  }
++}
++
++PlatformPriorityOverride SetThreadTypeOverride(
++    PlatformThreadHandle thread_handle,
++    ThreadType thread_type) {
++  return false;
++}
++
++void RemoveThreadTypeOverride(
++    PlatformThreadHandle thread_handle,
++    const PlatformPriorityOverride& priority_override_handle,
++    ThreadType initial_thread_type) {}
++
++}  // namespace internal
++
++}  // namespace base
+diff --git a/base/threading/platform_thread_metrics.cc b/base/threading/platform_thread_metrics.cc
+index 1e1ead4d24..8fcc2622e3 100644
+--- a/base/threading/platform_thread_metrics.cc
++++ b/base/threading/platform_thread_metrics.cc
+@@ -54,7 +54,8 @@ PlatformThreadMetrics::CreateForCurrentThread() {
+ }
+ 
+ #elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ 
+ // static
+ std::unique_ptr<PlatformThreadMetrics>
+@@ -72,7 +73,8 @@ std::unique_ptr<PlatformThreadMetrics> PlatformThreadMetrics::CreateFromId(
+ }
+ 
+ #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) ||
+-        // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX)
++        // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) ||
++        // BUILDFLAG(IS_DESKTOPOS)
+ 
+ PlatformThreadMetrics::~PlatformThreadMetrics() = default;
+ 
+diff --git a/base/threading/platform_thread_metrics.h b/base/threading/platform_thread_metrics.h
+index f51333e43c..01e820caaa 100644
+--- a/base/threading/platform_thread_metrics.h
++++ b/base/threading/platform_thread_metrics.h
+@@ -68,7 +68,8 @@ class BASE_EXPORT PlatformThreadMetrics {
+ #endif
+ 
+ #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) ||   \
++    BUILDFLAG(IS_DESKTOPOS) || BUILDFLAG(IS_WIN)
+   static std::unique_ptr<PlatformThreadMetrics> CreateFromId(
+       PlatformThreadId tid);
+ #endif
+@@ -109,7 +110,8 @@ class BASE_EXPORT PlatformThreadMetrics {
+ 
+   PlatformThreadHandle handle_;
+ #elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   explicit PlatformThreadMetrics(PlatformThreadId tid) : tid_(tid) {}
+ 
+   PlatformThreadId tid_;
+diff --git a/base/threading/platform_thread_metrics_desktopos.cc b/base/threading/platform_thread_metrics_desktopos.cc
+new file mode 100644
+index 0000000000..39620e5955
+--- /dev/null
++++ b/base/threading/platform_thread_metrics_desktopos.cc
+@@ -0,0 +1,42 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/threading/platform_thread_metrics.h"
++
++#include <base/system/object.h>
++#include <base/system/process.h>
++#include <unistd.h>
++
++#include <optional>
++
++#include "base/time/time.h"
++#include "base/trace_event/trace_event.h"
++
++namespace base {
++
++std::optional<TimeDelta> PlatformThreadMetrics::GetCumulativeCPUUsage() {
++  TRACE_EVENT("base", "Thread::GetCumulativeCPUUsage");
++  // The calling thread's own count includes its current quantum.
++  if (tid_ == PlatformThread::CurrentId()) {
++    desktop::ObjectInfo info{};
++    if (desktop::base::objectInfo(desktop::kCurrentThread, &info) !=
++        desktop::SystemCallError::kSuccess) {
++      return std::nullopt;
++    }
++    return Microseconds(info.thread.processorMicroseconds);
++  }
++
++  // Another thread of this process, from the kernel's list of them.
++  desktop::ThreadListEntry entry{};
++  size_t count = 1;
++  if (desktop::base::threadList(static_cast<uint64_t>(getpid()),
++                                static_cast<uint64_t>(tid_.raw()), &entry,
++                                &count) != desktop::SystemCallError::kSuccess ||
++      count != 1 || entry.id != static_cast<uint64_t>(tid_.raw())) {
++    return std::nullopt;
++  }
++  return Microseconds(entry.processorMicroseconds);
++}
++
++}  // namespace base
+diff --git a/base/threading/platform_thread_posix.cc b/base/threading/platform_thread_posix.cc
+index 2c34251a84..ce5749111a 100644
+--- a/base/threading/platform_thread_posix.cc
++++ b/base/threading/platform_thread_posix.cc
+@@ -254,7 +254,7 @@ PlatformThreadId PlatformThreadBase::CurrentId() {
+ #endif
+   }
+   return PlatformThreadId(g_thread_id);
+-#elif BUILDFLAG(IS_ANDROID)
++#elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOPOS)
+   // Note: do not cache the return value inside a thread_local variable on
+   // Android (as above). The reasons are:
+   // - thread_local is slow on Android (goes through emutls)
+@@ -357,9 +357,9 @@ void PlatformThreadBase::Detach(PlatformThreadHandle thread_handle) {
+   CHECK_EQ(0, pthread_detach(thread_handle.platform_handle()));
+ }
+ 
+-// Mac and Fuchsia have their own SetCurrentThreadType() and
++// Mac, Fuchsia and DesktopOS have their own SetCurrentThreadType() and
+ // GetCurrentThreadPriorityForTest() implementations.
+-#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA)
++#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+ // static
+ bool PlatformThreadBase::CanChangeThreadType(ThreadType from, ThreadType to) {
+@@ -388,7 +388,8 @@ ThreadType PlatformThreadBase::GetCurrentEffectiveThreadTypeForTest() {
+   return internal::NiceValueToThreadTypeForTest(nice_value);  // IN-TEST
+ }
+ 
+-#endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA)
++#endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA) &&
++        // !BUILDFLAG(IS_DESKTOPOS)
+ 
+ // static
+ size_t PlatformThreadBase::GetDefaultThreadStackSize() {
+diff --git a/base/time/time.h b/base/time/time.h
+index 8365d89644..5e8d0f6058 100644
+--- a/base/time/time.h
++++ b/base/time/time.h
+@@ -1366,7 +1366,8 @@ class BASE_EXPORT ThreadTicks : public time_internal::TimeBase<ThreadTicks> {
+   // Returns true if ThreadTicks::Now() is supported on this system.
+   [[nodiscard]] static bool IsSupported() {
+ #if (defined(_POSIX_THREAD_CPUTIME) && (_POSIX_THREAD_CPUTIME >= 0)) || \
+-    BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) ||  \
++    BUILDFLAG(IS_DESKTOPOS)
+     return true;
+ #elif BUILDFLAG(IS_WIN)
+     return IsSupportedWin();
+diff --git a/base/time/time_now_posix.cc b/base/time/time_now_posix.cc
+index a22670179d..2628a34149 100644
+--- a/base/time/time_now_posix.cc
++++ b/base/time/time_now_posix.cc
+@@ -133,8 +133,10 @@ bool TimeTicks::IsConsistentAcrossProcesses() {
+ 
+ namespace subtle {
+ ThreadTicks ThreadTicksNowIgnoringOverride() {
++// DesktopOS's C library reads CLOCK_THREAD_CPUTIME_ID but does not define
++// _POSIX_THREAD_CPUTIME.
+ #if (defined(_POSIX_THREAD_CPUTIME) && (_POSIX_THREAD_CPUTIME >= 0)) || \
+-    BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOPOS)
+   return ThreadTicks() + Microseconds(ClockNow(CLOCK_THREAD_CPUTIME_ID));
+ #else
+   NOTREACHED();
+diff --git a/base/trace_event/malloc_dump_provider.cc b/base/trace_event/malloc_dump_provider.cc
+index f16359f078..6d88325b34 100644
+--- a/base/trace_event/malloc_dump_provider.cc
++++ b/base/trace_event/malloc_dump_provider.cc
+@@ -266,7 +266,8 @@ void ReportAppleAllocStats(size_t* total_virtual_size,
+ 
+ #if (PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && BUILDFLAG(IS_ANDROID)) || \
+     (!PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC) && !BUILDFLAG(IS_WIN) &&    \
+-     !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA))
++     !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA) &&                        \
++     !BUILDFLAG(IS_DESKTOPOS))
+ void ReportMallinfoStats(ProcessMemoryDump* pmd,
+                          size_t* total_virtual_size,
+                          size_t* resident_size,
+@@ -532,8 +533,9 @@ bool MallocDumpProvider::OnMemoryDump(const MemoryDumpArgs& args,
+                      &total_virtual_size, &resident_size,
+                      &allocated_objects_size, &allocated_objects_count,
+                      nullptr);
+-#elif BUILDFLAG(IS_FUCHSIA)
+-// TODO(fuchsia): Port, see https://crbug.com/706592.
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++// TODO(fuchsia): Port, see https://crbug.com/706592. DesktopOS's mimalloc has
++// no mallinfo().
+ #else
+   ReportMallinfoStats(/*pmd=*/nullptr, &total_virtual_size, &resident_size,
+                       &allocated_objects_size, &allocated_objects_count);
+diff --git a/base/trace_event/process_memory_dump.cc b/base/trace_event/process_memory_dump.cc
+index 659dda87a8..9589e96e95 100644
+--- a/base/trace_event/process_memory_dump.cc
++++ b/base/trace_event/process_memory_dump.cc
+@@ -43,7 +43,7 @@
+ #include <Psapi.h>
+ #endif
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+ #include <tuple>
+ 
+ #include "base/notreached.h"
+@@ -161,8 +161,9 @@ std::optional<size_t> ProcessMemoryDump::CountResidentBytes(
+     for (size_t i = 0; i < page_count; i++) {
+       accumulate_page_if_resident(i, vec[i].VirtualAttributes.Valid);
+     }
+-#elif BUILDFLAG(IS_FUCHSIA)
+-    // TODO(crbug.com/42050620): Implement counting resident bytes.
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++    // TODO(crbug.com/42050620): Implement counting resident bytes. DesktopOS
++    // has no mincore().
+     // For now, log and avoid unused variable warnings.
+     NOTIMPLEMENTED_LOG_ONCE();
+     std::ignore = chunk_start;

@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 10:49:37 -0400
+Subject: [PATCH 02/11] Give Mojo's named channels //net's socket addresses
+ alone
+
+//net:sockaddr holds SockaddrStorage and FillUnixAddress, which Mojo's
+POSIX named channels use, so mojo/public/cpp/platform depends on it
+rather than on all of //net, its QUIC and its compression libraries.
+---
+ mojo/public/cpp/platform/BUILD.gn |  2 +-
+ net/BUILD.gn                      | 25 +++++++++++++++++++++----
+ 2 files changed, 22 insertions(+), 5 deletions(-)
+
+diff --git a/mojo/public/cpp/platform/BUILD.gn b/mojo/public/cpp/platform/BUILD.gn
+index 0538b28741..fa3f664983 100644
+--- a/mojo/public/cpp/platform/BUILD.gn
++++ b/mojo/public/cpp/platform/BUILD.gn
+@@ -56,7 +56,7 @@ component("platform") {
+       "platform_channel_server_posix.cc",
+       "socket_utils_posix.cc",
+     ]
+-    deps += [ "//net" ]
++    deps += [ "//net:sockaddr" ]
+   }
+ 
+   if (is_fuchsia) {
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index ba081007c6..e71ef4cdff 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -172,6 +172,26 @@ source_set("chrome_root_store_data") {
+   }
+ }
+ 
++# Socket addresses, apart from the rest of //net so that what fills in a local
++# socket's address, such as Mojo's named channels, need not depend on all of it.
++source_set("sockaddr") {
++  sources = [
++    "base/sockaddr_storage.cc",
++    "base/sockaddr_storage.h",
++  ]
++  if (is_posix || is_fuchsia) {
++    sources += [
++      "base/sockaddr_util_posix.cc",
++      "base/sockaddr_util_posix.h",
++    ]
++  }
++  configs += [ ":net_internal_config" ]
++  public_deps = [
++    "//base",
++    "//net/base:net_export_header",
++  ]
++}
++
+ component("net") {
+   sources = [
+     "base/address_family.cc",
+@@ -319,8 +339,6 @@ component("net") {
+     "base/scheme_host_port_matcher_rule.cc",
+     "base/scheme_host_port_matcher_rule.h",
+     "base/session_usage.h",
+-    "base/sockaddr_storage.cc",
+-    "base/sockaddr_storage.h",
+     "base/switches.h",
+     "base/sys_addrinfo.h",
+     "base/task/task_runner.cc",
+@@ -1266,6 +1284,7 @@ component("net") {
+   public_deps = [
+     ":chrome_root_store_types",
+     ":disk_cache_buildflags",
++    ":sockaddr",
+     ":net_features",
+     ":net_public_deps",
+     "//base",
+@@ -1584,8 +1603,6 @@ component("net") {
+       "base/file_stream_context_posix.cc",
+       "base/network_interfaces_posix.cc",
+       "base/network_interfaces_posix.h",
+-      "base/sockaddr_util_posix.cc",
+-      "base/sockaddr_util_posix.h",
+       "disk_cache/cache_util_posix.cc",
+       "disk_cache/simple/simple_util_posix.cc",
+       "http/url_security_manager_posix.cc",

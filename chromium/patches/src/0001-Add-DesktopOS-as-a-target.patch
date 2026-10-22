@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 21 Oct 2026 21:25:45 -0400
-Subject: [PATCH] Add DesktopOS as a target
+Subject: [PATCH 01/11] Add DesktopOS as a target
 
 A desktopos OS (is_desktopos, BUILDFLAG(IS_DESKTOPOS)) and toolchain that
 compiles and links with the DesktopOS SDK's clang against the SDK as
@@ -17,34 +17,34 @@ check is skipped, bindgen runs without rustfmt when there is none, and
 the allocator shim is built without function merging so Mach-O keeps its
 weak symbols global.
 ---
- build_config.h                  | 17 ++++++++++----
- config/BUILDCONFIG.gn           |  6 +++++
- config/c++/c++.gni              | 10 ++++++--
- config/clang/BUILD.gn           |  8 +++++++
- config/clang/clang.gni          | 15 +++++++++++-
- config/compiler/BUILD.gn        | 12 ++++++----
- config/compiler_cpu_abi.gn      | 14 +++++++++--
- config/desktopos/BUILD.gn       | 17 ++++++++++++++
- config/desktopos/config.gni     | 25 ++++++++++++++++++++
- config/rust.gni                 | 13 +++++++----
- config/sysroot.gni              |  4 ++++
- rust/allocator/BUILD.gn         |  7 ++++++
- rust/cargo_crate.gni            |  4 ++--
- rust/gni_impl/run_bindgen.py    | 13 ++++++-----
- rust/known-target-triples.txt   |  2 ++
- rust/rust_bindgen_generator.gni | 23 ++++++++++++++----
- rust/std/BUILD.gn               | 11 +++++----
- toolchain/desktopos/BUILD.gn    | 41 +++++++++++++++++++++++++++++++++
- toolchain/toolchain.gni         |  9 +++++++-
+ build/build_config.h                  | 17 ++++++++---
+ build/config/BUILDCONFIG.gn           |  6 ++++
+ build/config/c++/c++.gni              | 10 +++++--
+ build/config/clang/BUILD.gn           |  8 ++++++
+ build/config/clang/clang.gni          | 15 +++++++++-
+ build/config/compiler/BUILD.gn        | 12 +++++---
+ build/config/compiler_cpu_abi.gn      | 14 +++++++--
+ build/config/desktopos/BUILD.gn       | 17 +++++++++++
+ build/config/desktopos/config.gni     | 25 ++++++++++++++++
+ build/config/rust.gni                 | 13 ++++++---
+ build/config/sysroot.gni              |  4 +++
+ build/rust/allocator/BUILD.gn         |  7 +++++
+ build/rust/cargo_crate.gni            |  4 +--
+ build/rust/gni_impl/run_bindgen.py    | 13 +++++----
+ build/rust/known-target-triples.txt   |  2 ++
+ build/rust/rust_bindgen_generator.gni | 23 ++++++++++++---
+ build/rust/std/BUILD.gn               | 11 ++++---
+ build/toolchain/desktopos/BUILD.gn    | 41 +++++++++++++++++++++++++++
+ build/toolchain/toolchain.gni         |  9 +++++-
  19 files changed, 217 insertions(+), 34 deletions(-)
- create mode 100644 config/desktopos/BUILD.gn
- create mode 100644 config/desktopos/config.gni
- create mode 100644 toolchain/desktopos/BUILD.gn
+ create mode 100644 build/config/desktopos/BUILD.gn
+ create mode 100644 build/config/desktopos/config.gni
+ create mode 100644 build/toolchain/desktopos/BUILD.gn
 
-diff --git a/build_config.h b/build_config.h
-index 0e3bcb4..2367a81 100644
---- a/build_config.h
-+++ b/build_config.h
+diff --git a/build/build_config.h b/build/build_config.h
+index 0e3bcb4558..2367a8149c 100644
+--- a/build/build_config.h
++++ b/build/build_config.h
 @@ -15,14 +15,15 @@
  //    Deprecated: #if defined(OS_WIN)
  //
@@ -95,10 +95,10 @@ index 0e3bcb4..2367a81 100644
  #if defined(OS_FREEBSD)
  #define BUILDFLAG_INTERNAL_IS_FREEBSD() (1)
  #else
-diff --git a/config/BUILDCONFIG.gn b/config/BUILDCONFIG.gn
-index bc4236a..488cf9b 100644
---- a/config/BUILDCONFIG.gn
-+++ b/config/BUILDCONFIG.gn
+diff --git a/build/config/BUILDCONFIG.gn b/build/config/BUILDCONFIG.gn
+index bc4236a4e7..488cf9b918 100644
+--- a/build/config/BUILDCONFIG.gn
++++ b/build/config/BUILDCONFIG.gn
 @@ -297,6 +297,8 @@ if (target_os == "android") {
    _default_toolchain = "//build/toolchain/aix:$target_cpu"
  } else if (target_os == "zos") {
@@ -119,10 +119,10 @@ index bc4236a..488cf9b 100644
  is_fuchsia = current_os == "fuchsia"
  is_ios = current_os == "ios"
  is_linux = current_os == "linux"
-diff --git a/config/c++/c++.gni b/config/c++/c++.gni
-index 9455c44..0b641ef 100644
---- a/config/c++/c++.gni
-+++ b/config/c++/c++.gni
+diff --git a/build/config/c++/c++.gni b/build/config/c++/c++.gni
+index 9455c44a83..0b641ef6c2 100644
+--- a/build/config/c++/c++.gni
++++ b/build/config/c++/c++.gni
 @@ -14,7 +14,10 @@ declare_args() {
    #
    # WARNING: Bringing your own C++ standard library is deprecated and will not
@@ -147,10 +147,10 @@ index 9455c44..0b641ef 100644
  
  # libc++abi needs to be exported from executables to be picked up by shared
  # libraries on certain instrumented builds.
-diff --git a/config/clang/BUILD.gn b/config/clang/BUILD.gn
-index 299504f..caa30d0 100644
---- a/config/clang/BUILD.gn
-+++ b/config/clang/BUILD.gn
+diff --git a/build/config/clang/BUILD.gn b/build/config/clang/BUILD.gn
+index 299504f395..caa30d013b 100644
+--- a/build/config/clang/BUILD.gn
++++ b/build/config/clang/BUILD.gn
 @@ -5,6 +5,7 @@
  import("//build/config/pch.gni")
  import("//build/config/rust.gni")
@@ -173,10 +173,10 @@ index 299504f..caa30d0 100644
    } else {
      config(target_name) {
        _dir = ""
-diff --git a/config/clang/clang.gni b/config/clang/clang.gni
-index 1e5dc57..f9b23ef 100644
---- a/config/clang/clang.gni
-+++ b/config/clang/clang.gni
+diff --git a/build/config/clang/clang.gni b/build/config/clang/clang.gni
+index 1e5dc57538..f9b23ef6e2 100644
+--- a/build/config/clang/clang.gni
++++ b/build/config/clang/clang.gni
 @@ -63,7 +63,7 @@ declare_args() {
    # Indicates if the build should use the Chrome-specific plugins for enforcing
    # coding guidelines, etc. Only used when compiling with Chromium's Clang.
@@ -203,10 +203,10 @@ index 1e5dc57..f9b23ef 100644
 +} else {
 +  current_clang_base_path = clang_base_path
 +}
-diff --git a/config/compiler/BUILD.gn b/config/compiler/BUILD.gn
-index c106acf..a91760e 100644
---- a/config/compiler/BUILD.gn
-+++ b/config/compiler/BUILD.gn
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index c106acfca9..a91760ed9b 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
 @@ -357,6 +357,8 @@ config("compiler") {
      configs += [ "//build/config/ios:compiler" ]
    } else if (is_fuchsia) {
@@ -248,10 +248,10 @@ index c106acf..a91760e 100644
        cflags += [
          # TODO(crbug.com/526996813): Figure out what to do about this.
          "-Wno-stringop-overread",
-diff --git a/config/compiler_cpu_abi.gn b/config/compiler_cpu_abi.gn
-index ae62bab..0e19ffc 100644
---- a/config/compiler_cpu_abi.gn
-+++ b/config/compiler_cpu_abi.gn
+diff --git a/build/config/compiler_cpu_abi.gn b/build/config/compiler_cpu_abi.gn
+index ae62bab587..0e19ffc45e 100644
+--- a/build/config/compiler_cpu_abi.gn
++++ b/build/config/compiler_cpu_abi.gn
 @@ -48,7 +48,14 @@ if (is_chromeos_device && is_chromeos) {
  if ((is_posix && !is_apple) || is_fuchsia) {
    # simplicity we always explicitly set the architecture.
@@ -280,11 +280,11 @@ index ae62bab..0e19ffc 100644
        cpu_abi_cflags += [ "--target=aarch64-linux-gnu" ]
        cpu_abi_ldflags += [ "--target=aarch64-linux-gnu" ]
      }
-diff --git a/config/desktopos/BUILD.gn b/config/desktopos/BUILD.gn
+diff --git a/build/config/desktopos/BUILD.gn b/build/config/desktopos/BUILD.gn
 new file mode 100644
-index 0000000..d9d87e3
+index 0000000000..d9d87e342d
 --- /dev/null
-+++ b/config/desktopos/BUILD.gn
++++ b/build/config/desktopos/BUILD.gn
 @@ -0,0 +1,17 @@
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
@@ -303,11 +303,11 @@ index 0000000..d9d87e3
 +  # as Fuchsia's config does and Linux's RLIMIT_STACK usually gives.
 +  ldflags = [ "-Wl,-z,stack-size=0x800000" ]
 +}
-diff --git a/config/desktopos/config.gni b/config/desktopos/config.gni
+diff --git a/build/config/desktopos/config.gni b/build/config/desktopos/config.gni
 new file mode 100644
-index 0000000..62fa8b1
+index 0000000000..62fa8b1f4c
 --- /dev/null
-+++ b/config/desktopos/config.gni
++++ b/build/config/desktopos/config.gni
 @@ -0,0 +1,25 @@
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
@@ -334,10 +334,10 @@ index 0000000..62fa8b1
 +} else {
 +  desktopos_triple = ""
 +}
-diff --git a/config/rust.gni b/config/rust.gni
-index 146007f..cfeaa41 100644
---- a/config/rust.gni
-+++ b/config/rust.gni
+diff --git a/build/config/rust.gni b/build/config/rust.gni
+index 146007fa04..cfeaa41104 100644
+--- a/build/config/rust.gni
++++ b/build/config/rust.gni
 @@ -264,6 +264,9 @@ if (is_linux || is_chromeos) {
    } else {
      assert(false, "Unknown Android ABI: " + android_abi_target)
@@ -363,10 +363,10 @@ index 146007f..cfeaa41 100644
 +    rustc_wrapper_inputs += [ "$rust_sysroot/bin/rustc" ]
 +  }
  }
-diff --git a/config/sysroot.gni b/config/sysroot.gni
-index e7aaa18..c5cf7a1 100644
---- a/config/sysroot.gni
-+++ b/config/sysroot.gni
+diff --git a/build/config/sysroot.gni b/build/config/sysroot.gni
+index e7aaa18479..c5cf7a141e 100644
+--- a/build/config/sysroot.gni
++++ b/build/config/sysroot.gni
 @@ -24,6 +24,10 @@ if (sysroot == "") {
    if (current_os == target_os && current_cpu == target_cpu &&
        target_sysroot != "") {
@@ -378,10 +378,10 @@ index e7aaa18..c5cf7a1 100644
    } else if (is_android) {
      import("//build/config/android/config.gni")
  
-diff --git a/rust/allocator/BUILD.gn b/rust/allocator/BUILD.gn
-index 4ba75d9..830a670 100644
---- a/rust/allocator/BUILD.gn
-+++ b/rust/allocator/BUILD.gn
+diff --git a/build/rust/allocator/BUILD.gn b/build/rust/allocator/BUILD.gn
+index 4ba75d9917..830a670591 100644
+--- a/build/rust/allocator/BUILD.gn
++++ b/build/rust/allocator/BUILD.gn
 @@ -69,6 +69,13 @@ if (toolchain_has_rust) {
  
      # TODO(https://crbug.com/410596442): Stop using unstable features here.
@@ -396,11 +396,11 @@ index 4ba75d9..830a670 100644
    }
  
    if (rust_allocator_uses_allocator_impls_h) {
-diff --git a/rust/cargo_crate.gni b/rust/cargo_crate.gni
-index f55cfef..ac3a0e9 100644
---- a/rust/cargo_crate.gni
-+++ b/rust/cargo_crate.gni
-@@ -470,9 +470,9 @@ template("cargo_crate") {
+diff --git a/build/rust/cargo_crate.gni b/build/rust/cargo_crate.gni
+index 3d8a929adc..a119e5ec81 100644
+--- a/build/rust/cargo_crate.gni
++++ b/build/rust/cargo_crate.gni
+@@ -478,9 +478,9 @@ template("cargo_crate") {
        ]
  
        if (host_os == "win") {
@@ -412,10 +412,10 @@ index f55cfef..ac3a0e9 100644
        }
  
        build_script_target = ":${_build_script_name}($rust_macro_toolchain)"
-diff --git a/rust/gni_impl/run_bindgen.py b/rust/gni_impl/run_bindgen.py
-index 1d57eaa..6018cae 100755
---- a/rust/gni_impl/run_bindgen.py
-+++ b/rust/gni_impl/run_bindgen.py
+diff --git a/build/rust/gni_impl/run_bindgen.py b/build/rust/gni_impl/run_bindgen.py
+index 1d57eaaddf..6018caec4d 100755
+--- a/build/rust/gni_impl/run_bindgen.py
++++ b/build/rust/gni_impl/run_bindgen.py
 @@ -51,7 +51,7 @@ def main():
      )
      (
@@ -443,10 +443,10 @@ index 1d57eaa..6018cae 100755
  
              PrependVersionLine(args.output)
          except:
-diff --git a/rust/known-target-triples.txt b/rust/known-target-triples.txt
-index fc4780b..ac4c474 100644
---- a/rust/known-target-triples.txt
-+++ b/rust/known-target-triples.txt
+diff --git a/build/rust/known-target-triples.txt b/build/rust/known-target-triples.txt
+index fc4780bf65..ac4c47408b 100644
+--- a/build/rust/known-target-triples.txt
++++ b/build/rust/known-target-triples.txt
 @@ -15,6 +15,7 @@ aarch64-apple-tvos
  aarch64-apple-tvos-sim
  aarch64-linux-android
@@ -463,10 +463,10 @@ index fc4780b..ac4c474 100644
  x86_64-unknown-fuchsia
  x86_64-unknown-linux-gnu
  powerpc64le-unknown-linux-gnu
-diff --git a/rust/rust_bindgen_generator.gni b/rust/rust_bindgen_generator.gni
-index 3511de1..6e475c6 100644
---- a/rust/rust_bindgen_generator.gni
-+++ b/rust/rust_bindgen_generator.gni
+diff --git a/build/rust/rust_bindgen_generator.gni b/build/rust/rust_bindgen_generator.gni
+index 3511de13cf..6e475c685d 100644
+--- a/build/rust/rust_bindgen_generator.gni
++++ b/build/rust/rust_bindgen_generator.gni
 @@ -24,6 +24,12 @@ if (!use_chromium_rust_toolchain &&
    _rustfmt_path = "${_rustfmt_path}.exe"
  }
@@ -521,10 +521,10 @@ index 3511de1..6e475c6 100644
                      root_build_dir)
      args += [
        "-resource-dir",
-diff --git a/rust/std/BUILD.gn b/rust/std/BUILD.gn
-index 47fa068..91b7639 100644
---- a/rust/std/BUILD.gn
-+++ b/rust/std/BUILD.gn
+diff --git a/build/rust/std/BUILD.gn b/build/rust/std/BUILD.gn
+index 47fa0682ee..91b763959f 100644
+--- a/build/rust/std/BUILD.gn
++++ b/build/rust/std/BUILD.gn
 @@ -67,18 +67,21 @@ if (toolchain_has_rust) {
    # Different Rust toolchains may add or remove files relative to the above
    # list. That can be specified in gn args for anyone using (for instance)
@@ -561,11 +561,11 @@ index 47fa068..91b7639 100644
        }
  
        # For the rustc sysroot we must include even the rlibs we don't pass to
-diff --git a/toolchain/desktopos/BUILD.gn b/toolchain/desktopos/BUILD.gn
+diff --git a/build/toolchain/desktopos/BUILD.gn b/build/toolchain/desktopos/BUILD.gn
 new file mode 100644
-index 0000000..96bec6c
+index 0000000000..96bec6c41f
 --- /dev/null
-+++ b/toolchain/desktopos/BUILD.gn
++++ b/build/toolchain/desktopos/BUILD.gn
 @@ -0,0 +1,41 @@
 +# Copyright 2026 The Chromium Authors
 +# Use of this source code is governed by a BSD-style license that can be
@@ -608,10 +608,10 @@ index 0000000..96bec6c
 +desktopos_toolchain("arm64") {
 +  cpu = "arm64"
 +}
-diff --git a/toolchain/toolchain.gni b/toolchain/toolchain.gni
-index 9aafac8..851f4a7 100644
---- a/toolchain/toolchain.gni
-+++ b/toolchain/toolchain.gni
+diff --git a/build/toolchain/toolchain.gni b/build/toolchain/toolchain.gni
+index 9aafac89f7..851f4a7b17 100644
+--- a/build/toolchain/toolchain.gni
++++ b/build/toolchain/toolchain.gni
 @@ -40,8 +40,15 @@ declare_args() {
    system_headers_in_deps = !use_sysroot
  }

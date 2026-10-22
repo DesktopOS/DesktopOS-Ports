@@ -1,12 +1,13 @@
 # v8
 
-This port builds V8's `d8` shell as the `d8` bundle for x86_64, the first step of the Chromium port
-the OS checkout proposes in [ports/chromium](../../DesktopOS/ports/chromium/README.md). The
-Chromium steps build for x86_64 alone for now (`ARCHITECTURES` in [port.py](port.py)).
+This port builds V8's `d8` shell as the `d8` bundle for x86_64, the first step of the
+[Chromium port](../chromium/README.md). The Chromium steps build for x86_64 alone for now
+(`ARCHITECTURES` in [port.py](port.py)).
 
 V8 is 15.6.75.19, the revision Chromium 156.0.8078.47 pins (`392e44423f46d75904da712fadea4c7d5d97967f`),
-checked out with gclient as a [gclient port](../README.md#gclient-ports) and built with its own GN
-build for `target_os = "desktopos"`.
+built for `target_os = "desktopos"` from the chromium port's gclient checkout
+([the checkout](../chromium/README.md#the-checkout)), where its patches are (`CHECKOUT` in
+[port.py](port.py)).
 
 ## Building and installing
 
@@ -15,28 +16,31 @@ build for `target_os = "desktopos"`.
 ./ports.py build v8 --arch x86_64
 ```
 
-The first build syncs `build/gclient/v8`, about 3.5 GB without history, and builds in
-`build/gclient/v8/v8/out/desktopos-x86_64`, about 2,500 steps. It stages `out/x86_64/d8`:
+The first build syncs `build/gclient/chromium` if the chromium port has not, and builds in
+`build/gclient/chromium/src/out/v8-x86_64`, about 6,450 steps, with GN loading only `//v8:d8` and
+what it depends on. It stages `out/x86_64/d8`:
 
 ```
-d8/d8                  the shell, stripped (46 MB), with V8's snapshot and ICU's data linked in
+d8/d8                  the shell, stripped (82 MB), with V8's snapshot and ICU's data linked in
 d8/Manifest.json       declares jit
 d8/Licenses/V8.txt     V8's LICENSE
 ```
 
 Its debug data, `split/d8.dbg` in the build directory, which the shell's debug link names, stays
-out of the bundle: it is 160 MB, and QEMU's data volume is 64 MiB.
+out of the bundle.
 
 For a QEMU run, with the machine stopped, `./ports.py install v8 --arch x86_64` puts it in the
 production build's data volume as `/User/Apps/d8`. In Terminal, run `/User/Apps/d8/d8`.
 
 ## How it is ported
 
-The changes are [patches](patches) to three repositories of the checkout. They follow
+The changes are patches to two repositories of the chromium port's checkout:
+[src](../chromium/patches/src), for Chromium's `build/` and abseil, and
+[src/v8](../chromium/patches/src/v8). They follow
 Chromium's Fuchsia port, the one supported platform built, as DesktopOS is, on handles and
 address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_POSIX`).
 
-- **Chromium's build, `v8/build`.** A `desktopos` OS (`is_desktopos`, `BUILDFLAG(IS_DESKTOPOS)`)
+- **Chromium's build, `build`.** A `desktopos` OS (`is_desktopos`, `BUILDFLAG(IS_DESKTOPOS)`)
   and toolchain, `//build/toolchain/desktopos`, which compiles and links with the SDK's clang,
   its triple and `-march=x86-64-v3`, against the SDK as sysroot. Host tools keep the checkout's
   clang: GN declares every toolchain in the default toolchain's context, so `clang_base_path`
@@ -64,19 +68,28 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
   handlers with Linux's `siginfo_t` and `ucontext_t` and resumes the context they leave; it is
   enabled for x86_64, the architecture built so far. Metagen's
   instance-type harvest is off, since it parses headers with a libclang that does not know the
-  target; Torque's output is used instead.
-- **abseil, `v8/third_party/abseil-cpp`.** DesktopOS has `mmap` and `sched_yield`, and `GetTID` is
+  target, and off in the host toolchains too, so `mksnapshot` agrees with the target; Torque's
+  output is used instead.
+- **abseil, `third_party/abseil-cpp`.** DesktopOS has `mmap` and `sched_yield`, and `GetTID` is
   `gettid`.
 
-[port.py](port.py) builds with PartitionAlloc off (`v8_enable_partition_alloc = false`): it has no
-DesktopOS backend yet, which Chromium's `base` will need, with Fuchsia's as the template.
+Built inside Chromium's tree, V8 does not use PartitionAlloc (`v8_enable_partition_alloc` is off
+whenever `build_with_chromium` is), so its array buffers come from malloc.
 
 ## What was tried
 
-Last built against the x86_64 production SDK and images of DesktopOS `56c51312`, on
-2026-10-21, and run in QEMU with 1 GB and the build's `qemu-command.txt`
-(`./ports.py install v8 --arch x86_64`, then Terminal). The JIT timing below is from the
-previous build, against `40d2e6b5`; the rest was repeated against `56c51312`.
+Last built from the chromium port's checkout against the x86_64 production SDK of DesktopOS
+`998be657` (staging recorded `810ef881-dirty`; see the chromium port's
+[results](../chromium/README.md#results)), on 2026-10-22, and run in QEMU with 2 GB and the
+build's `qemu-command.txt` (`./ports.py install v8 --arch x86_64`, then a script from Terminal).
+A script run with `--allow-natives-syntax --expose-gc` printed `42 15.6.75.19`, Maglev code for
+an optimized function (status 41), a WebAssembly load in bounds and a trap out of bounds with
+the trap handler enabled, `Intl.NumberFormat("de-DE")`, a `Temporal.PlainDate`, and `gc()` after
+allocating 200 arrays. The stripped shell is 82 MB, where the standalone V8 checkout's was 46 MB;
+the difference has not been looked into.
+
+The results below are from the standalone V8 checkout, against DesktopOS `56c51312` on
+2026-10-21 with 1 GB, and the JIT timing from the build before, against `40d2e6b5`.
 
 - `d8 -e 'print(6*7, version())'` printed `42 15.6.75.19`. V8 froze its flags after
   initialization, as it does by default: `OS::SetDataReadOnly` makes their page of the image

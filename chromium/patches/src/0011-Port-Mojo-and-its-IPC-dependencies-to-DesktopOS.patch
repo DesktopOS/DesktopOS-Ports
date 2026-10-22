@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 13:03:17 -0400
+Subject: [PATCH 11/11] Port Mojo and its IPC dependencies to DesktopOS
+
+Mojo's POSIX channel runs over local sockets, which arrive blocking in
+a process that receives them, so the channel sets its socket
+nonblocking itself, and sends at most 64 descriptors in a message, the
+kernel's limit on handles. ipcz's reference drivers read /dev/urandom,
+ParamTraits covers long, and variations report Linux.
+---
+ components/variations/client_filterable_state.cc | 7 ++++---
+ ipc/param_traits_utils.h                         | 2 +-
+ mojo/core/channel_posix.cc                       | 7 +++++++
+ mojo/public/cpp/platform/socket_utils_posix.h    | 8 +++++++-
+ third_party/ipcz/src/reference_drivers/random.cc | 2 +-
+ 5 files changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/components/variations/client_filterable_state.cc b/components/variations/client_filterable_state.cc
+index 5f8d82d1c0..ca5068d25f 100644
+--- a/components/variations/client_filterable_state.cc
++++ b/components/variations/client_filterable_state.cc
+@@ -128,9 +128,10 @@ Study::Platform ClientFilterableState::GetCurrentPlatform() {
+   return Study::PLATFORM_ANDROID;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return Study::PLATFORM_FUCHSIA;
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS)
+-  // Default BSD and SOLARIS to Linux to not break those builds, although these
+-  // platforms are not officially supported by Chrome.
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS) || \
++    BUILDFLAG(IS_DESKTOPOS)
++  // Default BSD, SOLARIS and DesktopOS to Linux to not break those builds,
++  // although these platforms are not officially supported by Chrome.
+   return Study::PLATFORM_LINUX;
+ #else
+ #error Unknown platform
+diff --git a/ipc/param_traits_utils.h b/ipc/param_traits_utils.h
+index 6824969ae3..a79bf7a7c7 100644
+--- a/ipc/param_traits_utils.h
++++ b/ipc/param_traits_utils.h
+@@ -174,7 +174,7 @@ struct ParamTraits<unsigned int> {
+ // Since we want to support Android 32<>64 bit IPC, as long as we don't have
+ // these traits for 32 bit ARM then that'll catch any errors.
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_FUCHSIA) ||                                              \
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS) ||                   \
+     (BUILDFLAG(IS_ANDROID) && defined(ARCH_CPU_64_BITS))
+ template <>
+ struct ParamTraits<long> {
+diff --git a/mojo/core/channel_posix.cc b/mojo/core/channel_posix.cc
+index 29ad72a05a..204f8e75b9 100644
+--- a/mojo/core/channel_posix.cc
++++ b/mojo/core/channel_posix.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "base/check.h"
+ #include "base/compiler_specific.h"
++#include "base/files/file_util.h"
+ #include "base/functional/bind.h"
+ #include "base/location.h"
+ #include "base/logging.h"
+@@ -126,6 +127,12 @@ ChannelPosix::ChannelPosix(
+       io_task_runner_(io_task_runner) {
+   socket_ = connection_params.TakeEndpoint().TakePlatformHandle().TakeFD();
+   CHECK(socket_.is_valid());
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS keeps O_NONBLOCK in each process rather than on the socket, so
++  // an endpoint passed from another process, or given at launch, arrives
++  // blocking.
++  PCHECK(base::SetNonBlocking(socket_.get()));
++#endif
+ }
+ 
+ ChannelPosix::~ChannelPosix() {
+diff --git a/mojo/public/cpp/platform/socket_utils_posix.h b/mojo/public/cpp/platform/socket_utils_posix.h
+index 917e32900e..8812a87871 100644
+--- a/mojo/public/cpp/platform/socket_utils_posix.h
++++ b/mojo/public/cpp/platform/socket_utils_posix.h
+@@ -13,6 +13,7 @@
+ #include "base/component_export.h"
+ #include "base/files/platform_file.h"
+ #include "base/files/scoped_file.h"
++#include "build/build_config.h"
+ 
+ struct iovec;  // Declared in <sys/uio.h>
+ 
+@@ -20,8 +21,13 @@ namespace mojo {
+ 
+ // There is an upper bound of number of handles on what is supported across
+ // various OS implementations of sendmsg(). This value was chosen because it
+-// should be safe across all supported platforms.
++// should be safe across all supported platforms. DesktopOS's kernel carries at
++// most 64 handles in a message.
++#if BUILDFLAG(IS_DESKTOPOS)
++constexpr size_t kMaxSendmsgHandles = 64;
++#else
+ constexpr size_t kMaxSendmsgHandles = 128;
++#endif
+ 
+ // NOTE: Functions declared here really don't belong in Mojo, but they exist to
+ // support code which used to rely on internal parts of the Mojo implementation
+diff --git a/third_party/ipcz/src/reference_drivers/random.cc b/third_party/ipcz/src/reference_drivers/random.cc
+index 29f8862b1a..dff6d02fb5 100644
+--- a/third_party/ipcz/src/reference_drivers/random.cc
++++ b/third_party/ipcz/src/reference_drivers/random.cc
+@@ -100,7 +100,7 @@ void RandomBytes(absl::Span<uint8_t> destination) {
+ #elif BUILDFLAG(IS_MAC)
+   const bool ok = getentropy(destination.data(), destination.size()) == 0;
+   ABSL_ASSERT(ok);
+-#elif BUILDFLAG(IS_IOS)
++#elif BUILDFLAG(IS_IOS) || BUILDFLAG(IS_DESKTOPOS)
+   RandomBytesFromDevUrandom(destination);
+ #else
+ #error "Unsupported platform"

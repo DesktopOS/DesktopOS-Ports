@@ -1,0 +1,162 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 13:02:53 -0400
+Subject: [PATCH 06/11] Support DesktopOS in PartitionAlloc
+
+PA_BUILDFLAG(IS_DESKTOPOS), counted as POSIX, with its POSIX pages, the
+Linux stack trace and Fuchsia's test thread helpers. The allocator shim
+stays off, so malloc remains the C library's.
+---
+ .../src/partition_alloc/BUILD.gn                   |  9 ++++++++-
+ .../src/partition_alloc/build_config.h             | 14 ++++++++++++--
+ .../page_allocator_internals_posix.h               |  6 +++++-
+ .../partition_alloc_base/posix/safe_strerror.cc    |  4 ++++
+ .../partition_alloc_base/rand_util_posix.cc        |  4 +++-
+ build_overrides/partition_alloc.gni                |  6 ++++++
+ 6 files changed, 38 insertions(+), 5 deletions(-)
+
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
+index e656bc9dbe..26ab9b3974 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
++++ b/base/allocator/partition_allocator/src/partition_alloc/BUILD.gn
+@@ -782,7 +782,7 @@ if (is_clang_or_gcc) {
+         "partition_alloc_base/time/time_conversion_posix.cc",
+       ]
+ 
+-      if (is_linux || is_chromeos) {
++      if (is_linux || is_chromeos || is_desktopos) {
+         sources += [ "partition_alloc_base/debug/stack_trace_linux.cc" ]
+       }
+ 
+@@ -1292,6 +1292,13 @@ source_set("test_support") {
+       "partition_alloc_base/threading/platform_thread_posix_for_testing.cc",
+     ]
+   }
++  if (is_desktopos) {
++    # Fuchsia's has nothing to do on thread start and exit, and leaves the
++    # stack size to pthreads, as DesktopOS's would.
++    sources += [
++      "partition_alloc_base/threading/platform_thread_fuchsia_for_testing.cc",
++    ]
++  }
+   if (is_win) {
+     sources +=
+         [ "partition_alloc_base/threading/platform_thread_win_for_testing.cc" ]
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/build_config.h b/base/allocator/partition_allocator/src/partition_alloc/build_config.h
+index a124902743..bdd1951fc6 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/build_config.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/build_config.h
+@@ -17,8 +17,8 @@
+ // This files contains the following definition:
+ //
+ // Operating system:
+-//   IS_IOS / IS_AIX / IS_ASMJS / IS_FREEBSD / IS_FUCHSIA / IS_LINUX / IS_MAC /
+-//   IS_NETBSD / IS_OPENBSD / IS_QNX / IS_SOLARIS / IS_WIN
++//   IS_IOS / IS_AIX / IS_ASMJS / IS_DESKTOPOS / IS_FREEBSD / IS_FUCHSIA /
++//   IS_LINUX / IS_MAC / IS_NETBSD / IS_OPENBSD / IS_QNX / IS_SOLARIS / IS_WIN
+ //
+ // Operating system family:
+ //   IS_APPLE / IS_BSD / IS_POSIX
+@@ -90,6 +90,8 @@
+ #define PA_IS_WIN
+ #elif defined(__Fuchsia__)
+ #define PA_IS_FUCHSIA
++#elif defined(__desktopos__)
++#define PA_IS_DESKTOPOS
+ #elif defined(__FreeBSD__)
+ #define PA_IS_FREEBSD
+ #elif defined(__NetBSD__)
+@@ -118,6 +120,7 @@
+ #endif
+ 
+ #if defined(PA_IS_AIX) || defined(PA_IS_ASMJS) || defined(PA_IS_FREEBSD) ||  \
++    defined(PA_IS_DESKTOPOS) ||                                              \
+     defined(PA_IS_IOS) || defined(PA_IS_LINUX) || defined(PA_IS_CHROMEOS) || \
+     defined(PA_IS_MAC) || defined(PA_IS_NETBSD) || defined(PA_IS_OPENBSD) || \
+     defined(PA_IS_QNX) || defined(PA_IS_SOLARIS) ||                          \
+@@ -419,6 +422,13 @@
+ #endif
+ #undef PA_IS_FREEBSD
+ 
++#if defined(PA_IS_DESKTOPOS)
++#define PA_BUILDFLAG_INTERNAL_IS_DESKTOPOS() (1)
++#else
++#define PA_BUILDFLAG_INTERNAL_IS_DESKTOPOS() (0)
++#endif
++#undef PA_IS_DESKTOPOS
++
+ #if defined(PA_IS_FUCHSIA)
+ #define PA_BUILDFLAG_INTERNAL_IS_FUCHSIA() (1)
+ #else
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
+index 2c35ada4f8..69e7230b2c 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
++++ b/base/allocator/partition_allocator/src/partition_alloc/page_allocator_internals_posix.h
+@@ -6,7 +6,6 @@
+ #define PARTITION_ALLOC_PAGE_ALLOCATOR_INTERNALS_POSIX_H_
+ 
+ #include <sys/mman.h>
+-#include <sys/syscall.h>
+ 
+ #include <algorithm>
+ #include <atomic>
+@@ -24,6 +23,11 @@
+ #include "partition_alloc/partition_alloc_check.h"
+ #include "partition_alloc/thread_isolation/thread_isolation.h"
+ 
++#if PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS) || \
++    PA_BUILDFLAG(IS_ANDROID)
++#include <sys/syscall.h>
++#endif
++
+ #if PA_BUILDFLAG(IS_ANDROID) || PA_BUILDFLAG(IS_LINUX)
+ #include <sys/prctl.h>
+ #endif
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/posix/safe_strerror.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/posix/safe_strerror.cc
+index 6e73d64874..c074b4b9b0 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/posix/safe_strerror.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/posix/safe_strerror.cc
+@@ -25,6 +25,10 @@ namespace partition_alloc::internal::base {
+ // on those later versions. For parity, add the same condition as bionic.
+ #elif defined(__BIONIC__) && defined(_GNU_SOURCE) && __ANDROID_API__ >= 23
+ #define USE_HISTORICAL_STRERROR_R 1
++// DesktopOS's C library, mlibc, declares the GNU-specific one under
++// _GNU_SOURCE, as glibc does.
++#elif defined(__desktopos__) && defined(_GNU_SOURCE)
++#define USE_HISTORICAL_STRERROR_R 1
+ #else
+ #define USE_HISTORICAL_STRERROR_R 0
+ #endif
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+index a3874e5b41..7cca8db96b 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+@@ -18,8 +18,10 @@
+ #include <CommonCrypto/CommonRandom.h>
+ #else
+ #include <fcntl.h>
+-#include <sys/syscall.h>
+ #include <unistd.h>
++#if PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS)
++#include <sys/syscall.h>
++#endif
+ #include <cerrno>
+ 
+ #include "partition_alloc/partition_alloc_base/files/file_util.h"
+diff --git a/build_overrides/partition_alloc.gni b/build_overrides/partition_alloc.gni
+index 8c23148854..7444b796af 100644
+--- a/build_overrides/partition_alloc.gni
++++ b/build_overrides/partition_alloc.gni
+@@ -91,6 +91,12 @@ if (is_win && is_component_build && (!use_custom_libcxx || libcxx_is_shared)) {
+   use_allocator_shim_default = false
+ }
+ 
++# DesktopOS's C library allocates with its own mimalloc, which the shim has no
++# way to replace yet, so PartitionAlloc is not malloc there.
++if (is_desktopos) {
++  use_allocator_shim_default = false
++}
++
+ # When Cronet builds within Android this is not supported. See
+ # https://crrev.com/c/6179216.
+ if (is_cronet_for_aosp_build) {

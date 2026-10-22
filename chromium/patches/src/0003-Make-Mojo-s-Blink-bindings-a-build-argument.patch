@@ -1,0 +1,129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 10:49:40 -0400
+Subject: [PATCH 03/11] Make Mojo's Blink bindings a build argument
+
+mojo_blink_bindings, use_blink by default, says whether mojom targets
+that ask for it generate Blink's variant of their bindings, which use
+WTF and so Blink's common libraries and much of what they depend on. A
+port can build Mojo and its tests without them until Blink builds for
+it. use_blink keeps gating Mojo's multi-process code.
+---
+ mojo/features.gni                              | 5 +++++
+ mojo/public/cpp/bindings/BUILD.gn              | 3 ++-
+ mojo/public/cpp/bindings/tests/BUILD.gn        | 4 ++--
+ mojo/public/interfaces/bindings/tests/BUILD.gn | 6 +++---
+ mojo/public/tools/bindings/mojom.gni           | 3 ++-
+ 5 files changed, 14 insertions(+), 7 deletions(-)
+
+diff --git a/mojo/features.gni b/mojo/features.gni
+index 5e379b91fa..1e775f20b3 100644
+--- a/mojo/features.gni
++++ b/mojo/features.gni
+@@ -7,6 +7,11 @@ import("//build/config/features.gni")
+ import("//build/config/sanitizers/sanitizers.gni")
+ 
+ declare_args() {
++  # Whether mojom targets that ask for it (generate_blink) also generate Blink's
++  # variant of their bindings, which uses Blink's WTF and so the Blink build. A
++  # port can leave them out until Blink builds for it.
++  mojo_blink_bindings = use_blink
++
+   mojo_use_apple_channel =
+       is_mac || (is_ios && use_blink && target_platform == "iphoneos")
+ }
+diff --git a/mojo/public/cpp/bindings/BUILD.gn b/mojo/public/cpp/bindings/BUILD.gn
+index fd257eee48..5c185ecf54 100644
+--- a/mojo/public/cpp/bindings/BUILD.gn
++++ b/mojo/public/cpp/bindings/BUILD.gn
+@@ -6,6 +6,7 @@ import("//base/trace_event/tracing.gni")
+ import("//build/buildflag_header.gni")
+ import("//build/config/compiler/compiler.gni")
+ import("//build/config/features.gni")
++import("//mojo/features.gni")
+ import("//tools/ipc_fuzzer/ipc_fuzzer.gni")
+ 
+ declare_args() {
+@@ -320,7 +321,7 @@ source_set("protobuf_support") {
+   ]
+ }
+ 
+-if (use_blink) {
++if (mojo_blink_bindings) {
+   component("wtf_support") {
+     sources = [
+       "lib/string_traits_wtf.cc",
+diff --git a/mojo/public/cpp/bindings/tests/BUILD.gn b/mojo/public/cpp/bindings/tests/BUILD.gn
+index b7df3953c4..3ad39fea64 100644
+--- a/mojo/public/cpp/bindings/tests/BUILD.gn
++++ b/mojo/public/cpp/bindings/tests/BUILD.gn
+@@ -110,7 +110,7 @@ source_set("tests") {
+     data = [ "//mojo/public/interfaces/bindings/tests/data/validation/" ]
+   }
+ 
+-  if (!use_blink) {
++  if (!mojo_blink_bindings) {
+     assert_no_deps = [ "//third_party/blink/*" ]
+   } else {
+     sources += [
+@@ -149,7 +149,7 @@ source_set("test_types") {
+   testonly = true
+ }
+ 
+-if (use_blink) {
++if (mojo_blink_bindings) {
+   source_set("for_blink_tests") {
+     testonly = true
+ 
+diff --git a/mojo/public/interfaces/bindings/tests/BUILD.gn b/mojo/public/interfaces/bindings/tests/BUILD.gn
+index ea1fe49c1e..3fa71e55e2 100644
+--- a/mojo/public/interfaces/bindings/tests/BUILD.gn
++++ b/mojo/public/interfaces/bindings/tests/BUILD.gn
+@@ -224,7 +224,7 @@ component("test_export_component") {
+   deps = [ ":test_export" ]
+ }
+ 
+-if (use_blink) {
++if (mojo_blink_bindings) {
+   component("test_export_blink_component") {
+     testonly = true
+     public_deps = [ ":test_export_blink" ]
+@@ -239,7 +239,7 @@ mojom("test_export") {
+   export_define = "MOJO_TEST_IMPLEMENTATION=1"
+   export_header = "mojo/public/cpp/bindings/tests/mojo_test_export.h"
+   visibility = [ ":test_export_component" ]
+-  if (use_blink) {
++  if (mojo_blink_bindings) {
+     export_class_attribute_blink = "MOJO_TEST_BLINK_EXPORT"
+     export_define_blink = "MOJO_TEST_BLINK_IMPLEMENTATION=1"
+     export_header_blink =
+@@ -256,7 +256,7 @@ mojom("test_exported_import") {
+ 
+   overridden_deps = [ ":test_export" ]
+   component_deps = [ ":test_export_component" ]
+-  if (use_blink) {
++  if (mojo_blink_bindings) {
+     overridden_deps_blink = [ ":test_export" ]
+     component_deps_blink = [ ":test_export_blink_component" ]
+   }
+diff --git a/mojo/public/tools/bindings/mojom.gni b/mojo/public/tools/bindings/mojom.gni
+index e5934d8580..0d3fe69e4b 100644
+--- a/mojo/public/tools/bindings/mojom.gni
++++ b/mojo/public/tools/bindings/mojom.gni
+@@ -21,6 +21,7 @@ import("//build/config/features.gni")
+ import("//build/config/sanitizers/sanitizers.gni")
+ import("//build/rust/rust_static_library.gni")
+ import("//build/toolchain/kythe.gni")
++import("//mojo/features.gni")
+ import("//third_party/jinja2/jinja2.gni")
+ import("//third_party/ply/ply.gni")
+ 
+@@ -1213,7 +1214,7 @@ template("mojom") {
+     component_macro_suffix = ""
+   }
+   enabled_configurations = [ default_variant ]
+-  if (generate_blink && use_blink) {
++  if (generate_blink && mojo_blink_bindings) {
+     blink_variant = {
+       variant = "blink"
+       component_macro_suffix = "_BLINK"

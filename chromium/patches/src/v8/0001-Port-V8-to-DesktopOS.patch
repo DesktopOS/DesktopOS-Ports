@@ -13,7 +13,7 @@ registers. Stack traces are left to the Loader's crash report.
 Metagen is off, since its libclang does not know the target.
 ---
  BUILD.gn                                |   7 +
- gni/v8.gni                              |   5 +-
+ gni/v8.gni                              |   8 +-
  include/v8-platform.h                   |   6 +
  include/v8config.h                      |   6 +
  src/base/platform/platform-desktopos.cc | 537 ++++++++++++++++++++++++
@@ -22,7 +22,7 @@ Metagen is off, since its libclang does not know the target.
  src/base/platform/platform.h            |   7 +
  src/libsampler/sampler.cc               |  84 ++++
  src/libsampler/sampler.h                |   2 +-
- 10 files changed, 664 insertions(+), 12 deletions(-)
+ 10 files changed, 667 insertions(+), 12 deletions(-)
  create mode 100644 src/base/platform/platform-desktopos.cc
 
 diff --git a/BUILD.gn b/BUILD.gn
@@ -44,18 +44,21 @@ index 1df3d4e3..50806cb5 100644
      sources += [
        "src/base/debug/stack_trace_fuchsia.cc",
 diff --git a/gni/v8.gni b/gni/v8.gni
-index 3fb7d296..55a31f70 100644
+index 3fb7d296..b372ea9f 100644
 --- a/gni/v8.gni
 +++ b/gni/v8.gni
-@@ -38,7 +38,10 @@ declare_args() {
+@@ -38,7 +38,13 @@ declare_args() {
    # metagen (tools/metagen/) or Torque's emission. When off, the metagen
    # action is out of the build graph entirely, so nothing depends on the
    # llvm-libclang package. Sets -DV8_USE_METAGEN_INSTANCE_TYPES=0 when off.
 -  v8_use_metagen_instance_types = true
 +  #
-+  # Off for DesktopOS, whose headers the bundled libclang, which does not know
-+  # the target, cannot parse as the compiler does.
-+  v8_use_metagen_instance_types = !is_desktopos
++  # Off when building for DesktopOS, whose headers the bundled libclang, which
++  # does not know the target, cannot parse as the compiler does. Off in the
++  # host toolchains too, so mksnapshot takes the same instance types as the
++  # target, and since the harvest's `gn desc` cannot load a Chromium tree that
++  # is generated for only the targets a port names.
++  v8_use_metagen_instance_types = target_os != "desktopos"
  
    # Support for backtrace_symbols on linux.
    v8_enable_backtrace = ""

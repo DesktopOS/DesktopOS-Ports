@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 13:02:57 -0400
+Subject: [PATCH 07/11] Compile position-independent code for DesktopOS
+
+Shared libraries such as the tests' Perfetto library need -fPIC, as on
+Linux and Fuchsia.
+---
+ build/config/compiler/BUILD.gn | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index a91760ed9b..4fe454f878 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -538,9 +538,9 @@ config("compiler") {
+     rustflags += [ "-Csplit-debuginfo=unpacked" ]
+   }
+ 
+-  # Linux/Android/Fuchsia common flags setup.
++  # Linux/Android/Fuchsia/DesktopOS common flags setup.
+   # ---------------------------------
+-  if (is_linux || is_chromeos || is_android || is_fuchsia) {
++  if (is_linux || is_chromeos || is_android || is_fuchsia || is_desktopos) {
+     asmflags += [ "-fPIC" ]
+     cflags += [ "-fPIC" ]
+     ldflags += [ "-fPIC" ]

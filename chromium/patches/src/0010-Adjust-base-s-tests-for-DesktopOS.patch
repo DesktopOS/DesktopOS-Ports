@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 22 Oct 2026 13:03:12 -0400
+Subject: [PATCH 10/11] Adjust base's tests for DesktopOS
+
+Process creation time is not reported, death tests are not supported,
+mlibc's NULL is nullptr, background threads keep the default priority,
+and a read-only mapping's protection is checked with a death test where
+one is supported.
+---
+ base/memory/platform_shared_memory_region_unittest.cc | 10 +++++++++-
+ base/process/process_unittest.cc                      |  5 +++--
+ base/state_transitions_unittest.cc                    |  4 ++--
+ base/strings/safe_sprintf_unittest.cc                 |  3 +++
+ base/task/thread_pool/environment_config_unittest.cc  |  5 +++--
+ base/threading/platform_thread_unittest.cc            |  2 +-
+ 6 files changed, 21 insertions(+), 8 deletions(-)
+
+diff --git a/base/memory/platform_shared_memory_region_unittest.cc b/base/memory/platform_shared_memory_region_unittest.cc
+index 2f7d5f4726..1c81652fe7 100644
+--- a/base/memory/platform_shared_memory_region_unittest.cc
++++ b/base/memory/platform_shared_memory_region_unittest.cc
+@@ -275,7 +275,7 @@ TEST_F(PlatformSharedMemoryRegionTest, TakeOrFailWritable) {
+     auto result = PlatformSharedMemoryRegion::TakeOrFail(
+         region.PassPlatformHandle(), PlatformSharedMemoryRegion::Mode::kUnsafe,
+         region.GetSize(), region.GetGUID());
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+     EXPECT_THAT(
+         result,
+         ErrorIs(PlatformSharedMemoryRegion::TakeError::kUnexpectedReadOnlyFd));
+@@ -329,6 +329,11 @@ TEST_F(PlatformSharedMemoryRegionTest, TakeOrFailUnsafe) {
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+     EXPECT_THAT(result,
+                 ErrorIs(PlatformSharedMemoryRegion::TakeError::kFcntlFailed));
++#elif BUILDFLAG(IS_DESKTOPOS)
++    // A writable region's pair has a read-only descriptor, which an unsafe
++    // region lacks.
++    EXPECT_THAT(result, ErrorIs(PlatformSharedMemoryRegion::TakeError::
++                                    kReadOnlyFdNotReadOnly));
+ #else
+     // On other platforms, the permission-mode consistency checks cannot easily
+     // detect potentially configuration mismatches between the two types of
+@@ -517,6 +522,9 @@ void CheckReadOnlyMapProtection(void* addr) {
+   ASSERT_EQ(kr, KERN_SUCCESS);
+   EXPECT_EQ(basic_info.protection & VM_PROT_ALL, VM_PROT_READ);
+   EXPECT_EQ(basic_info.max_protection & VM_PROT_ALL, VM_PROT_READ);
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS has no /proc/self/maps; a write through the mapping faults.
++  EXPECT_DEATH_IF_SUPPORTED(*static_cast<volatile char*>(addr) = 1, "");
+ #elif BUILDFLAG(IS_POSIX)
+   std::string proc_maps;
+   ASSERT_TRUE(base::debug::ReadProcMaps(&proc_maps));
+diff --git a/base/process/process_unittest.cc b/base/process/process_unittest.cc
+index 2a3657ee8a..df4160a77e 100644
+--- a/base/process/process_unittest.cc
++++ b/base/process/process_unittest.cc
+@@ -157,8 +157,9 @@ TEST_F(ProcessTest, CreationTimeOtherProcess) {
+       // Time::Now() is a combination of system clock and
+       // QueryPerformanceCounter(). Tolerate 100 ms for the clock mismatch.
+       Milliseconds(100);
+-#elif BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA)
+-      // On Mac and Fuchsia, process creation time should be very precise.
++#elif BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++      // On Mac, Fuchsia and DesktopOS, process creation time should be very
++      // precise.
+       Milliseconds(0);
+ #else
+ #error Unsupported platform
+diff --git a/base/state_transitions_unittest.cc b/base/state_transitions_unittest.cc
+index c27c836043..e234854011 100644
+--- a/base/state_transitions_unittest.cc
++++ b/base/state_transitions_unittest.cc
+@@ -64,8 +64,8 @@ TEST(StateTransitionsTest, DCHECK_STATE_TRANSITION) {
+   DCHECK_STATE_TRANSITION(&transitions, State::kState2, State::kState3);
+ 
+ #if DCHECK_IS_ON()
+-  // EXPECT_DEATH is not defined on IOS.
+-#if !BUILDFLAG(IS_IOS)
++  // EXPECT_DEATH is not defined on IOS or DesktopOS.
++#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_DESKTOPOS)
+   EXPECT_DEATH(
+       DCHECK_STATE_TRANSITION(&transitions, State::kState1, State::kState4),
+       "DCHECK failed.*Invalid transition: 0 -> 3");
+diff --git a/base/strings/safe_sprintf_unittest.cc b/base/strings/safe_sprintf_unittest.cc
+index ff5e46c92d..7fc594193d 100644
+--- a/base/strings/safe_sprintf_unittest.cc
++++ b/base/strings/safe_sprintf_unittest.cc
+@@ -744,6 +744,8 @@ TEST(SafeSPrintfTest, EmbeddedNul) {
+ #endif
+ }
+ 
++// DesktopOS's C library defines NULL as nullptr in C++, which no Arg takes.
++#if !BUILDFLAG(IS_DESKTOPOS)
+ TEST(SafeSPrintfTest, EmitNULL) {
+   char buf[40];
+ #if defined(__GNUC__)
+@@ -760,6 +762,7 @@ TEST(SafeSPrintfTest, EmitNULL) {
+ #pragma GCC diagnostic pop
+ #endif
+ }
++#endif  // !BUILDFLAG(IS_DESKTOPOS)
+ 
+ TEST(SafeSPrintfTest, PointerSize) {
+   // The internal data representation is a 64bit value, independent of the
+diff --git a/base/task/thread_pool/environment_config_unittest.cc b/base/task/thread_pool/environment_config_unittest.cc
+index 52b0fff1b1..0e599fded9 100644
+--- a/base/task/thread_pool/environment_config_unittest.cc
++++ b/base/task/thread_pool/environment_config_unittest.cc
+@@ -14,13 +14,14 @@ TEST(ThreadPoolEnvironmentConfig, CanUseBackgroundPriorityForWorker) {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE)
+   EXPECT_TRUE(CanUseBackgroundThreadTypeForWorkerThread());
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   EXPECT_FALSE(CanUseBackgroundThreadTypeForWorkerThread());
+ #else
+ #error Platform doesn't match any block
+ #endif
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   EXPECT_TRUE(CanUseUtilityThreadTypeForWorkerThread());
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_CHROMEOS)
+   EXPECT_FALSE(CanUseUtilityThreadTypeForWorkerThread());
+diff --git a/base/threading/platform_thread_unittest.cc b/base/threading/platform_thread_unittest.cc
+index e33f04ab91..b6b08d4505 100644
+--- a/base/threading/platform_thread_unittest.cc
++++ b/base/threading/platform_thread_unittest.cc
+@@ -497,7 +497,7 @@ TEST(PlatformThreadTest, GetDefaultThreadStackSize) {
+   size_t stack_size = PlatformThread::GetDefaultThreadStackSize();
+ #if BUILDFLAG(IS_IOS)
+   EXPECT_EQ(1024u * 1024u, stack_size);
+-#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) ||                           \
++#elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS) || \
+     ((BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)) && defined(__GLIBC__) && \
+      !defined(THREAD_SANITIZER)) ||                                           \
+     (BUILDFLAG(IS_ANDROID) && !defined(ADDRESS_SANITIZER))
