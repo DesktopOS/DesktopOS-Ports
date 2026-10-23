@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 23 Oct 2026 13:02:33 -0400
+Subject: [PATCH 14/15] Run small_ctor's constructors on DesktopOS
+
+small_ctor places a constructor in .init_array only for the systems it
+names, so on DesktopOS the #[gtest] registrations never ran and the
+Rust tests in base_unittests were missing.
+---
+ .../rust/chromium_crates_io/vendor/small_ctor-v0_1/src/lib.rs | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/third_party/rust/chromium_crates_io/vendor/small_ctor-v0_1/src/lib.rs b/third_party/rust/chromium_crates_io/vendor/small_ctor-v0_1/src/lib.rs
+index 900a0aabd3..150c815605 100644
+--- a/third_party/rust/chromium_crates_io/vendor/small_ctor-v0_1/src/lib.rs
++++ b/third_party/rust/chromium_crates_io/vendor/small_ctor-v0_1/src/lib.rs
+@@ -191,6 +191,10 @@ pub fn ctor(args: TokenStream, input: TokenStream) -> TokenStream {
+                                 TokenTree::Ident(Ident::new("target_os", Span::call_site())),
+                                 TokenTree::Punct(Punct::new('=', Spacing::Alone)),
+                                 TokenTree::Literal(Literal::string("android")),
++                                TokenTree::Punct(Punct::new(',', Spacing::Alone)),
++                                TokenTree::Ident(Ident::new("target_os", Span::call_site())),
++                                TokenTree::Punct(Punct::new('=', Spacing::Alone)),
++                                TokenTree::Literal(Literal::string("desktopos")),
+                             ],
+                         )),
+                         TokenTree::Punct(Punct::new(',', Spacing::Alone)),

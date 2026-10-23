@@ -42,7 +42,8 @@ whole tree, much of which does not build for DesktopOS yet. The build is in
 base_unittests/base_unittests      the program, stripped
 base_unittests/mojo_unittests      Mojo's tests, beside it
 base_unittests/test_child_process  a program base's tests launch
-base_unittests/Libraries/          shared libraries the tests load
+base_unittests/Libraries/          shared libraries the tests link
+base_unittests/lib*.so             libraries the tests load by path, beside the program
 base_unittests/icudtl.dat          ICU's data
 base_unittests/base, mojo, gen ... test data, at the paths the tests look for it
 ```
@@ -62,64 +63,56 @@ fit. In Terminal:
 
 ## Results
 
-Built against the x86_64 production SDK of DesktopOS `998be657` and run in its production images
-on 2026-10-22. Staging recorded `810ef881-dirty`, since the SDK was exported from the working tree
-just before those changes were committed. QEMU had 2 GB and 4 processors, with the build's
-`qemu-command.txt` and x86_64 emulated on the Apple silicon Mac. `./ports.py install chromium
---arch x86_64` installed the bundle, and a script run from Terminal ran each test program in full
-with `--test-launcher-jobs=2`. The test launcher runs every batch of tests in a child process, and
+Built against the x86_64 SDK of DesktopOS `9dcf16a4` and run in its production images on
+2026-10-23. QEMU had 2 GB and 4 processors, with the build's `qemu-command.txt` and x86_64
+emulated on the Apple silicon Mac. `./ports.py install chromium --arch x86_64` installed the
+bundle, and a script run from Terminal ran each test program in full with
+`--test-launcher-jobs=2`. The test launcher runs every batch of tests in a child process, and
 Mojo's multi-process tests start further children with channels passed at launch.
 
 | Program | Tests | Passed | Failed | Timed out | Crashed | Time |
 |---|---|---|---|---|---|---|
-| `base_unittests` | 8,396 | 8,326 | 65 | 2 | 3 | 609 s |
-| `mojo_unittests` | 1,419 | 1,408 | 1 | 10 | 0 | 602 s |
+| `base_unittests` | 8,426 | 8,402 | 21 | 1 | 2 | 347 s |
+| `mojo_unittests` | 1,502 | 1,501 | 0 | 1 | 0 | 162 s |
 
-A passing test took 3 ms at the median in base and 15 ms in Mojo, as the launcher's results
-report them. Not run: 68 of base's tests and 8 of Mojo's, which upstream disables.
+Not run: 80 of base's tests and 8 of Mojo's, which upstream disables or the port disables
+because they test what DesktopOS does not have: permission bits and ACLs, named pipes, `/proc`
+and access times (`0015` in [patches/src](patches/src)).
 
 What fails, by cause:
 
-- **Regular files can't be passed between processes**
-  ([blocker 5](#5-files-and-child-status-across-processes)). This is every Mojo test that failed
-  or timed out: `WrapPlatformHandle`, `PlatformHandlePassing`, `TransmitFile` and
-  `MalformedObjects`.
-- **File watching is the stub.** All 21 `FilePathWatcherTest` failures.
+- **Mojo's largest handle-passing case.** `PlatformHandlePassing/4` passes 512 files in one
+  message and times out. The smaller cases pass, but take longer per file as the count grows:
+  64 files took 2.4 s, 128 took 8.2 s and 255 took 28.7 s. Passing itself is not where the time
+  goes: a program passing 512 files over a socket pair, 64 to a message, took 150 ms, and
+  creating them in `/tmp` 1 s (the same run). Where it does go is not yet investigated.
+- **File watching through a symbolic link.** `FilePathWatcherTest.RecursiveWithSymLink` watches
+  a link and expects to hear of changes where it leads, which `desktop::vfs::PathWatch` does not
+  follow ([how it is ported](#how-it-is-ported)).
 - **Unix file semantics the OS doesn't have:**
-  - permission bits and ACLs, which accounts for the `FileUtilTest` permission, ACL and
-    executable tests;
-  - named pipes and `/proc`;
-  - access times;
-  - `FD_CLOEXEC`, which isn't kept;
-  - one large `SetLength`.
+  - `FD_CLOEXEC`, which isn't kept (`OpenFileNoInheritance`);
+  - one large `SetLength` (`FileTest.Length`).
 - **Process behavior:**
-  - creation time isn't reported;
-  - a child ended by a signal is reported as exiting;
-  - `posix_spawn` refuses to give a child a descriptor that isn't a local socket or handle
-    descriptor above the standard streams (`FDRemapping`);
-  - a missing program fails the launch instead of the child;
-  - a child's working directory reads back as its full path under `/Volumes/Data`;
-  - there's no pre-exec hook.
-- **Sockets:**
-  - `shutdown` doesn't wake a thread already blocked receiving on the same socket, so four
-    `SyncSocket` tests fail or time out depending on timing;
-  - there's no `SCM_CREDENTIALS` (`RecvPid`).
+  - `posix_spawn` refuses to give a child a device stream, such as `/dev/null`, above the
+    standard streams (`FDRemapping`, `FDRemappingIncludesStdio`);
+  - a missing program fails the launch instead of the child
+    (`GetAppOutputWithInvalidExecutableShouldFail`);
+  - a child's working directory reads back as its full path under `/Volumes/Data`
+    (`CurrentDirectory`);
+  - there's no pre-exec hook (`PreExecHook`), and no `fork`, which
+    `CheckCausesDistinctBreakpoints` calls.
+- **Sockets:** there's no `SCM_CREDENTIALS` (`RecvPid`, `RecvPidWithMaxDescriptors`).
 - **Thread types:** a thread's scheduling class can't be read back, and one thread can't change
   another's (`SetDefaultThreadTypeTest`, `BoostableTest`).
 - **Diagnostics:**
   - stack traces name only exported symbols (`OutputToStream`);
-  - no resident-page counts, since there's no `mincore`;
-  - crashes in children aren't reported as crashes (`CheckCausesDistinctBreakpoints`).
-- **The port's staging:**
-  - `NativeLibraryTest.LoadLibrary` and `ImmediateCrashTest` load helper libraries by path from
-    the program's directory, but the bundle keeps them in `Libraries/`, the only place the
-    Loader loads one from;
-  - only 1 of the 11 Rust tests registers with gtest.
+  - no resident-page counts, since there's no `mincore` (`CountResidentBytes`,
+    `CountResidentBytesInSharedMemory`).
 - **Not yet investigated:**
   - `ThreadLocalStorageTest.UseTLSDuringDestruction`;
   - `FilePathTest.CompareIgnoreCase` (`"SS"` against `"ẞ"`);
   - `PathServiceTest.Get`, `DriveInfoTest`, `SysInfoTest.KernelVersionNumber`;
-  - `MakeAbsoluteFilePathNoResolveSymbolicLinks`, `FileToFILE`, `ExecutableExistsInPath`;
+  - `MakeAbsoluteFilePathNoResolveSymbolicLinks`, `FileToFILE`;
   - `ImportantFileWriterTest.FailedWriteWithObserver`.
 
 ## How it is ported
@@ -134,13 +127,17 @@ they expect, rather than following Fuchsia's handle-based backends, which the
 
 - **Processes** launch through `posix_spawn` (`base/process/launch_desktopos.cc`, after
   `launch_mac.cc`), since there is no fork or exec. Above the standard streams, a descriptor in
-  `fds_to_remap` reaches the child only if it is a local socket or a handle descriptor. Waiting
-  for a child with a timeout waits on its process handle (`WaitpidWithTimeout` in
-  `process_posix.cc`), and the process list gives other processes' IDs, parents, memory and
-  processor time (`process_handle_desktopos.cc`, `process_iterator_desktopos.cc`,
-  `process_metrics_desktopos.cc`).
+  `fds_to_remap` reaches the child if it is a local socket, a handle descriptor or a regular
+  file. Waiting for a child with a timeout waits on its process handle (`WaitpidWithTimeout` in
+  `process_posix.cc`), and the process list gives other processes' IDs, parents, memory,
+  processor time and creation time (`process_handle_desktopos.cc`,
+  `process_iterator_desktopos.cc`, `process_metrics_desktopos.cc`, `process_desktopos.cc`). A
+  child a signal or a crash ended is reported as one, through `waitpid`'s `WIFSIGNALED`.
 - **Mojo's channels** are its POSIX channel over `AF_UNIX` socket pairs, which are kernel
-  channels underneath; `SCM_RIGHTS` passes sockets and handle descriptors. A socket arrives
+  channels underneath; `SCM_RIGHTS` passes sockets, handle descriptors and regular files, so a
+  `base::File` travels as Mojo's platform handle. A passed file starts at the sender's position
+  and keeps its own from then on, where Linux shares one offset
+  ([local sockets](../../DesktopOS/services/local-sockets.md#what-can-be-passed)). A socket arrives
   blocking in the process that receives it, since `O_NONBLOCK` is each process's own, so
   `channel_posix.cc` sets it again there.
 - **Shared memory regions** are pagesets wrapped as handle descriptors
@@ -148,18 +145,26 @@ they expect, rather than following Fuchsia's handle-based backends, which the
   descriptors: its read-only one holds a duplicate with read rights alone, and mapping it
   writable is refused. Regions map with `mmap`.
 - **Message pumps** are base's epoll pump, woken through `eventfd`.
+- **File path watching** follows the path with the OS's `desktop::vfs::PathWatch`, over
+  `Directory.watch` (`file_path_watcher_desktopos.cc`): its own name, the directory it names,
+  and each directory above it, since `PathWatch` does not notice a directory above its own
+  being renamed, and for a recursive watch every directory below it. The `PathWatch`es run on a
+  thread of their own. A change is reported once a burst of changes has been quiet for 100 ms,
+  so creating and writing a file is one change, as FSEvents coalesces them on macOS; a symbolic
+  link's target is not followed.
 - **Thread types** map onto the scheduler's priorities and latencies
   (`platform_thread_desktopos.cc`). A process can lower its children's priority but not raise
   its own, so `RaiseProcessToHighPriority` does nothing.
 - **Left out:** the allocator shim (malloc stays the C library's), PartitionAlloc as malloc, the
   signal-based stack copier the sampling profiler uses, crash keys (stubs, as on Fuchsia),
-  file path watching (the stub), Perfetto's IPC, and Mojo's Blink bindings
+  Perfetto's IPC, and Mojo's Blink bindings
   (`mojo_blink_bindings`, a build argument the patches add).
 
 `getppid` and the kernel's parent ID name the Loader, which builds every process, so
 `GetParentProcessId` reports the caller as a child's parent when it holds the child's process
 handle. The tests' source and generated data roots are the directory the program runs from
-(`base_paths_posix.cc`).
+(`base_paths_posix.cc`). The vendored `small_ctor` crate runs its constructors on DesktopOS as
+on Linux, which is how the Rust tests in `base_unittests` register with gtest.
 
 ## Target and approach
 
@@ -294,8 +299,7 @@ Settled on 2026-10-21. The checks behind them were run on the 10-core, 16 GB App
 ## Blockers
 
 What stands between the current tree and running Chromium's multi-process architecture, as
-checked on 2026-10-21, and the fifth on 2026-10-22 with base's and Mojo's tests. None of them
-stands in the way of building `d8`.
+checked on 2026-10-21. None of them stands in the way of building `d8`.
 
 ### 1. No asynchronous signals
 
@@ -346,18 +350,6 @@ QEMU runs get 1,024 MB by default (`qemu_memory` in [meson.options](../../Deskto
 browser, a renderer and a GPU process will want more. `tools/run.py --memory` already gives one
 run a different amount.
 
-### 5. Files and child status across processes
-
-A regular file cannot be passed to another process: `SCM_RIGHTS` refuses one with `EOPNOTSUPP`
-and `posix_spawn` with `ENOTSUP` above the standard streams
-([local sockets](../../DesktopOS/services/local-sockets.md#what-can-be-passed)). Mojo carries a
-`base::File` as a platform handle, and Chromium hands files to its children that way, so the
-Mojo tests that pass one time out ([results](#results)). A file would have to travel as a handle,
-as a local socket's channel end and a pageset already do.
-
-A child ended by `kill` is collected by `waitpid` as one that exited with a nonzero status, not
-as one a signal ended, so base reports it as an abnormal termination rather than a kill.
-
 ## Existing foundations and OS work
 
 These are gaps against the proposed target, not a claim that every corresponding Linux API must
@@ -370,7 +362,7 @@ Linux's implementation.
 | Virtual memory and JIT | Demand paging, reservations, shared pagesets, copy-on-write and protection changes exist, and so do what V8 and PartitionAlloc ask of reservations: memory reserved inaccessible and opened later, discard, atomic replacement, aligned placement, costs that follow mapped memory rather than range size, and a low 4 GB nothing can map ([large reservations](../../DesktopOS/kernel/memory/large-reservations-proposal.md)). [VM sysdeps](../../DesktopOS/library/base/mlibc/sysdeps.cpp), [memory contracts](../../DesktopOS/kernel/memory/memory.md). | Adapt V8 and PartitionAlloc to reserve through `vmarReserve`, and close the remaining gaps in the [large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md). User-mode instruction-cache maintenance on aarch64 is already allowed. WebAssembly trap handling can use V8's POSIX trap handler through `sigaction`, and sampling profilers can suspend threads and read their registers; see [exceptions](../../DesktopOS/kernel/exceptions.md). Measure the cost of a handled fault before relying on fault-driven designs. Executable memory needs the manifest's `jit` ([executable memory](../../DesktopOS/library/loader.md#executable-memory)). |
 | Processes | The Loader launches ELF images with arguments, environment, standard streams and up to 32 further handles of the launcher's ([handles at launch](../../DesktopOS/library/loader.md#handles-at-launch)), returning a process handle that can wait for and end the process (every right, with the process started suspended, for a debugging launch), and supervises each one's unhandled exceptions. A [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) gives a child less than its manifest. The working directory travels in `PWD`. [Launch protocol](../../DesktopOS/services/loader/loader.capnp). | Child launch policies per process type and reliable asynchronous exit and cancellation handling. Adapt Chromium's child launch to this model, as Fuchsia's does. A Linux-style fork/exec or zygote is an alternative, not a prerequisite for a native backend. |
 | Threads and asynchronous I/O | Native threads, TLS, futexes, timers, waitable objects, event pairs and ports. libc poll/select wait on descriptor readiness events ([readiness](../../DesktopOS/services/files.md#readiness-and-poll)), and epoll keeps them bound in a [watch set](../../DesktopOS/services/files.md#watch-sets). [Sysdeps](../../DesktopOS/library/base/mlibc/sysdeps.cpp), [Executor](../../DesktopOS/library/executor.md). | Nonblocking behavior, wakeups, shutdown and cancellation. Integrate Chromium's message pumps with ports. Close the [C library gaps](#2-c-library-gaps), or adapt the callers. Existing descriptor serialization and RPC ownership need to support worker-pool use without serializing unrelated blocking I/O. |
-| IPC and shared memory | Channels transfer bytes and typed handles; pagesets support shared mappings. [Channel contract](../../DesktopOS/common-include/base/system/channel.h). `AF_UNIX` sockets and `socketpair` are channels underneath, and `SCM_RIGHTS` passes local sockets and handle descriptors ([local sockets](../../DesktopOS/services/local-sockets.md)). | Implement Mojo's platform transport, process bootstrap, shared-buffer operations and handle ownership. Handle queue pressure, message sizing, rights reduction and peer death. Keep Chromium's Mojo interfaces; Cap'n Proto remains the OS service protocol. The port uses Mojo's POSIX channel over local sockets, with shared memory as handle descriptors ([how it is ported](#how-it-is-ported)); regular files cannot be passed yet ([blocker 5](#5-files-and-child-status-across-processes)). [Mojo architecture](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/mojo/README.md). |
+| IPC and shared memory | Channels transfer bytes and typed handles; pagesets support shared mappings. [Channel contract](../../DesktopOS/common-include/base/system/channel.h). `AF_UNIX` sockets and `socketpair` are channels underneath, and `SCM_RIGHTS` passes local sockets, handle descriptors and regular files ([local sockets](../../DesktopOS/services/local-sockets.md)). | Implement Mojo's platform transport, process bootstrap, shared-buffer operations and handle ownership. Handle queue pressure, message sizing, rights reduction and peer death. Keep Chromium's Mojo interfaces; Cap'n Proto remains the OS service protocol. The port uses Mojo's POSIX channel over local sockets, with shared memory as handle descriptors and files passed as files ([how it is ported](#how-it-is-ported)). [Mojo architecture](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/mojo/README.md). |
 | Files and profiles | Writable desktopfs, cached mappings, shared/private mmap and explicit flushes; files removed while open, byte-range locks, atomic rename between directories and directory watching. [File contracts](../../DesktopOS/services/files.md), [durability](../../DesktopOS/services/storage.md). | Add the metadata and path operations Chromium requires. Validate database journals, WAL/shared-memory coordination, sync ordering and crash recovery before persistent profiles. |
 | Runtime loading | ELF dependency graphs, eager relocations, TLS and constructors support startup and runtime loading. [Loader](../../DesktopOS/library/loader.md). | Prefer a static browser build at first. A component build loads hundreds of shared libraries; validate it against the Loader contract, including late initial-exec TLS. |
 | Networking | TCP and UDP [sockets](../../DesktopOS/services/network.md#sockets) over IPv4 and IPv6 through the lwIP-based network service, a [resolver](../../DesktopOS/services/network.md#name-resolution) for address lookups, and TLS through [OpenSSL](../../DesktopOS/ports/openssl/README.md), on virtio, the laptop's Ethernet and Intel Wi-Fi. [Networking](../../DesktopOS/services/network.md), [drivers](../../DesktopOS/drivers/README.md). | Validate against Chromium's use of nonblocking readiness, loopback, configuration and routing changes, connection lifecycle, IPv6, and TLS trust policy. Later cover proxies, network changes and network policy finer than [reach](../../DesktopOS/services/network.md#reach). |

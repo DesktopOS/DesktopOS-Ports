@@ -1,12 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 13:03:12 -0400
-Subject: [PATCH 10/11] Adjust base's tests for DesktopOS
+Subject: [PATCH 10/15] Adjust base's tests for DesktopOS
 
-Process creation time is not reported, death tests are not supported,
-mlibc's NULL is nullptr, background threads keep the default priority,
-and a read-only mapping's protection is checked with a death test where
-one is supported.
+Process creation time is exact, death tests are not supported, mlibc's
+NULL is nullptr, background threads keep the default priority, and a
+read-only mapping's protection is checked with a death test where one is
+supported.
 ---
  base/memory/platform_shared_memory_region_unittest.cc | 10 +++++++++-
  base/process/process_unittest.cc                      |  5 +++--

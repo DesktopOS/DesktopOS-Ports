@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 23 Oct 2026 13:02:31 -0400
+Subject: [PATCH 13/15] Report process creation times on DesktopOS
+
+The kernel records when it creates a process on the monotonic clock,
+which TimeTicks reads. A child's is read through its handle, which
+answers after it has ended, and another's from the process list.
+---
+ base/process/process_desktopos.cc | 34 +++++++++++++++++++++++++++++--
+ 1 file changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/base/process/process_desktopos.cc b/base/process/process_desktopos.cc
+index 818f4d7e37..a18f19662c 100644
+--- a/base/process/process_desktopos.cc
++++ b/base/process/process_desktopos.cc
+@@ -4,10 +4,16 @@
+ 
+ #include "base/process/process.h"
+ 
++#include <base/spawn.h>
++#include <base/system/handle.h>
++#include <base/system/object.h>
+ #include <errno.h>
+ #include <sys/resource.h>
+ 
++#include <optional>
++
+ #include "base/logging.h"
++#include "base/process/desktopos_processes.h"
+ #include "base/time/time.h"
+ 
+ // A DesktopOS process's priority is its level, which setpriority() sets
+@@ -26,8 +32,32 @@ constexpr int kForegroundPriority = 0;
+ }  // namespace
+ 
+ Time Process::CreationTime() const {
+-  // DesktopOS does not record when a process started.
+-  return Time();
++  // The kernel records when a process was created on the monotonic clock,
++  // which TimeTicks reads, so it is placed on the wall clock from now. Of a
++  // child this process started, it is read through the child's handle, which
++  // answers after it has ended; of another, from the process list while it
++  // runs.
++  uint64_t created = 0;
++  const auto* spawn = desktop::base::spawnOperations();
++  desktop::ProcessHandle child;
++  desktop::ObjectInfo info{};
++  if (spawn && spawn->child &&
++      spawn->child(static_cast<uint64_t>(process_), &child) == 0) {
++    if (desktop::base::objectInfo(child, &info) ==
++        desktop::SystemCallError::kSuccess) {
++      created = info.process.createdNanoseconds;
++    }
++    desktop::base::handleClose(child);
++  } else if (std::optional<desktop::ProcessListEntry> entry =
++                 internal::FindDesktopProcess(static_cast<uint64_t>(process_))) {
++    created = entry->createdNanoseconds;
++  }
++  if (!created) {
++    return Time();
++  }
++  return Time::Now() +
++         (TimeTicks() + Nanoseconds(static_cast<int64_t>(created)) -
++          TimeTicks::Now());
+ }
+ 
+ // static

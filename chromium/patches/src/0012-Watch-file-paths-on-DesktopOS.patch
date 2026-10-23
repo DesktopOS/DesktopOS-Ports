@@ -1,0 +1,397 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 23 Oct 2026 13:02:29 -0400
+Subject: [PATCH 12/15] Watch file paths on DesktopOS
+
+FilePathWatcher was the stub. It now follows the path with the OS's
+desktop::vfs::PathWatch, over Directory.watch: the path's own name, the
+directory it names, each directory above it, since PathWatch does not
+notice one above its own being renamed, and for a recursive watch every
+directory below. The PathWatches run on a thread of their own and tell
+the watch's sequence, which reports once a burst of changes has been
+quiet for 100 ms, as FSEvents coalesces them, weighing each against
+what the path held before.
+---
+ base/BUILD.gn                             |   2 +-
+ base/files/file_path_watcher.cc           |   2 +-
+ base/files/file_path_watcher_desktopos.cc | 345 ++++++++++++++++++++++
+ 3 files changed, 347 insertions(+), 2 deletions(-)
+ create mode 100644 base/files/file_path_watcher_desktopos.cc
+
+diff --git a/base/BUILD.gn b/base/BUILD.gn
+index d8cbf5b7a2..88ce06fd0b 100644
+--- a/base/BUILD.gn
++++ b/base/BUILD.gn
+@@ -1824,7 +1824,7 @@ component("base") {
+       "base_paths_posix.cc",
+       "debug/elf_reader.cc",
+       "debug/elf_reader.h",
+-      "files/file_path_watcher_stub.cc",
++      "files/file_path_watcher_desktopos.cc",
+       "process/launch_desktopos.cc",
+       "process/memory_desktopos.cc",
+       "process/desktopos_processes.h",
+diff --git a/base/files/file_path_watcher.cc b/base/files/file_path_watcher.cc
+index 6a73bcd55e..cb441c6509 100644
+--- a/base/files/file_path_watcher.cc
++++ b/base/files/file_path_watcher.cc
+@@ -25,7 +25,7 @@ FilePathWatcher::~FilePathWatcher() {
+ bool FilePathWatcher::RecursiveWatchAvailable() {
+ #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) ||        \
+     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_AIX) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   return true;
+ #else
+   // FSEvents isn't available on iOS.
+diff --git a/base/files/file_path_watcher_desktopos.cc b/base/files/file_path_watcher_desktopos.cc
+new file mode 100644
+index 0000000000..402e45b897
+--- /dev/null
++++ b/base/files/file_path_watcher_desktopos.cc
+@@ -0,0 +1,345 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// FilePathWatcher on DesktopOS, over desktop::vfs::PathWatch, which follows a
++// path through the file systems' Directory.watch (see the OS checkout's
++// services/files.md, "Watching directories" and "Following a path").
++//
++// A watch follows the path's own name, the directory it names if it is one,
++// and each directory above it, since PathWatch does not notice a directory
++// above the one it watches being renamed. A recursive watch also follows every
++// directory below the path. The PathWatches run on one thread of their own,
++// with the executor they need, and tell the watch's sequence when they see
++// something. Changes are reported once a burst of them has been quiet for
++// kSettle, so a file created and written in several steps is reported once, as
++// FSEvents coalesces them on macOS.
++//
++// PathWatch calls back when it starts following a directory as well as for a
++// change in it, without saying which, so a call is weighed against what the
++// path held before: a change concerning the path's own name or contents is
++// reported unless the path was missing before and after, and anything else
++// only if the path now holds something else. A change in the moment between
++// Watch() and following starting is found the same way, so one that leaves
++// the file's size and modification time as they were is missed.
++
++#include "base/files/file_path_watcher.h"
++
++#include <base/executor.h>
++#include <base/pathwatch.h>
++#include <dirent.h>
++#include <sys/stat.h>
++
++#include <algorithm>
++#include <functional>
++#include <map>
++#include <memory>
++#include <string>
++#include <thread>
++#include <utility>
++#include <vector>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/threading/scoped_blocking_call.h"
++#include "base/time/time.h"
++#include "base/timer/timer.h"
++
++namespace base {
++
++namespace {
++
++// How long a burst of changes has to be quiet before it is reported, and the
++// longest a report waits while changes keep coming.
++constexpr TimeDelta kSettle = Milliseconds(100);
++constexpr TimeDelta kLongestWait = Seconds(1);
++
++// The thread every watch's PathWatches run on, made the first time a watch
++// starts and never stopped.
++class WatchThread {
++ public:
++  static WatchThread& Get() {
++    static NoDestructor<WatchThread> thread;
++    return *thread;
++  }
++
++  // Runs `work` on the thread, where PathWatches are made, used and destroyed.
++  void Post(std::function<void()> work) { executor_.post(std::move(work)); }
++
++  desktop::base::Executor& executor() { return executor_; }
++
++ private:
++  friend class NoDestructor<WatchThread>;
++
++  WatchThread() {
++    std::thread([this] { executor_.run(); }).detach();
++  }
++
++  desktop::base::Executor executor_;
++};
++
++// What a PathWatch's call concerns.
++enum class Concern {
++  // Its first call, made when it starts following.
++  kStart,
++  // The path's own name, its contents, or a directory below it.
++  kPath,
++  // A directory above the path.
++  kAbove,
++};
++
++// What a path holds, as far as telling one thing from another goes: the name
++// itself, which may be a symbolic link, and what it leads to.
++struct PathState {
++  struct Object {
++    bool exists = false;
++    bool directory = false;
++    dev_t device = 0;
++    ino_t inode = 0;
++    off_t size = 0;
++    struct timespec modified = {};
++
++    bool operator==(const Object& other) const {
++      return exists == other.exists && directory == other.directory &&
++             device == other.device && inode == other.inode &&
++             size == other.size &&
++             modified.tv_sec == other.modified.tv_sec &&
++             modified.tv_nsec == other.modified.tv_nsec;
++    }
++  };
++
++  Object name;
++  Object target;
++
++  // Whether there is anything at the path, if only a link leading nowhere.
++  bool exists() const { return name.exists; }
++
++  bool operator==(const PathState& other) const = default;
++};
++
++PathState::Object ObjectOf(const struct stat& info) {
++  PathState::Object object;
++  object.exists = true;
++  object.directory = S_ISDIR(info.st_mode);
++  object.device = info.st_dev;
++  object.inode = info.st_ino;
++  object.size = info.st_size;
++  object.modified = info.st_mtim;
++  return object;
++}
++
++PathState StateOf(const FilePath& path) {
++  ScopedBlockingCall scoped_blocking_call(FROM_HERE, BlockingType::MAY_BLOCK);
++  PathState state;
++  struct stat info = {};
++  if (lstat(path.value().c_str(), &info) == 0) {
++    state.name = ObjectOf(info);
++  }
++  if (stat(path.value().c_str(), &info) == 0) {
++    state.target = ObjectOf(info);
++  }
++  return state;
++}
++
++// A watch's PathWatches, kept on the watch thread.
++class Followers {
++ public:
++  using Poke = RepeatingCallback<void(Concern)>;
++
++  Followers(std::string path, bool recursive, Poke poke)
++      : path_(std::move(path)), recursive_(recursive), poke_(std::move(poke)) {}
++
++  // Starts following: the path's name and contents, each directory above it,
++  // and for a recursive watch each directory below it.
++  void Start() {
++    fixed_.push_back(Follow(path_, Concern::kPath,
++                            desktop::vfs::PathWatch::Scope::kName));
++    fixed_.push_back(Follow(path_, Concern::kPath,
++                            desktop::vfs::PathWatch::Scope::kContents));
++    for (size_t slash = path_.find('/', 1); slash != std::string::npos;
++         slash = path_.find('/', slash + 1)) {
++      fixed_.push_back(Follow(path_.substr(0, slash), Concern::kAbove,
++                              desktop::vfs::PathWatch::Scope::kName));
++    }
++    if (recursive_) {
++      FollowBelow();
++    }
++  }
++
++ private:
++  std::unique_ptr<desktop::vfs::PathWatch> Follow(
++      const std::string& path,
++      Concern concern,
++      desktop::vfs::PathWatch::Scope scope) {
++    auto started = std::make_shared<bool>(false);
++    auto changed = [this, started, concern] {
++      Concern reported = *started ? concern : Concern::kStart;
++      *started = true;
++      // A change below a recursive watch's path can add or remove a directory
++      // to follow.
++      if (recursive_ && concern == Concern::kPath) {
++        FollowBelow();
++      }
++      poke_.Run(reported);
++    };
++    return std::make_unique<desktop::vfs::PathWatch>(
++        WatchThread::Get().executor(), path, std::move(changed), 0, scope);
++  }
++
++  // Follows the contents of every directory below the path, and stops
++  // following those that have gone. Symbolic links are not followed.
++  void FollowBelow() {
++    std::vector<std::string> found;
++    std::vector<std::string> pending = {path_};
++    while (!pending.empty()) {
++      std::string directory = std::move(pending.back());
++      pending.pop_back();
++      DIR* listing = opendir(directory.c_str());
++      if (!listing) {
++        continue;
++      }
++      while (dirent* entry = readdir(listing)) {
++        std::string name = entry->d_name;
++        if (entry->d_type != DT_DIR || name == "." || name == "..") {
++          continue;
++        }
++        std::string below = directory + "/" + name;
++        found.push_back(below);
++        pending.push_back(std::move(below));
++      }
++      closedir(listing);
++    }
++
++    std::map<std::string, std::unique_ptr<desktop::vfs::PathWatch>> kept;
++    for (auto& directory : found) {
++      auto existing = below_.find(directory);
++      if (existing != below_.end()) {
++        kept.emplace(directory, std::move(existing->second));
++      } else {
++        kept.emplace(directory,
++                     Follow(directory, Concern::kPath,
++                            desktop::vfs::PathWatch::Scope::kContents));
++      }
++    }
++    // Destroyed here, which a PathWatch allows from inside its own call.
++    below_ = std::move(kept);
++  }
++
++  const std::string path_;
++  const bool recursive_;
++  const Poke poke_;
++  std::vector<std::unique_ptr<desktop::vfs::PathWatch>> fixed_;
++  std::map<std::string, std::unique_ptr<desktop::vfs::PathWatch>> below_;
++};
++
++class FilePathWatcherImpl : public FilePathWatcher::PlatformDelegate {
++ public:
++  FilePathWatcherImpl() = default;
++  FilePathWatcherImpl(const FilePathWatcherImpl&) = delete;
++  FilePathWatcherImpl& operator=(const FilePathWatcherImpl&) = delete;
++  ~FilePathWatcherImpl() override = default;
++
++  // FilePathWatcher::PlatformDelegate:
++  bool Watch(const FilePath& path,
++             Type type,
++             const FilePathWatcher::Callback& callback) override {
++    DCHECK(!callback.is_null());
++    DCHECK(path.IsAbsolute());
++    DCHECK(target_.empty());
++
++    set_task_runner(SequencedTaskRunner::GetCurrentDefault());
++    callback_ = callback;
++    target_ = path.StripTrailingSeparators();
++    state_ = StateOf(target_);
++
++    // Every call is made on the watch thread and handed to this sequence.
++    Followers::Poke poke = BindPostTask(
++        task_runner(), BindRepeating(&FilePathWatcherImpl::OnPoke,
++                                     weak_factory_.GetWeakPtr()));
++    auto followers = std::make_shared<Followers>(
++        target_.value(), type == Type::kRecursive, std::move(poke));
++    followers_ = followers;
++    WatchThread::Get().Post([followers] { followers->Start(); });
++    return true;
++  }
++
++  void Cancel() override {
++    set_cancelled();
++    weak_factory_.InvalidateWeakPtrs();
++    timer_.Stop();
++    if (followers_) {
++      // Destroyed on the thread its PathWatches belong to.
++      WatchThread::Get().Post(
++          [followers = std::move(followers_)]() mutable { followers.reset(); });
++    }
++  }
++
++ private:
++  void OnPoke(Concern concern) {
++    if (is_cancelled()) {
++      return;
++    }
++    switch (concern) {
++      case Concern::kStart:
++        start_ = true;
++        break;
++      case Concern::kPath:
++        path_ = true;
++        break;
++      case Concern::kAbove:
++        above_ = true;
++        break;
++    }
++
++    TimeTicks now = TimeTicks::Now();
++    if (!timer_.IsRunning()) {
++      first_poke_ = now;
++    }
++    TimeDelta delay =
++        std::min(kSettle, std::max(TimeDelta(), first_poke_ + kLongestWait - now));
++    timer_.Start(FROM_HERE, delay,
++                 BindOnce(&FilePathWatcherImpl::Settled, Unretained(this)));
++  }
++
++  void Settled() {
++    PathState now = StateOf(target_);
++    bool report = (path_ && (state_.exists() || now.exists())) ||
++                  ((start_ || above_) && !(now == state_));
++    state_ = now;
++    start_ = path_ = above_ = false;
++    if (report) {
++      // May destroy this watcher.
++      callback_.Run(target_, /*error=*/false);
++    }
++  }
++
++  FilePathWatcher::Callback callback_;
++  FilePath target_;
++
++  // What the path held when last looked at.
++  PathState state_;
++
++  // What the calls since then concerned.
++  bool start_ = false;
++  bool path_ = false;
++  bool above_ = false;
++
++  OneShotTimer timer_;
++  TimeTicks first_poke_;
++
++  // The PathWatches, until Cancel() hands them back to the watch thread.
++  std::shared_ptr<Followers> followers_;
++
++  WeakPtrFactory<FilePathWatcherImpl> weak_factory_{this};
++};
++
++}  // namespace
++
++FilePathWatcher::FilePathWatcher()
++    : FilePathWatcher(std::make_unique<FilePathWatcherImpl>()) {}
++
++}  // namespace base

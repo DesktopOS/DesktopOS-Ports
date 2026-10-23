@@ -1,5 +1,6 @@
 """Chromium's base and Mojo, the third step of the Chromium port, as their unit tests. See README.md."""
 
+import subprocess
 from pathlib import Path
 
 # Chromium 156.0.8078.47, checked out with gclient.
@@ -58,6 +59,16 @@ def build(port):
         },
     )
 
+    # A library a test program links goes in Libraries, where the Loader finds a soname. One nothing links is a
+    # helper a test loads by path from its own directory (NativeLibraryTest, ImmediateCrashTest), so it goes there.
+    readelf = Path(port.sdk.description["tools"]["objcopy"]["resolved"]).with_name("llvm-readelf")
+    linked = set()
+    for test in TESTS:
+        listing = subprocess.run(
+            [readelf, "--needed-libs", port.build / test], capture_output=True, text=True, check=True
+        ).stdout
+        linked.update(line.strip() for line in listing.splitlines()[1:] if line.strip() not in ("", "]"))
+
     # The tests' runtime dependencies, as GN lists them: programs and libraries from the build directory, and data
     # from the build directory (gen/) and the source tree (../../), which the bundle holds at the same paths, since
     # a DesktopOS test's source and generated data roots are the directory it runs from. The Rust tests
@@ -73,9 +84,9 @@ def build(port):
             path = port.build / entry
             if entry.startswith("./"):
                 name = entry[2:]
-                if name.endswith(".so"):
+                if name.endswith(".so") and name in linked:
                     libraries.append(port.split(name))
-                elif name not in TESTS[:1] and name not in wrapped:
+                elif name.endswith(".so") or (name not in TESTS[:1] and name not in wrapped):
                     files[name] = port.build / port.split(name)
                 continue
             relative = Path(entry.removeprefix("../../"))

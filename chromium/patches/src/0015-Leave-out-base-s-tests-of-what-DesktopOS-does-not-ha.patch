@@ -1,0 +1,281 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 23 Oct 2026 13:02:35 -0400
+Subject: [PATCH 15/15] Leave out base's tests of what DesktopOS does not have
+
+DesktopOS has one user and no permission bits or ACLs, no named pipes,
+no /proc and no access times, so the tests of those are disabled, or
+their steps that need them left out, and a touched directory is
+reported once.
+---
+ base/files/file_path_watcher_unittest.cc | 12 ++-
+ base/files/file_proxy_unittest.cc        |  4 +-
+ base/files/file_util_unittest.cc         | 96 ++++++++++++++++++++----
+ 3 files changed, 93 insertions(+), 19 deletions(-)
+
+diff --git a/base/files/file_path_watcher_unittest.cc b/base/files/file_path_watcher_unittest.cc
+index 567d676fd6..8206acea0d 100644
+--- a/base/files/file_path_watcher_unittest.cc
++++ b/base/files/file_path_watcher_unittest.cc
+@@ -1096,9 +1096,11 @@ TEST_F(FilePathWatcherTest, RecursiveWatch) {
+   ASSERT_TRUE(TouchFile(dir, access_time, access_time));
+ #if !(BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN))
+   // TODO(crbug.com/40263766): Investigate why we're getting two events
+-  // here from inotify.
++  // here from inotify. DesktopOS reports one.
+   event_expecter.AddExpectedEventForPath(dir);
++#if !BUILDFLAG(IS_DESKTOPOS)
+   event_expecter.AddExpectedEventForPath(dir);
++#endif
+ #endif  // !(BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN))
+   delegate.RunUntilEventsMatch(event_expecter);
+   // TODO(crbug.com/40263777): Add a test touching `subdir`.
+@@ -1141,12 +1143,13 @@ TEST_F(FilePathWatcherTest, RecursiveWatch) {
+ // would be preferable and allow testing file attributes and symlinks.
+ // TODO(pauljensen): Re-enable when crbug.com/475568 is fixed and SetUp() places
+ // the |temp_dir_| in /data.
+-#if !BUILDFLAG(IS_ANDROID)
++// DesktopOS has no permission bits to change.
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   // Modify "$dir/subdir/subdir_child_dir/child_dir_file1" attributes.
+   ASSERT_TRUE(MakeFileUnreadable(child_dir_file1));
+   event_expecter.AddExpectedEventForPath(dir);
+   delegate.RunUntilEventsMatch(event_expecter);
+-#endif  // !BUILDFLAG(IS_ANDROID))
++#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+   // Delete "$dir/subdir/subdir_file1".
+   ASSERT_TRUE(DeleteFile(subdir_file1));
+@@ -1263,6 +1266,9 @@ TEST_F(FilePathWatcherTest, MoveChild) {
+ // TODO(pauljensen): Re-enable when crbug.com/475568 is fixed and SetUp() places
+ // the |temp_dir_| in /data.
+ #define FileAttributesChanged DISABLED_FileAttributesChanged
++#elif BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS has one user and no permission bits.
++#define FileAttributesChanged DISABLED_FileAttributesChanged
+ #endif  // BUILDFLAG(IS_ANDROID)
+ TEST_F(FilePathWatcherTest, FileAttributesChanged) {
+   ASSERT_TRUE(WriteFile(test_file(), "content"));
+diff --git a/base/files/file_proxy_unittest.cc b/base/files/file_proxy_unittest.cc
+index f87e59df56..0cf71675c3 100644
+--- a/base/files/file_proxy_unittest.cc
++++ b/base/files/file_proxy_unittest.cc
+@@ -383,8 +383,8 @@ TEST_F(FileProxyTest, MAYBE_SetTimes) {
+   EXPECT_EQ(static_cast<int>(last_modified_time.InSecondsFSinceUnixEpoch()),
+             static_cast<int>(info.last_modified.InSecondsFSinceUnixEpoch()));
+ 
+-#if !BUILDFLAG(IS_FUCHSIA)
+-  // On Fuchsia, /tmp is noatime
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
++  // On Fuchsia, /tmp is noatime, and DesktopOS records no access time.
+   EXPECT_EQ(static_cast<int>(last_accessed_time.InSecondsFSinceUnixEpoch()),
+             static_cast<int>(info.last_accessed.InSecondsFSinceUnixEpoch()));
+ #endif  // BUILDFLAG(IS_FUCHSIA)
+diff --git a/base/files/file_util_unittest.cc b/base/files/file_util_unittest.cc
+index d8e4a6aa60..d0e9849b6c 100644
+--- a/base/files/file_util_unittest.cc
++++ b/base/files/file_util_unittest.cc
+@@ -1231,7 +1231,13 @@ TEST_F(FileUtilTest, CopyFileFollowsSymlinks) {
+   EXPECT_EQ(file_contents, ReadTextFile(link_to));
+ }
+ 
+-TEST_F(FileUtilTest, ChangeFilePermissionsAndRead) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_ChangeFilePermissionsAndRead DISABLED_ChangeFilePermissionsAndRead
++#else
++#define MAYBE_ChangeFilePermissionsAndRead ChangeFilePermissionsAndRead
++#endif
++TEST_F(FileUtilTest, MAYBE_ChangeFilePermissionsAndRead) {
+   // Create a file path.
+   FilePath file_name =
+       temp_dir_.GetPath().Append(FPL("Test Readable File.txt"));
+@@ -1273,7 +1279,13 @@ TEST_F(FileUtilTest, ChangeFilePermissionsAndRead) {
+   EXPECT_FALSE(PathExists(file_name));
+ }
+ 
+-TEST_F(FileUtilTest, ChangeFilePermissionsAndWrite) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_ChangeFilePermissionsAndWrite DISABLED_ChangeFilePermissionsAndWrite
++#else
++#define MAYBE_ChangeFilePermissionsAndWrite ChangeFilePermissionsAndWrite
++#endif
++TEST_F(FileUtilTest, MAYBE_ChangeFilePermissionsAndWrite) {
+   // Create a file path.
+   FilePath file_name =
+       temp_dir_.GetPath().Append(FPL("Test Readable File.txt"));
+@@ -1313,7 +1325,13 @@ TEST_F(FileUtilTest, ChangeFilePermissionsAndWrite) {
+   EXPECT_FALSE(PathExists(file_name));
+ }
+ 
+-TEST_F(FileUtilTest, ChangeDirectoryPermissionsAndEnumerate) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_ChangeDirectoryPermissionsAndEnumerate DISABLED_ChangeDirectoryPermissionsAndEnumerate
++#else
++#define MAYBE_ChangeDirectoryPermissionsAndEnumerate ChangeDirectoryPermissionsAndEnumerate
++#endif
++TEST_F(FileUtilTest, MAYBE_ChangeDirectoryPermissionsAndEnumerate) {
+   // Create a directory path.
+   FilePath subdir_path = temp_dir_.GetPath().Append(FPL("PermissionTest1"));
+   CreateDirectory(subdir_path);
+@@ -1359,7 +1377,13 @@ TEST_F(FileUtilTest, ChangeDirectoryPermissionsAndEnumerate) {
+   EXPECT_FALSE(PathExists(subdir_path));
+ }
+ 
+-TEST_F(FileUtilTest, ExecutableExistsInPath) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_ExecutableExistsInPath DISABLED_ExecutableExistsInPath
++#else
++#define MAYBE_ExecutableExistsInPath ExecutableExistsInPath
++#endif
++TEST_F(FileUtilTest, MAYBE_ExecutableExistsInPath) {
+   // Create two directories that we will put in our PATH
+   const FilePath::CharType kDir1[] = FPL("dir1");
+   const FilePath::CharType kDir2[] = FPL("dir2");
+@@ -1395,7 +1419,13 @@ TEST_F(FileUtilTest, ExecutableExistsInPath) {
+   EXPECT_FALSE(ExecutableExistsInPath(scoped_env.GetEnv(), kDneFileName));
+ }
+ 
+-TEST_F(FileUtilTest, CopyDirectoryPermissions) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_CopyDirectoryPermissions DISABLED_CopyDirectoryPermissions
++#else
++#define MAYBE_CopyDirectoryPermissions CopyDirectoryPermissions
++#endif
++TEST_F(FileUtilTest, MAYBE_CopyDirectoryPermissions) {
+   // Create a directory.
+   FilePath dir_name_from =
+       temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
+@@ -1505,7 +1535,13 @@ TEST_F(FileUtilTest, CopyDirectoryPermissionsOverExistingFile) {
+   EXPECT_EQ(0777, mode);
+ }
+ 
+-TEST_F(FileUtilTest, CopyFileExecutablePermission) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_CopyFileExecutablePermission DISABLED_CopyFileExecutablePermission
++#else
++#define MAYBE_CopyFileExecutablePermission CopyFileExecutablePermission
++#endif
++TEST_F(FileUtilTest, MAYBE_CopyFileExecutablePermission) {
+   FilePath src = temp_dir_.GetPath().Append(FPL("src.txt"));
+   const std::wstring file_contents(L"Gooooooooooooooooooooogle");
+   CreateTextFile(src, file_contents);
+@@ -1582,7 +1618,13 @@ TEST_F(FileUtilTest, CopyFileExecutablePermission) {
+ 
+ #if !BUILDFLAG(IS_FUCHSIA)
+ 
+-TEST_F(FileUtilTest, CopyFileACL) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_CopyFileACL DISABLED_CopyFileACL
++#else
++#define MAYBE_CopyFileACL CopyFileACL
++#endif
++TEST_F(FileUtilTest, MAYBE_CopyFileACL) {
+   // While FileUtilTest.CopyFile asserts the content is correctly copied over,
+   // this test case asserts the access control bits are meeting expectations in
+   // CopyFile().
+@@ -1603,7 +1645,13 @@ TEST_F(FileUtilTest, CopyFileACL) {
+   ASSERT_FALSE(IsReadOnly(dst));
+ }
+ 
+-TEST_F(FileUtilTest, CopyDirectoryACL) {
++// DesktopOS has one user and no permission bits or ACLs.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_CopyDirectoryACL DISABLED_CopyDirectoryACL
++#else
++#define MAYBE_CopyDirectoryACL CopyDirectoryACL
++#endif
++TEST_F(FileUtilTest, MAYBE_CopyDirectoryACL) {
+   // Create source directories.
+   FilePath src = temp_dir_.GetPath().Append(FILE_PATH_LITERAL("src"));
+   FilePath src_subdir = src.Append(FILE_PATH_LITERAL("subdir"));
+@@ -2880,10 +2928,12 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
+   ASSERT_TRUE(CreateSymbolicLink(file_name_from, symlink_name_from));
+   ASSERT_TRUE(PathExists(symlink_name_from));
+ 
+-  // Create a fifo under the directory.
++  // Create a fifo under the directory. DesktopOS has no named pipes.
+   FilePath fifo_name_from = dir_name_from.Append(FILE_PATH_LITERAL("Fifo"));
++#if !BUILDFLAG(IS_DESKTOPOS)
+   ASSERT_EQ(0, mkfifo(fifo_name_from.value().c_str(), 0644));
+   ASSERT_TRUE(PathExists(fifo_name_from));
++#endif
+ 
+   // Copy the directory.
+   FilePath dir_name_to =
+@@ -2901,7 +2951,9 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
+   EXPECT_TRUE(PathExists(dir_name_from));
+   EXPECT_TRUE(PathExists(file_name_from));
+   EXPECT_TRUE(PathExists(symlink_name_from));
++#if !BUILDFLAG(IS_DESKTOPOS)
+   EXPECT_TRUE(PathExists(fifo_name_from));
++#endif
+   EXPECT_TRUE(PathExists(dir_name_to));
+   EXPECT_TRUE(PathExists(file_name_to));
+   EXPECT_FALSE(PathExists(symlink_name_to));
+@@ -4128,7 +4180,13 @@ MULTIPROCESS_TEST_MAIN(MoreThanBufferSizeChildMain) {
+   return 0;
+ }
+ 
+-TEST_F(FileUtilTest, ReadFileToStringWithNamedPipe) {
++// DesktopOS has no named pipes.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_ReadFileToStringWithNamedPipe DISABLED_ReadFileToStringWithNamedPipe
++#else
++#define MAYBE_ReadFileToStringWithNamedPipe ReadFileToStringWithNamedPipe
++#endif
++TEST_F(FileUtilTest, MAYBE_ReadFileToStringWithNamedPipe) {
+   FilePath pipe_path =
+       temp_dir_.GetPath().Append(FILE_PATH_LITERAL("test_pipe"));
+   ASSERT_EQ(0, mkfifo(pipe_path.value().c_str(), 0600));
+@@ -4403,7 +4461,13 @@ TEST_F(FileUtilTest, ReadFileToStringWithNamedPipe) {
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
+-TEST_F(FileUtilTest, ReadFileToStringWithProcFileSystem) {
++// DesktopOS has no /proc.
++#if BUILDFLAG(IS_DESKTOPOS)
++#define MAYBE_ReadFileToStringWithProcFileSystem DISABLED_ReadFileToStringWithProcFileSystem
++#else
++#define MAYBE_ReadFileToStringWithProcFileSystem ReadFileToStringWithProcFileSystem
++#endif
++TEST_F(FileUtilTest, MAYBE_ReadFileToStringWithProcFileSystem) {
+   FilePath file_path("/proc/cpuinfo");
+   std::string data = "temp";
+ 
+@@ -4539,8 +4603,9 @@ TEST_F(FileUtilTest, TouchFile) {
+   ASSERT_TRUE(TouchFile(foobar, access_time, modification_time));
+   File::Info file_info;
+   ASSERT_TRUE(GetFileInfo(foobar, &file_info));
+-#if !BUILDFLAG(IS_FUCHSIA)
+-  // Access time is not supported on Fuchsia, see https://crbug.com/735233.
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
++  // Access time is not supported on Fuchsia, see https://crbug.com/735233, or
++  // recorded on DesktopOS.
+   EXPECT_EQ(access_time.ToInternalValue(),
+             file_info.last_accessed.ToInternalValue());
+ #endif
+@@ -5543,13 +5608,16 @@ TEST_F(FileUtilTest, CopyDirectoryNoFollowRejectsSymlinksAndFifos) {
+       CopyDirectoryNoFollow(dir_name_from, dir_name_to3, /*recursive=*/true));
+   ASSERT_TRUE(DeleteFile(symlink_inside));
+ 
+-  // 4. Reject non-regular file (FIFO) inside source directory.
++  // 4. Reject non-regular file (FIFO) inside source directory. DesktopOS has no
++  // named pipes.
++#if !BUILDFLAG(IS_DESKTOPOS)
+   FilePath fifo_inside = dir_name_from.Append(FILE_PATH_LITERAL("Fifo"));
+   ASSERT_EQ(0, mkfifo(fifo_inside.value().c_str(), 0644));
+   FilePath dir_name_to4 =
+       temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_To_4"));
+   EXPECT_FALSE(
+       CopyDirectoryNoFollow(dir_name_from, dir_name_to4, /*recursive=*/true));
++#endif
+ }
+ 
+ #endif  // BUILDFLAG(IS_POSIX)
