@@ -4,9 +4,9 @@
     ports.py list                              the ports and the bundles they make
     ports.py build doom                        build/aarch64/doom -> out/aarch64/Doom
     ports.py build --all --arch all            every port for both architectures
-    ports.py build doom --build test           against a test build's SDK
     ports.py test doom                         build, then run the port's checks on this machine
-    ports.py install doom                      build, then put the bundle in the OS build's Data.img
+    ports.py install doom                      build, then put the bundle in the OS's production Data.img
+    ports.py install doom --mode test          or the test media's
     ports.py install doom --entry /Home/Doom/doom1.wad doom1.wad
                                                and a file of its own
     ports.py edit doom                         work/doom: upstream, with the patches as commits
@@ -14,8 +14,7 @@
     ports.py crate-edit rustix-1.1.3           work/crates/rustix-1.1.3: the crate, crates/ as commits
     ports.py crate-save rustix-1.1.3           its commits, written back as crates/rustix-1.1.3
 
-The SDK is found in ../DesktopOS/build-<arch>-production/sdk unless --os, --build or --sdk says
-otherwise. See README.md."""
+The SDK is found in ../DesktopOS/out/<arch>/sdk unless --os or --sdk says otherwise. See README.md."""
 
 from __future__ import annotations
 
@@ -868,8 +867,7 @@ def sdk_for(options: argparse.Namespace, architecture: str) -> SDK:
         if sdk.architecture != architecture:
             fail(f"{options.sdk} is an {sdk.architecture} SDK")
         return sdk
-    suffix = "-production" if options.build == "production" else ""
-    return SDK(Path(options.os) / f"build-{architecture}{suffix}" / "sdk")
+    return SDK(Path(options.os) / "out" / architecture / "sdk")
 
 
 def selected(options: argparse.Namespace) -> list[str]:
@@ -921,8 +919,7 @@ def install(options: argparse.Namespace) -> None:
         fail(f"{tool} does not exist; --os names the DesktopOS checkout")
 
     for architecture in architectures(options):
-        suffix = "-production" if options.build == "production" else ""
-        image = Path(options.image or Path(options.os) / f"build-{architecture}{suffix}" / "Data.img")
+        image = Path(options.image or Path(options.os) / "out" / architecture / options.mode / "Data.img")
         if not image.is_file():
             fail(f"{image} does not exist; build the OS, or name an image with --image")
         # Writing an image a running machine has open corrupts the volume the machine is writing too.
@@ -1051,10 +1048,12 @@ def main() -> int:
         parsed.add_argument("--all", action="store_true", help="every port")
         parsed.add_argument("--arch", default="aarch64", choices=(*ARCHITECTURES, "all"))
         parsed.add_argument("--os", default=str(ROOT.parent / "DesktopOS"), help="the DesktopOS checkout")
-        parsed.add_argument("--build", default="production", choices=("production", "test"), help="which OS build")
-        parsed.add_argument("--sdk", help="an SDK directory, in place of the one --os and --build name")
+        parsed.add_argument("--sdk", help="an SDK directory, in place of the one --os names")
         if command == "install":
-            parsed.add_argument("--image", help="the image to write, in place of the OS build's Data.img")
+            parsed.add_argument(
+                "--mode", default="production", choices=("production", "test"), help="whose data volume to write"
+            )
+            parsed.add_argument("--image", help="the image to write, in place of the mode's Data.img")
             parsed.add_argument(
                 "--entry",
                 nargs=2,

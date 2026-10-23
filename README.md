@@ -53,9 +53,9 @@ git submodule update --init
 ./ports.py test doom                       # build, then run the port's checks on this machine
 ```
 
-The SDK comes from `../DesktopOS/build-<arch>-production/sdk`; `--os` names another
-checkout, `--build test` the test build's SDK, and `--sdk` an SDK directory directly.
-Export one in the OS checkout with `ninja -C build-aarch64-production sdk`.
+The SDK comes from `../DesktopOS/out/<arch>/sdk`, which the OS build writes, the same for
+both of its modes; `--os` names another checkout, and `--sdk` an SDK directory directly.
+Export one in the OS checkout with `ninja -C build/aarch64 sdk`.
 
 Each build first copies the upstream into `build/source/<port>` and applies the patches
 with `git apply`, rewriting only files whose contents changed, so an incremental build
@@ -76,9 +76,10 @@ volume it runs by path. For a QEMU run, with the machine stopped:
 ./ports.py install doom --entry /Home/Doom/doom1.wad doom1.wad
 ```
 
-`install` takes the same options as `build`, and writes the data volume image of the OS
-build whose SDK it used, `../DesktopOS/build-<arch>-production/Data.img` by default, or
-the one `--image` names. On that volume, which is `/User`, it removes the bundle's old
+`install` takes the same options as `build`, and writes a data volume image of the OS
+build whose SDK it used: by default the production media's,
+`../DesktopOS/out/<arch>/production/Data.img`, `--mode test` the test media's, or the one
+`--image` names. On that volume, which is `/User`, it removes the bundle's old
 copy from `/Apps` and places the new one, keeping everything else; `--entry` adds a file
 of the port's own, such as game data. It refuses an image another process has open.
 A volume the bundles no longer fit is grown, with room to spare, and the image stays
