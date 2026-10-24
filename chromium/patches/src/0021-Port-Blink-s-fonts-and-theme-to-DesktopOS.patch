@@ -3,48 +3,67 @@ From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:47:52 -0400
 Subject: [PATCH 21/30] Port Blink's fonts and theme to DesktopOS
 
-Skia finds fonts with its directory font manager over /Desktop/Fonts,
-and Blink and gfx take them through Skia alone, as on Fuchsia: Blink's
-font cache, metrics and platform data take Fuchsia's paths, and gfx
-uses Skia's fallback and render parameters. The layout theme is
-Fuchsia's, which is Blink's default. Blink reads a thread's stack
-bounds through pthread_getattr_np, and navigator.platform is empty.
-Blink's test support leaves out the fuzzed data provider, whose
-headers the SDK's clang does not install.
+Skia finds fonts with the OS's own font manager, compiled against this
+Skia from the source the SDK exports in share/skia: the person's fonts
+in /User/Fonts, then the system's in /Desktop/Fonts, with the aliases
+that give Arial, Times New Roman and Courier New their metric-compatible
+stand-ins and fallback that follows the page's language. Its typefaces
+are FreeType's, as in the OS's own Skia, so Chromium's FreeType keeps
+COLR color layers on DesktopOS for the system's COLRv1 emoji, which
+Chromium otherwise draws with Fontations. Blink and gfx
+take fonts through Skia alone, as on Fuchsia: Blink's font cache,
+metrics and platform data take Fuchsia's paths, and gfx uses Skia's
+fallback and render parameters. The layout theme is Fuchsia's, which is
+Blink's default. Blink reads a thread's stack bounds through
+pthread_getattr_np, and navigator.platform is empty. Blink's test
+support leaves out the fuzzed data provider, whose headers the SDK's
+clang does not install.
 ---
- skia/BUILD.gn                                            | 6 ++++++
- skia/ext/font_utils.cc                                   | 9 +++++++++
- .../renderer/core/execution_context/navigator_base.cc    | 2 +-
- third_party/blink/renderer/core/layout/build.gni         | 3 ++-
- third_party/blink/renderer/platform/BUILD.gn             | 8 +++++---
- third_party/blink/renderer/platform/fonts/font_cache.cc  | 2 +-
- .../blink/renderer/platform/fonts/font_metrics.cc        | 6 +++---
- .../blink/renderer/platform/fonts/font_platform_data.cc  | 5 +++--
- .../renderer/platform/fonts/skia/font_cache_skia.cc      | 3 ++-
- .../renderer/platform/fonts/skia/sktypeface_factory.cc   | 6 +++---
- third_party/blink/renderer/platform/wtf/stack_util.cc    | 7 ++++---
- ui/gfx/BUILD.gn                                          | 5 +++--
- 12 files changed, 42 insertions(+), 20 deletions(-)
+ skia/BUILD.gn                                          | 10 ++++++++++
+ skia/ext/font_utils.cc                                 | 10 ++++++++++
+ .../renderer/core/execution_context/navigator_base.cc  |  2 +-
+ third_party/blink/renderer/core/layout/build.gni       |  3 ++-
+ third_party/blink/renderer/platform/BUILD.gn           |  8 +++++---
+ .../blink/renderer/platform/fonts/font_cache.cc        |  2 +-
+ .../blink/renderer/platform/fonts/font_metrics.cc      |  6 +++---
+ .../renderer/platform/fonts/font_platform_data.cc      |  5 +++--
+ .../renderer/platform/fonts/skia/font_cache_skia.cc    |  3 ++-
+ .../renderer/platform/fonts/skia/sktypeface_factory.cc |  6 +++---
+ third_party/blink/renderer/platform/wtf/stack_util.cc  |  7 ++++---
+ third_party/freetype/BUILD.gn                          |  7 +++++++
+ ui/gfx/BUILD.gn                                        |  5 +++--
+ 13 files changed, 54 insertions(+), 20 deletions(-)
 
 diff --git a/skia/BUILD.gn b/skia/BUILD.gn
-index ef4a697c98..1d41ad3c71 100644
+index ef4a697c98..659f366bc0 100644
 --- a/skia/BUILD.gn
 +++ b/skia/BUILD.gn
-@@ -476,6 +476,12 @@ component("skia") {
+@@ -5,6 +5,7 @@
+ import("//build/buildflag_header.gni")
+ import("//build/config/avx512.gni")
+ import("//build/config/compiler/compiler.gni")
++import("//build/config/desktopos/config.gni")
+ import("//build/config/features.gni")
+ import("//build/config/freetype/freetype.gni")
+ import("//build/config/rust.gni")
+@@ -476,6 +477,15 @@ component("skia") {
      sources += skia_ports_fontmgr_android_ndk_sources
    }
  
 +  if (is_desktopos) {
-+    # The system's fonts are files in one directory; see font_utils.cc.
-+    public += skia_ports_fontmgr_directory_public
-+    sources += skia_ports_fontmgr_directory_sources
++    # The OS's own font manager, whose source its SDK exports, compiled against
++    # this Skia; see font_utils.cc. Its header is ahead of the SDK's, which
++    # belongs with the OS's own Skia.
++    sources += [ "$desktopos_sdk/share/skia/fonts.cpp" ]
++    include_dirs = [ "$desktopos_sdk/share/skia/include" ]
++    deps += [ "//third_party/icu:icuuc" ]
 +  }
 +
    if (is_fuchsia) {
      public += skia_ports_fontmgr_fuchsia_public
      sources += skia_ports_fontmgr_fuchsia_sources
 diff --git a/skia/ext/font_utils.cc b/skia/ext/font_utils.cc
-index eeea5dd2d1..0d87796669 100644
+index eeea5dd2d1..5fd2607925 100644
 --- a/skia/ext/font_utils.cc
 +++ b/skia/ext/font_utils.cc
 @@ -30,6 +30,10 @@
@@ -52,21 +71,22 @@ index eeea5dd2d1..0d87796669 100644
  #endif
  
 +#if BUILDFLAG(IS_DESKTOPOS)
-+#include "third_party/skia/include/ports/SkFontMgr_directory.h"
++#include <skia/fonts.h>
 +#endif
 +
  #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
  #include "third_party/skia/include/ports/SkFontConfigInterface.h"
  #include "third_party/skia/include/ports/SkFontMgr_FontConfigInterface.h"
-@@ -100,6 +104,11 @@ static sk_sp<SkFontMgr> fontmgr_factory() {
+@@ -100,6 +104,12 @@ static sk_sp<SkFontMgr> fontmgr_factory() {
                                 SkFontScanner_Make_Fontations());
  #elif BUILDFLAG(IS_WIN)
    return SkFontMgr_New_DirectWrite();
 +#elif BUILDFLAG(IS_DESKTOPOS)
-+  // The system's fonts. The OS's own font manager also reads the person's
-+  // fonts in /User/Fonts, which replace the system's of the same family and
-+  // style; this one does not.
-+  return SkFontMgr_New_Custom_Directory("/Desktop/Fonts/");
++  // The OS's own font manager (its ports/skia/README.md#text): the person's
++  // fonts, which replace the system's of the same family and style, then the
++  // system's, with the aliases that give Arial, Times New Roman and the other
++  // families pages ask for, and fallback that follows the page's language.
++  return desktop::skia::makeFontManager({"/User/Fonts", "/Desktop/Fonts"});
  #elif defined(SK_FONTMGR_FREETYPE_EMPTY_AVAILABLE)
    return SkFontMgr_New_Custom_Empty();
  #else
@@ -260,6 +280,24 @@ index 9dcb1221db..eb02c7403b 100644
    pthread_attr_t attr;
    int error;
  #if BUILDFLAG(IS_FREEBSD)
+diff --git a/third_party/freetype/BUILD.gn b/third_party/freetype/BUILD.gn
+index e0b25f8b93..9e8e054e60 100644
+--- a/third_party/freetype/BUILD.gn
++++ b/third_party/freetype/BUILD.gn
+@@ -42,6 +42,13 @@ config("freetype_component_config") {
+   if (!is_component_build) {
+     defines += [ "CHROMIUM_RESTRICT_VISIBILITY" ]
+   }
++
++  if (is_desktopos) {
++    # DesktopOS's font manager opens fonts with FreeType rather than
++    # Fontations, as the OS's own Skia does, so FreeType draws the system's
++    # COLRv1 emoji. Skia sees this too, through TT_SUPPORT_COLRV1.
++    defines += [ "TT_CONFIG_OPTION_COLOR_LAYERS" ]
++  }
+ }
+ 
+ config("freetype_config") {
 diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
 index 9da1b20464..b8ff2f5a72 100644
 --- a/ui/gfx/BUILD.gn

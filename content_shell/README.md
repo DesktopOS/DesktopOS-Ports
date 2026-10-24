@@ -61,6 +61,7 @@ that logged clicks and wheel events, with every event logged to the console.
 | Native window, one process | `--single-process --disable-gpu --no-sandbox` | The page in a tiled window, its title as the caption, laid out again as the window resized (1274×905 logical pixels at scale 2). Clicks, wheel steps and typing in the field reached the page once it was clicked. |
 | Native window, several processes | `--in-process-gpu --disable-gpu --no-sandbox` | Five `ContentShell` processes: the browser, a renderer and three helpers. The page took typing from the start ("Typed at once." in the autofocused field), and clicks and wheel steps. Super+Enter made the window full screen, and the page logged a resize to 1280×960 and back to 1274×905 when it returned. |
 | From the launcher, and from Terminal | none | Content Shell started from the launcher with four processes. The local page rendered as above, and `https://example.com/` fully, with its Arabic and Cyrillic text; its Chinese line came out as missing-glyph boxes, since no installed font has those characters. |
+| Fonts, from Terminal | none | Against DesktopOS `19b00bd7`: a local page set in Times New Roman, Arial and Courier New, the generic families and Noto Sans at weights 300 to 900, drew in Tinos, Arimo, Cousine and Noto Sans with real bold and italic faces. 直 in spans marked `ja`, `zh-Hans`, `zh-Hant`, `zh-HK` and `ko` took the regional faces, and Japanese, Chinese, Korean, Hebrew, Arabic (joined), Devanagari, Thai, Tamil, Bengali, Armenian, Georgian and Ethiopic text, symbols, a color emoji and a MathML fraction all drew. |
 | Media, and Google, from Terminal | none | Against DesktopOS `32ed4a07`, with the system's libraries: a WebP image (libwebp), an animated AVIF (dav1d, through CrabbyAvif), an AV1 WebM video playing (dav1d), its frame drawn into a canvas and read back, and an Opus WebM decoded by WebAudio (opus; two channels, 2.73 s). `https://www.google.com/` rendered whole. Chromium offered `gzip, deflate, br, zstd` and Google answered with gzip, so brotli and zstd were not exercised over the network. |
 
 The first three runs passed `--disable-gpu`, `--in-process-gpu` and `--no-sandbox` by hand. The
@@ -99,8 +100,14 @@ DesktopOS is like it and Linux where it is a Unix:
   Chromium's (arrow, text, busy and four resize cursors), or pictures for custom ones.
 - **Processes.** There is no fork, so no zygote: each child is the program launched afresh with
   `posix_spawn`, the Mojo endpoint and shared files mapped to Chromium's global descriptors.
-- **Fonts** come from Skia's directory font manager over `/Desktop/Fonts`, and Blink and gfx take
-  them through Skia alone, as on Fuchsia.
+- **Fonts** come from the OS's own font manager ([its Skia port](../../DesktopOS/ports/skia/README.md#text)),
+  compiled against Chromium's Skia from the SDK's `share/skia/fonts.cpp`: the person's fonts in
+  `/User/Fonts`, then the system's in `/Desktop/Fonts`. Its aliases give Times New Roman, Arial
+  and Courier New, Chromium's defaults for the generic families, to Tinos, Arimo and Cousine, and
+  its fallback follows the page's language, so Han characters take the forms of the language the
+  page declares. Its typefaces are FreeType's rather than Fontations', so Chromium's FreeType keeps
+  COLR color layers for the system's COLRv1 emoji. Blink and gfx take fonts through Skia alone, as
+  on Fuchsia.
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
   against the Chrome Root Store alone, and network changes are not followed.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are the system's, in
@@ -126,9 +133,9 @@ DesktopOS is like it and Linux where it is a Unix:
 - **No Crubit.** Web Bundles fail to parse, fonts with Incremental Font Transfer patch maps are
   not patched, and CBOR is parsed in C++. Building with Chromium's Rust toolchain, with a standard
   library built from source, would bring these back; the port has not tried it.
-- **Fonts.** The person's own fonts in `/User/Fonts` are not read, and the generic families are
-  not mapped onto the installed fonts: `sans-serif` comes out in a monospaced font. No installed
-font covers Chinese, Japanese or Korean.
+- **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
+  Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
+  Skia's emboldened outline.
 - **Desktop integration.** No clipboard shared with other programs, no drag and drop, no file
   dialogs, no dead keys or input methods, and no hand cursor, which the Cursors icon set lacks.
 - **Audio** plays to nothing, and capture is silence: there is no Chromium backend over the
