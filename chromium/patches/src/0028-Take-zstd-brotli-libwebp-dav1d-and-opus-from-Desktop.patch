@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 08:21:22 -0400
+Subject: [PATCH 28/30] Take zstd, brotli, libwebp, dav1d and opus from
+ DesktopOS
+
+DesktopOS has these as system libraries, which its SDK exports with
+their upstream pkg-config packages. use_system_<library>, true for the
+DesktopOS target, makes each one's BUILD.gn define the targets
+//build/linux/unbundle has for it, as Linux distributions build
+Chromium; otherwise it defines Chromium's own. Host tools, the brotli
+compressor among them, keep Chromium's copies.
+
+pkg-config is the SDK's desktop-pkg-config, which finds the SDK's
+packages, and the pkg-config wrapper runs a pkg-config named with -p on
+any build machine, where it used to answer nothing anywhere but Linux.
+---
+ build/config/desktopos/config.gni | 10 ++++++
+ build/config/linux/pkg-config.py  |  5 +--
+ build/config/linux/pkg_config.gni | 10 ++++--
+ third_party/brotli/BUILD.gn       | 38 ++++++++++++++++++++
+ third_party/dav1d/BUILD.gn        | 41 +++++++++++++++++++++
+ third_party/libwebp/BUILD.gn      | 59 +++++++++++++++++++++++++++++++
+ third_party/opus/BUILD.gn         | 46 ++++++++++++++++++++++++
+ third_party/zstd/BUILD.gn         | 31 ++++++++++++++++
+ 8 files changed, 236 insertions(+), 4 deletions(-)
+
+diff --git a/build/config/desktopos/config.gni b/build/config/desktopos/config.gni
+index 62fa8b1f4c..cd21d56a89 100644
+--- a/build/config/desktopos/config.gni
++++ b/build/config/desktopos/config.gni
+@@ -14,6 +14,16 @@ declare_args() {
+ 
+   # The major version of that clang, which names its resource directory.
+   desktopos_clang_version = ""
++
++  # The libraries DesktopOS has as system libraries, which the SDK exports with
++  # their upstream pkg-config packages. Each one's BUILD.gn then defines the
++  # targets //build/linux/unbundle has for it, as Linux distributions build
++  # Chromium. Host tools keep Chromium's copies.
++  use_system_brotli = is_desktopos
++  use_system_dav1d = is_desktopos
++  use_system_libwebp = is_desktopos
++  use_system_opus = is_desktopos
++  use_system_zstd = is_desktopos
+ }
+ 
+ if (current_cpu == "x64") {
+diff --git a/build/config/linux/pkg-config.py b/build/config/linux/pkg-config.py
+index 0f3ab4a2fc..8ae1482c02 100755
+--- a/build/config/linux/pkg-config.py
++++ b/build/config/linux/pkg-config.py
+@@ -144,8 +144,9 @@ def main():
+ 
+     # If this is run on non-Linux platforms, just return nothing and indicate
+     # success. This allows us to "kind of emulate" a Linux build from other
+-    # platforms.
+-    if "linux" not in sys.platform:
++    # platforms. A pkg-config named with -p, such as a cross SDK's own, runs on
++    # its build machine, whatever that is.
++    if "linux" not in sys.platform and options.pkg_config == 'pkg-config':
+         if options.dridriverdir or options.libdir:
+             sys.stdout.write("")
+             return 0
+diff --git a/build/config/linux/pkg_config.gni b/build/config/linux/pkg_config.gni
+index d637bd04af..b25da2161a 100644
+--- a/build/config/linux/pkg_config.gni
++++ b/build/config/linux/pkg_config.gni
+@@ -3,6 +3,7 @@
+ # found in the LICENSE file.
+ 
+ import("//build/config/compute_inputs_for_analyze.gni")
++import("//build/config/desktopos/config.gni")
+ import("//build/config/gclient_args.gni")
+ import("//build/config/sysroot.gni")
+ import("//build/toolchain/rbe.gni")
+@@ -32,8 +33,13 @@ declare_args() {
+   # pkg-config directly. Wrappers like this are common in cross-compilation
+   # environments.
+   # Leaving it blank defaults to searching PATH for 'pkg-config' and relying on
+-  # the sysroot mechanism to find the right .pc files.
+-  pkg_config = ""
++  # the sysroot mechanism to find the right .pc files. DesktopOS's SDK has one
++  # that finds its packages.
++  if (is_desktopos) {
++    pkg_config = "$desktopos_sdk/bin/desktop-pkg-config"
++  } else {
++    pkg_config = ""
++  }
+ 
+   # A optional pkg-config wrapper to use for tools built on the host.
+   host_pkg_config = ""
+diff --git a/third_party/brotli/BUILD.gn b/third_party/brotli/BUILD.gn
+index 02237cc333..b73d8d3274 100644
+--- a/third_party/brotli/BUILD.gn
++++ b/third_party/brotli/BUILD.gn
+@@ -13,6 +13,43 @@ if (is_win) {
+   import("//build/config/win/visual_studio_version.gni")
+ }
+ 
++# DesktopOS takes brotli from the system, as Linux distributions do: the targets
++# //build/linux/unbundle/brotli.gn defines, over the SDK's package.
++import("//build/config/desktopos/config.gni")
++if (use_system_brotli) {
++import("//build/config/linux/pkg_config.gni")
++import("//build/shim_headers.gni")
++
++pkg_config("system_brotli_dec") {
++  packages = [ "libbrotlidec" ]
++}
++
++pkg_config("system_brotli_enc") {
++  packages = [ "libbrotlienc" ]
++}
++
++shim_headers("brotli_shim") {
++  root_path = "include"
++  headers = [
++    "brotli/decode.h",
++    "brotli/encode.h",
++    "brotli/port.h",
++    "brotli/shared_dictionary.h",
++    "brotli/types.h",
++  ]
++}
++
++source_set("dec") {
++  deps = [ ":brotli_shim" ]
++  public_configs = [ ":system_brotli_dec" ]
++}
++
++source_set("enc") {
++  deps = [ ":brotli_shim" ]
++  public_configs = [ ":system_brotli_enc" ]
++}
++} else {
++
+ config("brotli_defines") {
+   # By default, brotli depends on undefined behavior, but setting
+   # BROTLI_BUILD_PORTABLE should result in a build which does not.
+@@ -239,3 +276,4 @@ if (build_with_chromium) {
+     libfuzzer_options = [ "max_len=1280" ]
+   }
+ }
++}  # use_system_brotli
+diff --git a/third_party/dav1d/BUILD.gn b/third_party/dav1d/BUILD.gn
+index d75d823713..d5d233015e 100644
+--- a/third_party/dav1d/BUILD.gn
++++ b/third_party/dav1d/BUILD.gn
+@@ -8,6 +8,46 @@ import("//build/config/compiler/compiler.gni")
+ import("//build/config/sanitizers/sanitizers.gni")
+ import("//third_party/nasm/nasm_assemble.gni")
+ 
++# DesktopOS takes dav1d from the system, as Linux distributions do: the targets
++# //build/linux/unbundle/dav1d.gn defines, over the SDK's package.
++import("//build/config/desktopos/config.gni")
++if (use_system_dav1d) {
++import("//build/config/linux/pkg_config.gni")
++import("//build/shim_headers.gni")
++
++pkg_config("system_dav1d") {
++  packages = [ "dav1d" ]
++}
++
++shim_headers("dav1d_shim") {
++  root_path = "libdav1d/include"
++  headers = [
++    "dav1d/common.h",
++    "dav1d/data.h",
++    "dav1d/dav1d.h",
++    "dav1d/headers.h",
++    "dav1d/picture.h",
++    "dav1d/version.h",
++  ]
++}
++
++source_set("dav1d") {
++  deps = [ ":dav1d_shim" ]
++  public_configs = [ ":system_dav1d" ]
++}
++
++group("dav1d_headers") {
++  public_deps = [ ":dav1d_shim" ]
++}
++
++config("dav1d_config") {
++  configs = [
++    ":system_dav1d",
++    ":dav1d_shim_config",
++  ]
++}
++} else {
++
+ # MemorySanitizer can't handle assembly, https://crbug.com/928357.
+ enable_nasm = (current_cpu == "x86" || current_cpu == "x64") && !is_msan
+ 
+@@ -319,3 +359,4 @@ static_library("dav1d") {
+     deps += [ ":dav1d_riscv" ]
+   }
+ }
++}  # use_system_dav1d
+diff --git a/third_party/libwebp/BUILD.gn b/third_party/libwebp/BUILD.gn
+index a2f2828741..3dbdab79ab 100644
+--- a/third_party/libwebp/BUILD.gn
++++ b/third_party/libwebp/BUILD.gn
+@@ -11,6 +11,64 @@ import("//build/config/arm.gni")
+ import("//build/config/sanitizers/sanitizers.gni")
+ import("//testing/libfuzzer/fuzzer_test.gni")
+ 
++# DesktopOS takes libwebp from the system, as Linux distributions do: the targets
++# //build/linux/unbundle/libwebp.gn defines, over the SDK's package.
++import("//build/config/desktopos/config.gni")
++if (use_system_libwebp) {
++# The file restricts its targets to itself; these are what the rest of Chromium uses.
++visibility = []
++visibility = [ "*" ]
++
++import("//build/config/linux/pkg_config.gni")
++import("//build/shim_headers.gni")
++
++pkg_config("system_libwebp") {
++  packages = [
++    "libwebp",
++    "libwebpdemux",
++    "libwebpmux",
++  ]
++}
++
++pkg_config("system_libsharpyuv") {
++  packages = [ "libsharpyuv" ]
++}
++
++shim_headers("libwebp_shim") {
++  root_path = "src/src"
++  headers = [
++    "webp/decode.h",
++    "webp/demux.h",
++    "webp/encode.h",
++    "webp/mux.h",
++    "webp/mux_types.h",
++    "webp/types.h",
++  ]
++}
++
++shim_headers("libsharpyuv_shim") {
++  root_path = "src"
++  headers = [
++    "sharpyuv/sharpyuv.h",
++    "sharpyuv/sharpyuv_csp.h",
++  ]
++}
++
++source_set("libwebp_webp") {
++  deps = [ ":libwebp_shim" ]
++  public_configs = [ ":system_libwebp" ]
++}
++
++source_set("libwebp_sharpyuv") {
++  deps = [ ":libsharpyuv_shim" ]
++  public_configs = [ ":system_libsharpyuv" ]
++}
++
++group("libwebp") {
++  deps = [ ":libwebp_webp" ]
++}
++} else {
++
+ # Public configuration exported to users of the libwebp targets.
+ config("libwebp_public_config") {
+   visibility += allowed_visibility
+@@ -871,3 +929,4 @@ test("libwebp_huffman_fuzzer") {
+   ]
+   configs += [ ":libwebp_config" ]
+ }
++}  # use_system_libwebp
+diff --git a/third_party/opus/BUILD.gn b/third_party/opus/BUILD.gn
+index 9b1fb42edc..5515b74f74 100644
+--- a/third_party/opus/BUILD.gn
++++ b/third_party/opus/BUILD.gn
+@@ -5,6 +5,51 @@
+ import("//build/config/arm.gni")
+ import("//testing/test.gni")
+ 
++# DesktopOS takes opus from the system, as Linux distributions do: the targets
++# //build/linux/unbundle/opus.gn defines, over the SDK's package.
++import("//build/config/desktopos/config.gni")
++if (use_system_opus) {
++import("//build/config/linux/pkg_config.gni")
++import("//build/shim_headers.gni")
++
++pkg_config("opus_config") {
++  packages = [ "opus" ]
++}
++
++shim_headers("opus_shim") {
++  root_path = "src/include"
++  headers = [
++    "opus.h",
++    "opus_defines.h",
++    "opus_multistream.h",
++    "opus_types.h",
++  ]
++}
++
++source_set("opus") {
++  deps = [ ":opus_shim" ]
++  public_configs = [ ":opus_config" ]
++}
++
++source_set("opus_compare") {
++}
++
++source_set("opus_demo") {
++}
++
++source_set("test_opus_api") {
++}
++
++source_set("test_opus_decode") {
++}
++
++source_set("test_opus_encode") {
++}
++
++source_set("test_opus_padding") {
++}
++} else {
++
+ # If ARM optimizations shall be used to accelerate performance.
+ use_opus_arm_optimization = current_cpu == "arm" || current_cpu == "arm64"
+ 
+@@ -568,3 +613,4 @@ if (build_with_chromium) {
+     }
+   }
+ }
++}  # use_system_opus
+diff --git a/third_party/zstd/BUILD.gn b/third_party/zstd/BUILD.gn
+index f1fbe7fe41..64d2e02ece 100644
+--- a/third_party/zstd/BUILD.gn
++++ b/third_party/zstd/BUILD.gn
+@@ -4,6 +4,36 @@
+ 
+ import("//build/config/chrome_build.gni")
+ 
++# DesktopOS takes zstd from the system, as Linux distributions do: the targets
++# //build/linux/unbundle/zstd.gn defines, over the SDK's package.
++import("//build/config/desktopos/config.gni")
++if (use_system_zstd) {
++import("//build/config/linux/pkg_config.gni")
++import("//build/shim_headers.gni")
++
++pkg_config("system_zstd") {
++  packages = [ "libzstd" ]
++}
++
++shim_headers("zstd_headers") {
++  root_path = "src/lib"
++  headers = [
++    "zstd.h",
++    "zstd_errors.h",
++  ]
++}
++
++source_set("compress") {
++  public_configs = [ ":system_zstd" ]
++  public_deps = [ ":zstd_headers" ]
++}
++
++source_set("decompress") {
++  public_configs = [ ":system_zstd" ]
++  public_deps = [ ":zstd_headers" ]
++}
++} else {
++
+ config("zstd_internal_config") {
+   if (!is_debug) {
+     # Build code using -O3.
+@@ -181,3 +211,4 @@ source_set("compress") {
+     ":headers",
+   ]
+ }
++}  # use_system_zstd

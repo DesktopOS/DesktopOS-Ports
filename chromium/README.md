@@ -177,7 +177,7 @@ handle. The tests' source and generated data roots are the directory the program
 (`base_paths_posix.cc`). The vendored `small_ctor` crate runs its constructors on DesktopOS as
 on Linux, which is how the Rust tests in `base_unittests` register with gtest.
 
-Three choices shape the whole checkout:
+Four choices shape the whole checkout:
 
 - **The SDK's libc++** keeps its default, stable ABI, where Chromium's uses version 2. Code that
   takes `std::string_view`'s iterators for `std::string`'s, or a `std::vector<bool>`'s elements
@@ -191,6 +191,14 @@ Three choices shape the whole checkout:
   module, rather than Chromium's vendored copy (`0024`).
 - **aarch64's extension checks** in zlib, BoringSSL, libvpx and libaom read the auxiliary vector
   as on Linux, since the kernel gives `AT_HWCAP` and `AT_HWCAP2` in Linux's encoding.
+- **System libraries.** zstd, brotli, libwebp, dav1d and opus are DesktopOS system libraries,
+  which the SDK exports with their upstream pkg-config packages, so Chromium links those rather
+  than building its own copies, as Linux distributions build it (`0028`). `use_system_zstd` and
+  its four siblings, true for the DesktopOS target, make each library's `BUILD.gn` define the
+  targets `//build/linux/unbundle` has for it, over the SDK's package, which `pkg_config` finds
+  through the SDK's `desktop-pkg-config`. Host tools keep Chromium's copies. The versions are the
+  system's releases rather than the revisions Chromium pins, and a fix to one of them reaches
+  Chromium through the system rather than through a Chromium update.
 
 The content layer and the native Ozone platform are described with the
 [content_shell](../content_shell/README.md#how-it-is-ported) port.

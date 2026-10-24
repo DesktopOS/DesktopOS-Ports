@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:37:29 -0400
-Subject: [PATCH 17/27] Build without Crubit when Rust has no C++ API
+Subject: [PATCH 17/30] Build without Crubit when Rust has no C++ API
 
 C++ calls Rust through Crubit's cpp_api_from_rust bindings in CBOR,
 Web Bundles and Blink's font checks, and that needs Chromium's own Rust

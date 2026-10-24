@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 21 Oct 2026 21:25:45 -0400
-Subject: [PATCH 01/27] Add DesktopOS as a target
+Subject: [PATCH 01/30] Add DesktopOS as a target
 
 A desktopos OS (is_desktopos, BUILDFLAG(IS_DESKTOPOS)) and toolchain that
 compiles and links with the DesktopOS SDK's clang against the SDK as

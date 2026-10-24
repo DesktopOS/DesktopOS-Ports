@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 15:32:52 -0400
+Subject: [PATCH 3/3] Lend V8's reservations to DesktopOS's C library
+
+Each reservation CreateAddressSpaceReservation makes is lent to the C
+library, through a duplicate of the handle V8 keeps, so code managing
+memory inside it with mprotect, madvise and mmap reaches it with V8's
+rights there: PartitionAlloc commits the ArrayBuffer pool Chromium
+places in the sandbox that way, and without the loan every renderer
+that made an ArrayBuffer stopped as out of memory. The sandbox's handle
+has no kExecute, so neither does the library's. A reservation is taken
+back before it is freed.
+---
+ src/base/platform/platform-desktopos.cc | 19 ++++++++++++++++++-
+ 1 file changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/src/base/platform/platform-desktopos.cc b/src/base/platform/platform-desktopos.cc
+index e8c411c2..740d466e 100644
+--- a/src/base/platform/platform-desktopos.cc
++++ b/src/base/platform/platform-desktopos.cc
+@@ -13,7 +13,13 @@
+ // reservation it is in, as operations on Zircon's root VMAR reach into its
+ // children. Memory in none of them is the C library's, which mmap placed, and
+ // goes back to it.
++//
++// Each reservation CreateAddressSpaceReservation makes is also lent to the C
++// library, through a handle with the rights V8's own has, so code that manages
++// memory inside one with mprotect, madvise and mmap, as PartitionAlloc does in
++// the pool Chromium places in the sandbox for ArrayBuffers, reaches it.
+ 
++#include <base/memory.h>
+ #include <base/system/handle.h>
+ #include <base/system/pageset.h>
+ #include <base/system/vmar.h>
+@@ -400,6 +406,14 @@ std::optional<AddressSpaceReservation> OS::CreateAddressSpaceReservation(
+     }
+   }
+   Label(vmar, start, "v8-reservation");
++  desktop::Handle lent;
++  if (Succeeded(desktop::base::handleDuplicate(vmar, desktop::kSameRights,
++                                               &lent))) {
++    VmarHandle lent_vmar(static_cast<uint64_t>(lent));
++    if (!Succeeded(desktop::base::lendReservation(lent_vmar, start, size))) {
++      desktop::base::handleClose(lent);
++    }
++  }
+   Reservation reservation = Record(start, size, vmar);
+   return AddressSpaceReservation(reinterpret_cast<void*>(reservation.start),
+                                  size, reservation.vmar);
+@@ -418,7 +432,10 @@ void OS::FreeAddressSpaceReservation(AddressSpaceReservation reservation) {
+       }
+     }
+   }
+-  // Closing the handle frees everything in the reservation.
++  // The C library's handle goes first, so closing this one frees everything in
++  // the reservation.
++  desktop::base::returnReservation(
++      reinterpret_cast<uintptr_t>(reservation.base()));
+   CHECK(Succeeded(desktop::base::handleClose(desktop::Handle(reservation.vmar_))));
+ }
+ 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 21 Oct 2026 23:28:29 -0400
-Subject: [PATCH 2/2] Enable the WebAssembly trap handler on DesktopOS x86_64
+Subject: [PATCH 2/3] Enable the WebAssembly trap handler on DesktopOS x86_64
 
 DesktopOS's C library delivers hardware faults to sigaction handlers with
 Linux's siginfo_t and ucontext_t, and resumes the thread with the context

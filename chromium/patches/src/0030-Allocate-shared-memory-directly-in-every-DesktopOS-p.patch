@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 14:16:54 -0400
+Subject: [PATCH 30/30] Allocate shared memory directly in every DesktopOS
+ process
+
+A child with a sandbox, as every renderer launched without --no-sandbox
+has, sent each shared memory allocation to Mojo's broker, which is how a
+Linux process under seccomp gets shared memory. DesktopOS starts no
+such broker, so the allocation failed, and with it shared images and
+media in the renderer. A DesktopOS process makes its own pagesets
+whatever its sandbox, so it allocates directly, as on Fuchsia and
+Apple systems.
+---
+ content/app/initialize_mojo_core.cc                 | 9 ++++++---
+ mojo/core/ipcz_driver/base_shared_memory_service.cc | 6 ++++--
+ 2 files changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/content/app/initialize_mojo_core.cc b/content/app/initialize_mojo_core.cc
+index d0e2163a06..88f3ede56e 100644
+--- a/content/app/initialize_mojo_core.cc
++++ b/content/app/initialize_mojo_core.cc
+@@ -80,8 +80,10 @@ void InitializeMojoCore() {
+   //
+   // Note #2: some platforms can directly allocated shared memory in a
+   // sandboxed process. The defines below must be in sync with the
+-  // implementation of mojo::NodeController::CreateSharedBuffer().
+-#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_ANDROID)
++  // implementation of mojo::NodeController::CreateSharedBuffer(). A DesktopOS
++  // process makes its own pagesets, whatever its sandbox.
++#if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_ANDROID) && \
++    !BUILDFLAG(IS_DESKTOPOS)
+   if (sandbox::policy::IsUnsandboxedSandboxType(
+           sandbox::policy::SandboxTypeFromCommandLine(
+               *base::CommandLine::ForCurrentProcess()))) {
+@@ -98,7 +100,8 @@ void InitializeMojoCore() {
+     // allocate shared memory.
+     mojo::SharedMemoryUtils::InstallBaseHooks();
+   }
+-#endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA)
++#endif  // !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_FUCHSIA) &&
++        // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+ }
+ 
+ }  // namespace content
+diff --git a/mojo/core/ipcz_driver/base_shared_memory_service.cc b/mojo/core/ipcz_driver/base_shared_memory_service.cc
+index 8c9678a2ec..152dee475a 100644
+--- a/mojo/core/ipcz_driver/base_shared_memory_service.cc
++++ b/mojo/core/ipcz_driver/base_shared_memory_service.cc
+@@ -29,8 +29,10 @@
+ #include "mojo/public/cpp/platform/platform_channel_endpoint.h"
+ #include "third_party/ipcz/include/ipcz/ipcz.h"
+ 
+-#define SHARED_MEMORY_SERVICE_REQUIRED() \
+-  BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID)
++// A DesktopOS process makes its own pagesets, whatever its sandbox.
++#define SHARED_MEMORY_SERVICE_REQUIRED()                                \
++  BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID) && \
++      !BUILDFLAG(IS_DESKTOPOS)
+ 
+ namespace mojo::core::ipcz_driver {
+ 

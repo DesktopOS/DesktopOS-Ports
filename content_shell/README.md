@@ -60,11 +60,16 @@ that logged clicks and wheel events, with every event logged to the console.
 | Headless, one process | `--single-process --ozone-platform=headless --ozone-dump-file=… --disable-gpu --no-sandbox` | The page drawn correctly into an 800×600 PNG. |
 | Native window, one process | `--single-process --disable-gpu --no-sandbox` | The page in a tiled window, its title as the caption, laid out again as the window resized (1274×905 logical pixels at scale 2). Clicks, wheel steps and typing in the field reached the page once it was clicked. |
 | Native window, several processes | `--in-process-gpu --disable-gpu --no-sandbox` | Five `ContentShell` processes: the browser, a renderer and three helpers. The page took typing from the start ("Typed at once." in the autofocused field), and clicks and wheel steps. Super+Enter made the window full screen, and the page logged a resize to 1280×960 and back to 1274×905 when it returned. |
-| From the launcher, and from Terminal | none | Content Shell started from the launcher with four processes. With no URL it opens `https://www.google.com/`, whose title arrived but whose page stayed blank for a minute. The local page rendered as above, and `https://example.com/` fully, with its Arabic and Cyrillic text; its Chinese line came out as missing-glyph boxes, since no installed font has those characters. |
+| From the launcher, and from Terminal | none | Content Shell started from the launcher with four processes. The local page rendered as above, and `https://example.com/` fully, with its Arabic and Cyrillic text; its Chinese line came out as missing-glyph boxes, since no installed font has those characters. |
+| Media, and Google, from Terminal | none | Against DesktopOS `32ed4a07`, with the system's libraries: a WebP image (libwebp), an animated AVIF (dav1d, through CrabbyAvif), an AV1 WebM video playing (dav1d), its frame drawn into a canvas and read back, and an Opus WebM decoded by WebAudio (opus; two channels, 2.73 s). `https://www.google.com/` rendered whole. Chromium offered `gzip, deflate, br, zstd` and Google answered with gzip, so brotli and zstd were not exercised over the network. |
 
 The first three runs passed `--disable-gpu`, `--in-process-gpu` and `--no-sandbox` by hand. The
-last ran the shell as the launcher does, which sets the first two itself; it needs no
-`--no-sandbox`, since no child is sandboxed on DesktopOS.
+last two ran the shell as the launcher does, which sets the first two itself. Without
+`--no-sandbox` Chromium counts a renderer as sandboxed, though DesktopOS confines none, and two
+things changed that only a sandboxed renderer met: shared memory is allocated directly, as on
+Fuchsia, rather than through Mojo's broker for Linux's seccomp, and pages that made an ArrayBuffer
+stopped the renderer, which showed as a blank page, until V8 lent its sandbox to the C library
+([how it is ported](#how-it-is-ported)).
 
 Not yet demonstrated, of the milestone: release of shared buffers when a frame or a renderer
 goes away, cleanup after a child crashes, and the x86_64 build.
@@ -98,6 +103,15 @@ DesktopOS is like it and Linux where it is a Unix:
   them through Skia alone, as on Fuchsia.
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
   against the Chrome Root Store alone, and network changes are not followed.
+- **System libraries.** zstd, brotli, libwebp, dav1d and opus are the system's, in
+  `/Desktop/Libraries`, rather than Chromium's copies
+  ([the checkout](../chromium/README.md#how-it-is-ported)), so the bundle runs on DesktopOS
+  `32ed4a07` and later.
+- **Memory.** Every process allocates its shared memory itself, whatever its sandbox, rather than
+  through Mojo's broker. ArrayBuffers live in a PartitionAlloc pool inside V8's sandbox, which
+  PartitionAlloc commits and frees with `mprotect`, `madvise` and `mmap`; V8 lends each reservation
+  it makes to the C library, through a handle without `kExecute` for the sandbox, so those calls
+  reach it ([lent reservations](../../DesktopOS/library/README.md#the-c-library)).
 - **Rust.** Chromium calls some Rust code through Crubit, which needs Chromium's own Rust
   toolchain, where the port builds with the SDK's. Those callers take C++ paths
   ([below](#limitations)).
@@ -120,8 +134,6 @@ font covers Chinese, Japanese or Korean.
 - **Audio** plays to nothing, and capture is silence: there is no Chromium backend over the
   OS's audio service.
 - **Crash reports.** Crashpad has no DesktopOS backend, so the shell has no crash reporter.
-- **Pages from the network** load over HTTP and HTTPS, but Google's home page stays blank once its
-  title arrives. Why has not been looked into.
 
 The log carries two known complaints: Chromium's in-memory LevelDB is given a directory it
 cannot use, and WebRTC has no way to count processors.

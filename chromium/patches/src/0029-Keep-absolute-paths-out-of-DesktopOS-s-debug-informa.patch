@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 10:34:38 -0400
+Subject: [PATCH 29/30] Keep absolute paths out of DesktopOS's debug
+ information
+
+As on Linux, Fuchsia and Android, debug information names the build
+directory as ".", so an object does not depend on where it was built
+and a compiler cache can share it between build directories.
+---
+ build/config/compiler/compiler.gni | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/build/config/compiler/compiler.gni b/build/config/compiler/compiler.gni
+index a312b04c07..3f47311b40 100644
+--- a/build/config/compiler/compiler.gni
++++ b/build/config/compiler/compiler.gni
+@@ -365,7 +365,7 @@ enable_arm_cfi_table = is_android && !is_component_build && current_cpu == "arm"
+ # official builders.
+ strip_absolute_paths_from_debug_symbols_default =
+     is_android || is_fuchsia || (is_win && use_lld) || is_linux ||
+-    is_chromeos || (is_apple && !enable_dsyms)
++    is_chromeos || (is_apple && !enable_dsyms) || is_desktopos
+ 
+ # If the platform uses stripped absolute paths by default, then we don't expose
+ # it as a configuration option. If this is causing problems, please file a bug.
