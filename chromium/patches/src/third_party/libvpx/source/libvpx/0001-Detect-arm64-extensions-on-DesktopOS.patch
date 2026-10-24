@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:52:41 -0400
+Subject: [PATCH] Detect arm64 extensions on DesktopOS
+
+libvpx reads DesktopOS's auxiliary vector as Linux's, since the kernel
+gives AT_HWCAP and AT_HWCAP2 in Linux's encoding.
+---
+ vpx_ports/aarch64_cpudetect.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/vpx_ports/aarch64_cpudetect.c b/vpx_ports/aarch64_cpudetect.c
+index df8e1e2..2d54d33 100644
+--- a/vpx_ports/aarch64_cpudetect.c
++++ b/vpx_ports/aarch64_cpudetect.c
+@@ -120,7 +120,10 @@ static int arm_get_cpu_caps(void) {
+   return flags;
+ }
+ 
+-#elif defined(__linux__)  // end defined(VPX_USE_ANDROID_CPU_FEATURES)
++#elif defined(__linux__) || \
++    defined(__desktopos__)  // end defined(VPX_USE_ANDROID_CPU_FEATURES)
++
++// DesktopOS gives AT_HWCAP and AT_HWCAP2 in Linux's encoding.
+ 
+ #include <sys/auxv.h>
+ 

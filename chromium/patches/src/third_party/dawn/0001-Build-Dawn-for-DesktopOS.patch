@@ -1,0 +1,118 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:52:24 -0400
+Subject: [PATCH] Build Dawn for DesktopOS
+
+DesktopOS is a POSIX platform of its own to Dawn. A program's path is
+the AT_EXECFN its auxiliary vector carries, and a module's, the one
+dladdr reports. SwiftShader, which does not build for DesktopOS, is off
+there, as on Android and iOS.
+---
+ scripts/dawn_features.gni       |  3 ++-
+ src/dawn/common/BUILD.gn        |  2 +-
+ src/dawn/common/SystemUtils.cpp | 17 ++++++++++++++++-
+ src/utils/platform.h            |  8 ++++++++
+ 4 files changed, 27 insertions(+), 3 deletions(-)
+
+diff --git a/scripts/dawn_features.gni b/scripts/dawn_features.gni
+index 9605846a7..029ff57e3 100644
+--- a/scripts/dawn_features.gni
++++ b/scripts/dawn_features.gni
+@@ -87,7 +87,8 @@ if (build_with_chromium) {
+ dawn_is_winuwp = is_win && target_os == "winuwp"
+ dawn_use_windows_ui = is_win
+ 
+-if (is_android || is_ios) {
++# SwiftShader does not build for DesktopOS.
++if (is_android || is_ios || is_desktopos) {
+   dawn_use_swiftshader = false
+ } else {
+   declare_args() {
+diff --git a/src/dawn/common/BUILD.gn b/src/dawn/common/BUILD.gn
+index b940fb13a..f2f244c2c 100644
+--- a/src/dawn/common/BUILD.gn
++++ b/src/dawn/common/BUILD.gn
+@@ -153,7 +153,7 @@ dawn_generator("dawn_gpu_info_gen") {
+ # all of Chromium's OSes so we explicitly make the target visible only on
+ # systems we know Dawn is able to compile on.
+ if (is_win || is_linux || is_chromeos || is_mac || is_fuchsia || is_android ||
+-    is_ios || is_wasm) {
++    is_ios || is_wasm || is_desktopos) {
+   static_library("common") {
+     sources = [
+       "Algebra.h",
+diff --git a/src/dawn/common/SystemUtils.cpp b/src/dawn/common/SystemUtils.cpp
+index 79b728d3d..9a60ad959 100644
+--- a/src/dawn/common/SystemUtils.cpp
++++ b/src/dawn/common/SystemUtils.cpp
+@@ -47,6 +47,11 @@
+ #include <mach-o/dyld.h>
+ 
+ #include <vector>
++#elif DAWN_PLATFORM_IS(DESKTOPOS)
++#include <dlfcn.h>
++#include <limits.h>
++#include <stdlib.h>
++#include <sys/auxv.h>
+ #endif
+ 
+ #include <array>
+@@ -149,6 +154,15 @@ std::optional<std::string> GetExecutablePath() {
+     // UNIMPLEMENTED
+     return {};
+ }
++#elif DAWN_PLATFORM_IS(DESKTOPOS)
++std::optional<std::string> GetExecutablePath() {
++    // The path the loader found the program at.
++    const char* path = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
++    if (path == nullptr) {
++        return {};
++    }
++    return path;
++}
+ #elif DAWN_PLATFORM_IS(EMSCRIPTEN)
+ std::optional<std::string> GetExecutablePath() {
+     return {};
+@@ -169,7 +183,8 @@ std::optional<std::string> GetExecutableDirectory() {
+     return exePath->substr(0, lastPathSepLoc + 1);
+ }
+ 
+-#if DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(MACOS) || DAWN_PLATFORM_IS(IOS)
++#if DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(MACOS) || DAWN_PLATFORM_IS(IOS) || \
++    DAWN_PLATFORM_IS(DESKTOPOS)
+ std::optional<std::string> GetModulePath() {
+     static int placeholderSymbol = 0;
+     Dl_info dlInfo;
+diff --git a/src/utils/platform.h b/src/utils/platform.h
+index 4dd58a487..264998463 100644
+--- a/src/utils/platform.h
++++ b/src/utils/platform.h
+@@ -48,6 +48,7 @@
+ //      - TVOS
+ //      - MACOS
+ //    - FUCHSIA
++//    - DESKTOPOS
+ //    - EMSCRIPTEN
+ #if defined(_WIN32) || defined(_WIN64)
+ #include <winapifamily.h>
+@@ -90,6 +91,10 @@
+ #define DAWN_PLATFORM_IS_FUCHSIA 1
+ #define DAWN_PLATFORM_IS_POSIX 1
+ 
++#elif defined(__desktopos__)
++#define DAWN_PLATFORM_IS_DESKTOPOS 1
++#define DAWN_PLATFORM_IS_POSIX 1
++
+ #elif defined(__EMSCRIPTEN__)
+ #define DAWN_PLATFORM_IS_EMSCRIPTEN 1
+ #define DAWN_PLATFORM_IS_POSIX 1
+@@ -238,6 +243,9 @@ static_assert(sizeof(sizeof(char)) == 4, "Expect sizeof(size_t) == 4");
+ #if !defined(DAWN_PLATFORM_IS_FUCHSIA)
+ #define DAWN_PLATFORM_IS_FUCHSIA 0
+ #endif
++#if !defined(DAWN_PLATFORM_IS_DESKTOPOS)
++#define DAWN_PLATFORM_IS_DESKTOPOS 0
++#endif
+ #if !defined(DAWN_PLATFORM_IS_EMSCRIPTEN)
+ #define DAWN_PLATFORM_IS_EMSCRIPTEN 0
+ #endif

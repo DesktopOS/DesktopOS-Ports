@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:49:03 -0400
+Subject: [PATCH 24/27] Build Rust's libc crate from the SDK's release for
+ DesktopOS
+
+Chromium's vendored libc has no DesktopOS module. The SDK ships the
+crate's release with one, which every Rust program for DesktopOS builds
+with, so the target compiles that copy instead: the vendored file list
+mapped into it, plus DesktopOS's own files.
+---
+ third_party/rust/libc/v0_2/BUILD.gn | 32 +++++++++++++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/third_party/rust/libc/v0_2/BUILD.gn b/third_party/rust/libc/v0_2/BUILD.gn
+index d768fc69e0..9280253622 100644
+--- a/third_party/rust/libc/v0_2/BUILD.gn
++++ b/third_party/rust/libc/v0_2/BUILD.gn
+@@ -6,6 +6,7 @@
+ # tools/crates/gnrt.
+ # Do not edit!
+ 
++import("//build/config/desktopos/config.gni")
+ import("//build/rust/cargo_crate.gni")
+ 
+ cargo_crate("lib") {
+@@ -423,6 +424,37 @@ cargo_crate("lib") {
+   build_sources =
+       [ "//third_party/rust/chromium_crates_io/vendor/libc-v0_2/build.rs" ]
+ 
++  # DesktopOS's module is in the SDK's release of the crate, which every Rust
++  # program for DesktopOS builds with (the OS's library/sdk.md).
++  if (is_desktopos) {
++    _sdk_libc = "$desktopos_sdk/share/rust/libc"
++    crate_root = "$_sdk_libc/src/lib.rs"
++
++    # The SDK's release has the files Chromium's does, and DesktopOS's.
++    _vendored_sources = sources
++    sources = []
++    foreach(_source, _vendored_sources) {
++      _sdk_source = string_replace(
++              _source,
++              "//third_party/rust/chromium_crates_io/vendor/libc-v0_2",
++              _sdk_libc)
++      if (path_exists(_sdk_source)) {
++        sources += [ _sdk_source ]
++      }
++    }
++    sources += [
++      "$_sdk_libc/src/new/desktopos/mod.rs",
++      "$_sdk_libc/src/new/desktopos/unistd.rs",
++      "$_sdk_libc/src/unix/desktopos/aarch64.rs",
++      "$_sdk_libc/src/unix/desktopos/mod.rs",
++      "$_sdk_libc/src/unix/desktopos/x86_64.rs",
++    ]
++    build_root = "$_sdk_libc/build.rs"
++    build_sources = []
++    build_sources = [ build_root ]
++    cargo_pkg_version = "0.2.191"
++  }
++
+   #####################################################################
+   # Tweaking which GN `config`s apply to this target.
+ 

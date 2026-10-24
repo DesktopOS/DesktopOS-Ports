@@ -10,9 +10,6 @@ JIT = True
 # A command for Terminal, which the launcher has no use for.
 APPLICATION = None
 
-# The Chromium port builds for x86_64 alone for now.
-ARCHITECTURES = ["x86_64"]
-
 
 def build(port):
     port.gn(

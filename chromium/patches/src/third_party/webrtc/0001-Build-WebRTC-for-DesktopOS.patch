@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:52:41 -0400
+Subject: [PATCH] Build WebRTC for DesktopOS
+
+A thread's ID comes from gettid, as on Android. Sockets do not ask for
+received packets' ECN bits, which DesktopOS's network service does not
+report. TransportPacketsFeedback's defaulted members copy a deprecated
+field, of which the SDK's clang 23 warns where Chromium's 24 does not.
+---
+ api/transport/network_types.cc     | 5 +++++
+ rtc_base/physical_socket_server.cc | 3 ++-
+ rtc_base/platform_thread_types.cc  | 2 +-
+ 3 files changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/api/transport/network_types.cc b/api/transport/network_types.cc
+index 98c3868..11044a2 100644
+--- a/api/transport/network_types.cc
++++ b/api/transport/network_types.cc
+@@ -45,10 +45,15 @@ bool PacketResult::ReceiveTimeOrder::operator()(const PacketResult& lhs,
+   return lhs.sent_packet.sequence_number < rhs.sent_packet.sequence_number;
+ }
+ 
++// The defaulted members copy and destroy transport_supports_ecn, which is
++// deprecated; clang before 24 warns of that.
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+ TransportPacketsFeedback::TransportPacketsFeedback() = default;
+ TransportPacketsFeedback::TransportPacketsFeedback(
+     const TransportPacketsFeedback& other) = default;
+ TransportPacketsFeedback::~TransportPacketsFeedback() = default;
++#pragma clang diagnostic pop
+ 
+ std::vector<PacketResult> TransportPacketsFeedback::ReceivedWithSendInfo()
+     const {
+diff --git a/rtc_base/physical_socket_server.cc b/rtc_base/physical_socket_server.cc
+index 9d9927e..706a57d 100644
+--- a/rtc_base/physical_socket_server.cc
++++ b/rtc_base/physical_socket_server.cc
+@@ -805,7 +805,8 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
+       return -1;
+ #endif
+     case OPT_RECV_ECN:
+-#if defined(WEBRTC_POSIX)
++      // DesktopOS's network service does not report received ECN bits.
++#if defined(WEBRTC_POSIX) && !defined(__desktopos__)
+       if (family_ == AF_INET6) {
+         *slevel = IPPROTO_IPV6;
+         *sopt = IPV6_RECVTCLASS;
+diff --git a/rtc_base/platform_thread_types.cc b/rtc_base/platform_thread_types.cc
+index 20bf4af..c09ed15 100644
+--- a/rtc_base/platform_thread_types.cc
++++ b/rtc_base/platform_thread_types.cc
+@@ -46,7 +46,7 @@ PlatformThreadId CurrentThreadId() {
+ #elif defined(WEBRTC_POSIX)
+ #if defined(WEBRTC_MAC) || defined(WEBRTC_IOS)
+   return pthread_mach_thread_np(pthread_self());
+-#elif defined(WEBRTC_ANDROID)
++#elif defined(WEBRTC_ANDROID) || defined(__desktopos__)
+   return gettid();
+ #elif defined(WEBRTC_FUCHSIA)
+   return zx_thread_self();

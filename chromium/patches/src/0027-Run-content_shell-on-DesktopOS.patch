@@ -1,0 +1,170 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:51:32 -0400
+Subject: [PATCH 27/27] Run content_shell on DesktopOS
+
+The shell keeps its data in the program's state directory,
+/User/State/ContentShell, and has no crash reporter, since Crashpad has
+no DesktopOS backend. The compositor sizes the window, so the shell's
+contents follow every resize rather than keeping the size the shell
+asked for; the page's title is the window's caption; and the page
+takes key focus once its main frame exists, as the Views shell does on
+Linux.
+---
+ content/shell/BUILD.gn                        |  7 ++++--
+ content/shell/app/shell_main_delegate.cc      |  9 ++++----
+ .../shell/browser/shell_platform_data_aura.cc |  6 ++++-
+ .../browser/shell_platform_delegate_aura.cc   | 23 +++++++++++++++++--
+ content/shell/common/shell_paths.cc           |  6 +++++
+ 5 files changed, 42 insertions(+), 9 deletions(-)
+
+diff --git a/content/shell/BUILD.gn b/content/shell/BUILD.gn
+index b469f34869..83fadd1b99 100644
+--- a/content/shell/BUILD.gn
++++ b/content/shell/BUILD.gn
+@@ -105,7 +105,10 @@ static_library("content_shell_app") {
+       "//ui/native_theme",
+     ]
+   }
+-  if (!is_fuchsia) {
++
++  # Crashpad has no DesktopOS backend, so like Fuchsia, DesktopOS has no crash
++  # reporter.
++  if (!is_fuchsia && !is_desktopos) {
+     deps += [
+       "//components/crash/core/app",
+       "//components/crash/core/app:test_support",
+@@ -389,7 +392,7 @@ static_library("content_shell_lib") {
+       "browser/fuchsia_view_presenter.h",
+     ]
+     deps += [ "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.element:fuchsia.element_hlcpp" ]
+-  } else {
++  } else if (!is_desktopos) {
+     deps += [
+       "//components/crash/content/browser",
+       "//components/crash/core/app",
+diff --git a/content/shell/app/shell_main_delegate.cc b/content/shell/app/shell_main_delegate.cc
+index b7c740fa45..16d783d0bb 100644
+--- a/content/shell/app/shell_main_delegate.cc
++++ b/content/shell/app/shell_main_delegate.cc
+@@ -57,7 +57,7 @@
+ #include "content/shell/android/shell_descriptors.h"
+ #endif
+ 
+-#if !BUILDFLAG(IS_FUCHSIA)
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "components/crash/core/app/crashpad.h"  // nogncheck
+ #endif
+ 
+@@ -104,7 +104,7 @@ enum class LoggingDest {
+ #endif
+ };
+ 
+-#if !BUILDFLAG(IS_FUCHSIA)
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+ content::ShellCrashReporterClient& GetShellCrashReporterClient() {
+   static base::NoDestructor<content::ShellCrashReporterClient>
+       shell_crash_client;
+@@ -295,7 +295,8 @@ void ShellMainDelegate::PreSandboxStartup() {
+ // Disable platform crash handling and initialize the crash reporter, if
+ // requested.
+ // TODO(crbug.com/40188745): Implement crash reporter integration for Fuchsia.
+-#if !BUILDFLAG(IS_FUCHSIA)
++// DesktopOS has no Crashpad backend either.
++#if !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kEnableCrashReporter)) {
+     std::string process_type =
+@@ -311,7 +312,7 @@ void ShellMainDelegate::PreSandboxStartup() {
+ #endif
+     }
+   }
+-#endif  // !BUILDFLAG(IS_FUCHSIA)
++#endif  // !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+   crash_reporter::InitializeCrashKeys();
+ 
+diff --git a/content/shell/browser/shell_platform_data_aura.cc b/content/shell/browser/shell_platform_data_aura.cc
+index 50450e5e2f..0d1af38cb3 100644
+--- a/content/shell/browser/shell_platform_data_aura.cc
++++ b/content/shell/browser/shell_platform_data_aura.cc
+@@ -46,7 +46,11 @@ class FillLayout : public aura::LayoutManager {
+   // aura::LayoutManager:
+   void OnWindowResized() override {
+     // If window bounds were not set previously then resize all children to
+-    // match the size of the parent.
++    // match the size of the parent. DesktopOS's compositor sizes the window
++    // itself, so there the children follow every resize.
++#if BUILDFLAG(IS_DESKTOPOS)
++    has_bounds_ = false;
++#endif
+     if (!has_bounds_) {
+       has_bounds_ = true;
+       for (aura::Window* child : root_->children())
+diff --git a/content/shell/browser/shell_platform_delegate_aura.cc b/content/shell/browser/shell_platform_delegate_aura.cc
+index 907350d598..d8c2235839 100644
+--- a/content/shell/browser/shell_platform_delegate_aura.cc
++++ b/content/shell/browser/shell_platform_delegate_aura.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "content/shell/browser/shell_platform_delegate.h"
+ 
++#include "build/build_config.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/shell/browser/shell.h"
+@@ -12,6 +13,11 @@
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_event_dispatcher.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "ui/aura/window_tree_host_platform.h"
++#include "ui/platform_window/platform_window.h"
++#endif
++
+ namespace content {
+ 
+ struct ShellPlatformDelegate::ShellData {
+@@ -80,10 +86,23 @@ void ShellPlatformDelegate::SetAddressBarURL(Shell* shell, const GURL& url) {}
+ void ShellPlatformDelegate::SetIsLoading(Shell* shell, bool loading) {}
+ 
+ void ShellPlatformDelegate::SetTitle(Shell* shell,
+-                                     const std::u16string& title) {}
++                                     const std::u16string& title) {
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The compositor draws the window's frame and shows the title in it.
++  static_cast<aura::WindowTreeHostPlatform*>(platform_->aura->host())
++      ->platform_window()
++      ->SetTitle(title);
++#endif
++}
+ 
+ void ShellPlatformDelegate::MainFrameCreated(Shell* shell,
+-                                             RenderFrameHost* main_frame) {}
++                                             RenderFrameHost* main_frame) {
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Keys go to the page from the start, as the Views shell on Linux arranges.
++  // Its view exists once its main frame does.
++  shell->web_contents()->Focus();
++#endif
++}
+ 
+ bool ShellPlatformDelegate::DestroyShell(Shell* shell) {
+   return false;  // Shell destroys itself.
+diff --git a/content/shell/common/shell_paths.cc b/content/shell/common/shell_paths.cc
+index a6cf42fceb..09e157525e 100644
+--- a/content/shell/common/shell_paths.cc
++++ b/content/shell/common/shell_paths.cc
+@@ -43,6 +43,12 @@ bool GetDefaultUserDataDirectory(base::FilePath* result) {
+ #elif BUILDFLAG(IS_FUCHSIA)
+   *result = base::FilePath(base::kPersistedDataDirectoryPath)
+                 .Append(FILE_PATH_LITERAL("content_shell"));
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The program's state directory, which the Loader makes before an
++  // application with a declaration starts (the OS's library/loader.md).
++  base::FilePath program;
++  CHECK(base::PathService::Get(base::FILE_EXE, &program));
++  *result = base::FilePath("/User/State").Append(program.BaseName());
+ #else
+   NOTIMPLEMENTED();
+   return false;

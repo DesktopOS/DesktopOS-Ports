@@ -1,0 +1,752 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:49:28 -0400
+Subject: [PATCH 25/27] Port content and its services to DesktopOS
+
+- Children: DesktopOS has no fork, so there is no zygote. Each child is
+  the program launched afresh through base::LaunchProcess, which spawns
+  it with the Mojo endpoint and the shared files mapped to Chromium's
+  global descriptors. Children run with the browser's authority, so none
+  reports itself sandboxed, and the renderer's platform delegate does
+  nothing.
+- V8's shared memory: a region's descriptor wraps a pageset, which gin
+  hands V8 by a duplicate of its handle.
+- System tracing: Perfetto's IPC to a system tracing service is not
+  built, since there is none.
+- Font lists come from Skia's font manager. Memory dumps report a
+  process's resident and anonymous memory, but no mappings, which the
+  OS cannot list. The time zone monitor keeps the zone ICU found at
+  startup.
+- Screen capture's browser side is built, with nothing to capture, and
+  picture-in-picture never captures a window. The responsiveness
+  monitor's native event observer, the USB service worker observer,
+  speech synthesis and swap metrics take Fuchsia's or the common paths.
+- libxml and libxslt, cpuinfo (which has no DesktopOS support) and
+  TFLite's XNNPACK (which needs cpuinfo) are configured for DesktopOS.
+---
+ content/browser/BUILD.gn                      |  12 +-
+ .../browser_child_process_host_impl.cc        |   4 +-
+ .../browser/browser_child_process_host_impl.h |   2 +-
+ ...child_process_launcher_helper_desktopos.cc | 124 ++++++++++++++++++
+ .../pip_screen_capture_coordinator_impl.cc    |   3 +
+ .../renderer_host/render_process_host_impl.cc |   4 +-
+ .../renderer_host/render_process_host_impl.h  |   2 +-
+ .../responsiveness/native_event_observer.cc   |   3 +-
+ content/browser/video_capture_service_impl.cc |   1 +
+ content/child/child_thread_impl.cc            |   2 +-
+ content/common/BUILD.gn                       |  11 +-
+ content/common/font_list_desktopos.cc         |  39 ++++++
+ content/public/common/features.gni            |   3 +-
+ content/public/common/zygote/features.gni     |   3 +-
+ content/renderer/BUILD.gn                     |   4 +
+ ...nderer_main_platform_delegate_desktopos.cc |  25 ++++
+ content/test/BUILD.gn                         |   3 +-
+ gin/array_buffer.cc                           |  20 +++
+ sandbox/policy/sandbox.cc                     |   5 +
+ services/device/time_zone_monitor/BUILD.gn    |   4 +
+ .../time_zone_monitor_desktopos.cc            |  37 ++++++
+ .../cpp/memory_instrumentation/BUILD.gn       |   4 +
+ .../os_metrics_desktopos.cc                   |  36 +++++
+ services/tracing/public/cpp/BUILD.gn          |   2 +-
+ third_party/cpuinfo/cpuinfo.gni               |   4 +-
+ third_party/libxml/BUILD.gn                   |   2 +-
+ third_party/libxslt/BUILD.gn                  |   2 +-
+ third_party/tflite/features.gni               |   4 +-
+ 28 files changed, 345 insertions(+), 20 deletions(-)
+ create mode 100644 content/browser/child_process_launcher_helper_desktopos.cc
+ create mode 100644 content/common/font_list_desktopos.cc
+ create mode 100644 content/renderer/renderer_main_platform_delegate_desktopos.cc
+ create mode 100644 services/device/time_zone_monitor/time_zone_monitor_desktopos.cc
+ create mode 100644 services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_desktopos.cc
+
+diff --git a/content/browser/BUILD.gn b/content/browser/BUILD.gn
+index 3162721b67..6b9efe93c2 100644
+--- a/content/browser/BUILD.gn
++++ b/content/browser/BUILD.gn
+@@ -2631,6 +2631,16 @@ source_set("browser") {
+       "posix_file_descriptor_info_impl.cc",
+       "posix_file_descriptor_info_impl.h",
+     ]
++    if (is_desktopos) {
++      sources += [
++        "child_process_launcher_helper_desktopos.cc",
++
++        # Fuchsia's speech synthesis and swap metrics report that neither is
++        # supported, which holds for DesktopOS too.
++        "memory/swap_metrics_driver_impl_fuchsia.cc",
++        "speech/tts_fuchsia.cc",
++      ]
++    }
+   }
+ 
+   # Watching the local file system via the File System Access API is not
+@@ -3448,7 +3458,7 @@ source_set("browser") {
+   # NOTE: Fuchsia depends on this class, but probably shouldn't, as it doesn't
+   # support extensions.
+   if (is_win || is_apple || is_linux || is_chromeos || is_desktop_android ||
+-      is_fuchsia) {
++      is_fuchsia || is_desktopos) {
+     sources += [
+       "service_worker/service_worker_usb_delegate_observer.cc",
+       "service_worker/service_worker_usb_delegate_observer.h",
+diff --git a/content/browser/browser_child_process_host_impl.cc b/content/browser/browser_child_process_host_impl.cc
+index 7bda27d794..bc3d91539c 100644
+--- a/content/browser/browser_child_process_host_impl.cc
++++ b/content/browser/browser_child_process_host_impl.cc
+@@ -64,7 +64,7 @@
+ #include "content/common/sandbox_support.mojom.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "services/tracing/public/cpp/system_tracing_service.h"
+ #endif
+ 
+@@ -690,7 +690,7 @@ void BrowserChildProcessHostImpl::OnProcessLaunched() {
+       GetData().GetChildProcessId(),
+       static_cast<ChildProcessHostImpl*>(GetHost())->child_process());
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   system_tracing_service_ = std::make_unique<tracing::SystemTracingService>();
+   child_process()->EnableSystemTracingService(
+       system_tracing_service_->BindAndPassPendingRemote());
+diff --git a/content/browser/browser_child_process_host_impl.h b/content/browser/browser_child_process_host_impl.h
+index aa89fb2cbb..30b4038f3b 100644
+--- a/content/browser/browser_child_process_host_impl.h
++++ b/content/browser/browser_child_process_host_impl.h
+@@ -279,7 +279,7 @@ class CONTENT_EXPORT BrowserChildProcessHostImpl
+   std::unique_ptr<TracingServiceController::ClientRegistration>
+       tracing_registration_;
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   // For child process to connect to the system tracing service.
+   std::unique_ptr<tracing::SystemTracingService> system_tracing_service_;
+ #endif
+diff --git a/content/browser/child_process_launcher_helper_desktopos.cc b/content/browser/child_process_launcher_helper_desktopos.cc
+new file mode 100644
+index 0000000000..758f389e86
+--- /dev/null
++++ b/content/browser/child_process_launcher_helper_desktopos.cc
+@@ -0,0 +1,124 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// DesktopOS has no fork, so no zygote: every child is the browser's program
++// launched again by base::LaunchProcess, through posix_spawn, with the Mojo
++// channel and the files it maps passed as descriptors.
++
++#include "content/browser/child_process_launcher_helper.h"
++
++#include "base/command_line.h"
++#include "base/path_service.h"
++#include "base/posix/global_descriptors.h"
++#include "content/browser/child_process_launcher.h"
++#include "content/browser/child_process_launcher_helper_posix.h"
++#include "content/browser/sandboxed_process_launcher_delegate.h"
++#include "content/public/browser/child_process_launcher_utils.h"
++#include "content/public/common/result_codes.h"
++
++namespace content {
++namespace internal {
++
++std::optional<mojo::NamedPlatformChannel>
++ChildProcessLauncherHelper::CreateNamedPlatformChannelOnLauncherThread() {
++  CHECK(CurrentlyOnProcessLauncherTaskRunner());
++  return std::nullopt;
++}
++
++void ChildProcessLauncherHelper::BeforeLaunchOnClientThread() {
++  CHECK(client_task_runner_->RunsTasksInCurrentSequence());
++}
++
++std::unique_ptr<FileMappedForLaunch>
++ChildProcessLauncherHelper::GetFilesToMap() {
++  CHECK(CurrentlyOnProcessLauncherTaskRunner());
++  return CreateDefaultPosixFilesToMap(
++      child_process_id(), mojo_channel_->remote_endpoint(),
++      file_data_->files_to_preload, GetProcessType(), command_line());
++}
++
++bool ChildProcessLauncherHelper::IsUsingLaunchOptions() {
++  return true;
++}
++
++bool ChildProcessLauncherHelper::BeforeLaunchOnLauncherThread(
++    PosixFileDescriptorInfo& files_to_register,
++    base::LaunchOptions* options) {
++  options->fds_to_remap = files_to_register.GetMappingWithIDAdjustment(
++      base::GlobalDescriptors::kBaseDescriptor);
++  options->environment = delegate_->GetEnvironment();
++  return true;
++}
++
++ChildProcessLauncherHelper::Process
++ChildProcessLauncherHelper::LaunchProcessOnLauncherThread(
++    const base::LaunchOptions* options,
++    std::unique_ptr<FileMappedForLaunch> files_to_register,
++    bool* is_synchronous_launch,
++    int* launch_result) {
++  *is_synchronous_launch = true;
++  Process process;
++  process.process = base::LaunchProcess(*command_line(), *options);
++  *launch_result = process.process.IsValid() ? LAUNCH_RESULT_SUCCESS
++                                             : LAUNCH_RESULT_FAILURE;
++  return process;
++}
++
++void ChildProcessLauncherHelper::AfterLaunchOnLauncherThread(
++    const ChildProcessLauncherHelper::Process& process,
++    const base::LaunchOptions* options) {
++  // The child holds its own copies of the descriptors now.
++  file_data_.reset();
++}
++
++ChildProcessTerminationInfo ChildProcessLauncherHelper::GetTerminationInfo(
++    const ChildProcessLauncherHelper::Process& process,
++    bool known_dead) {
++  ChildProcessTerminationInfo info;
++  if (known_dead) {
++    info.status = base::GetKnownDeadTerminationStatus(process.process.Handle(),
++                                                      &info.exit_code);
++  } else {
++    info.status =
++        base::GetTerminationStatus(process.process.Handle(), &info.exit_code);
++  }
++  return info;
++}
++
++// static
++bool ChildProcessLauncherHelper::TerminateProcess(const base::Process& process,
++                                                  int exit_code) {
++  return process.Terminate(exit_code, false);
++}
++
++// static
++void ChildProcessLauncherHelper::ForceNormalProcessTerminationSync(
++    ChildProcessLauncherHelper::Process process) {
++  CHECK(CurrentlyOnProcessLauncherTaskRunner());
++  process.process.Terminate(RESULT_CODE_NORMAL_EXIT, false);
++  base::EnsureProcessTerminated(std::move(process.process));
++}
++
++// static
++void ChildProcessLauncherHelper::ApplyProcessPriorityOnLauncherThread(
++    base::Process& process,
++    base::Process::Priority priority) {
++  CHECK(CurrentlyOnProcessLauncherTaskRunner());
++  if (process.CanSetPriority()) {
++    process.SetPriority(priority);
++  }
++}
++
++base::File OpenFileToShare(const base::FilePath& path,
++                           base::MemoryMappedFile::Region* region) {
++  base::FilePath exe_dir;
++  CHECK(base::PathService::Get(base::BasePathKey::DIR_EXE, &exe_dir));
++  base::File file(exe_dir.Append(path),
++                  base::File::FLAG_OPEN | base::File::FLAG_READ);
++  *region = base::MemoryMappedFile::Region::kWholeFile;
++  return file;
++}
++
++}  // namespace internal
++}  // namespace content
+diff --git a/content/browser/media/capture/pip_screen_capture_coordinator_impl.cc b/content/browser/media/capture/pip_screen_capture_coordinator_impl.cc
+index fd388843d9..edec260f5f 100644
+--- a/content/browser/media/capture/pip_screen_capture_coordinator_impl.cc
++++ b/content/browser/media/capture/pip_screen_capture_coordinator_impl.cc
+@@ -35,6 +35,9 @@ std::optional<DesktopMediaID::Id> GetPipWindowId(
+     return reinterpret_cast<DesktopMediaID::Id>(hwnd);
+   }
+   return std::nullopt;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // Windows cannot be captured on DesktopOS.
++  return std::nullopt;
+ #elif
+ #error "Unsupported platform"
+ #endif
+diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
+index 22bf8ff115..09298999f3 100644
+--- a/content/browser/renderer_host/render_process_host_impl.cc
++++ b/content/browser/renderer_host/render_process_host_impl.cc
+@@ -250,7 +250,7 @@
+ #include "content/browser/child_process_task_port_provider_mac.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "services/tracing/public/cpp/system_tracing_service.h"
+ #endif
+ 
+@@ -6255,7 +6255,7 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+                             instance_weak_factory_.GetWeakPtr()));
+   }
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   system_tracing_service_ = std::make_unique<tracing::SystemTracingService>();
+   child_process_->EnableSystemTracingService(
+       system_tracing_service_->BindAndPassPendingRemote());
+diff --git a/content/browser/renderer_host/render_process_host_impl.h b/content/browser/renderer_host/render_process_host_impl.h
+index ef1ccc3400..b5089e9661 100644
+--- a/content/browser/renderer_host/render_process_host_impl.h
++++ b/content/browser/renderer_host/render_process_host_impl.h
+@@ -1649,7 +1649,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
+   std::unique_ptr<TracingServiceController::ClientRegistration>
+       tracing_registration_;
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   // For the render process to connect to the system tracing service.
+   std::unique_ptr<tracing::SystemTracingService> system_tracing_service_;
+ #endif
+diff --git a/content/browser/scheduler/responsiveness/native_event_observer.cc b/content/browser/scheduler/responsiveness/native_event_observer.cc
+index d9aa68da28..35fecfece6 100644
+--- a/content/browser/scheduler/responsiveness/native_event_observer.cc
++++ b/content/browser/scheduler/responsiveness/native_event_observer.cc
+@@ -90,7 +90,8 @@ void BrowserUINativeEventObserver::DidRunNativeEvent(uintptr_t identifier) {
+ }
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_IOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_IOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ void BrowserUINativeEventObserver::RegisterObserver() {}
+ void BrowserUINativeEventObserver::UnregisterObserver() {}
+ #endif
+diff --git a/content/browser/video_capture_service_impl.cc b/content/browser/video_capture_service_impl.cc
+index 2aad8b4ad4..66433ef196 100644
+--- a/content/browser/video_capture_service_impl.cc
++++ b/content/browser/video_capture_service_impl.cc
+@@ -15,6 +15,7 @@
+ #include "content/public/browser/video_capture_service.h"
+ #include "content/public/common/content_features.h"
+ #include "content/public/common/content_switches.h"
++#include "gpu/ipc/client/gpu_channel_host.h"
+ #include "mojo/public/cpp/bindings/receiver_set.h"
+ #include "mojo/public/cpp/bindings/remote.h"
+ #include "mojo/public/cpp/bindings/self_owned_receiver.h"
+diff --git a/content/child/child_thread_impl.cc b/content/child/child_thread_impl.cc
+index dea2625fba..4de5f11dee 100644
+--- a/content/child/child_thread_impl.cc
++++ b/content/child/child_thread_impl.cc
+@@ -364,7 +364,7 @@ class ChildThreadImpl::IOThreadState
+                        weak_main_thread_, std::move(receiver)));
+   }
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   void EnableSystemTracingService(
+       mojo::PendingRemote<tracing::mojom::SystemTracingService> remote)
+       override {
+diff --git a/content/common/BUILD.gn b/content/common/BUILD.gn
+index 986ccc4601..c6f952fa77 100644
+--- a/content/common/BUILD.gn
++++ b/content/common/BUILD.gn
+@@ -398,10 +398,14 @@ source_set("common") {
+     ]
+   }
+ 
+-  if (is_mac || is_win || is_android || is_fuchsia || is_ios) {
++  if (is_mac || is_win || is_android || is_fuchsia || is_ios || is_desktopos) {
+     sources -= [ "font_list_fontconfig.cc" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [ "font_list_desktopos.cc" ]
++  }
++
+   if (is_mac) {
+     deps += [ "//media/gpu" ]
+   }
+@@ -474,7 +478,10 @@ mojom("mojo_bindings") {
+   if (use_clang_profiling_inside_sandbox) {
+     enabled_features += [ "clang_profiling_inside_sandbox" ]
+   }
+-  if (is_posix && !is_android) {
++
++  # DesktopOS has no system tracing service: Perfetto's IPC is not built for
++  # it.
++  if (is_posix && !is_android && !is_desktopos) {
+     enabled_features += [ "is_non_android_posix" ]
+   }
+ 
+diff --git a/content/common/font_list_desktopos.cc b/content/common/font_list_desktopos.cc
+new file mode 100644
+index 0000000000..9d2201378c
+--- /dev/null
++++ b/content/common/font_list_desktopos.cc
+@@ -0,0 +1,39 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/common/font_list.h"
++
++#include <set>
++#include <string>
++
++#include "base/values.h"
++#include "skia/ext/font_utils.h"
++#include "third_party/skia/include/core/SkFontMgr.h"
++#include "third_party/skia/include/core/SkString.h"
++
++namespace content {
++
++// The families of the installed fonts, from Skia's font manager over them.
++base::ListValue GetFontList_SlowBlocking() {
++  sk_sp<SkFontMgr> manager = skia::DefaultFontMgr();
++  std::set<std::string> families;
++  for (int i = 0; i < manager->countFamilies(); ++i) {
++    SkString name;
++    manager->getFamilyName(i, &name);
++    if (!name.isEmpty()) {
++      families.emplace(name.c_str());
++    }
++  }
++
++  base::ListValue font_list;
++  for (const std::string& family : families) {
++    base::ListValue font_item;
++    font_item.Append(family);
++    font_item.Append(family);  // The localized name.
++    font_list.Append(std::move(font_item));
++  }
++  return font_list;
++}
++
++}  // namespace content
+diff --git a/content/public/common/features.gni b/content/public/common/features.gni
+index 72b79775c2..8c789350ef 100644
+--- a/content/public/common/features.gni
++++ b/content/public/common/features.gni
+@@ -22,8 +22,9 @@ declare_args() {
+ # Screen capture is enabled on most platforms. Currently, screen capture
+ # is only enabled for desktop Android, but should be enabled on all Android
+ # at some point once the feature is stable. See crbug.com/40418135.
++# DesktopOS has the browser side of the APIs, with nothing yet to capture.
+ enable_screen_capture = is_linux || is_chromeos || (is_apple && use_blink) ||
+-                        is_win || is_android || is_fuchsia
++                        is_win || is_android || is_fuchsia || is_desktopos
+ 
+ assert(
+     !enable_separate_renderer_binary || is_win || is_mac || is_linux,
+diff --git a/content/public/common/zygote/features.gni b/content/public/common/zygote/features.gni
+index 5f8775d578..fc38e0e34d 100644
+--- a/content/public/common/zygote/features.gni
++++ b/content/public/common/zygote/features.gni
+@@ -2,4 +2,5 @@
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+ 
+-use_zygote = is_posix && !is_android && !is_apple
++# DesktopOS has no fork, so each child is a program launched afresh.
++use_zygote = is_posix && !is_android && !is_apple && !is_desktopos
+diff --git a/content/renderer/BUILD.gn b/content/renderer/BUILD.gn
+index a63c3bea22..a04797e105 100644
+--- a/content/renderer/BUILD.gn
++++ b/content/renderer/BUILD.gn
+@@ -354,6 +354,10 @@ target(link_target_type, "renderer") {
+     deps += [ "//components/services/font/public/cpp" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [ "renderer_main_platform_delegate_desktopos.cc" ]
++  }
++
+   if (is_fuchsia) {
+     sources += [ "renderer_main_platform_delegate_fuchsia.cc" ]
+     public_deps += [ "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.mediacodec:fuchsia.mediacodec_hlcpp" ]
+diff --git a/content/renderer/renderer_main_platform_delegate_desktopos.cc b/content/renderer/renderer_main_platform_delegate_desktopos.cc
+new file mode 100644
+index 0000000000..5f05094cbf
+--- /dev/null
++++ b/content/renderer/renderer_main_platform_delegate_desktopos.cc
+@@ -0,0 +1,25 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "content/renderer/renderer_main_platform_delegate.h"
++
++namespace content {
++
++RendererMainPlatformDelegate::RendererMainPlatformDelegate(
++    const MainFunctionParams& parameters) {}
++
++RendererMainPlatformDelegate::~RendererMainPlatformDelegate() {}
++
++void RendererMainPlatformDelegate::PlatformInitialize() {}
++
++void RendererMainPlatformDelegate::PlatformUninitialize() {}
++
++// A DesktopOS process's authority is decided when it is launched, by what its
++// launch restricts (the OS's library/loader.md), so there is nothing to enter
++// here.
++bool RendererMainPlatformDelegate::EnableSandbox() {
++  return true;
++}
++
++}  // namespace content
+diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
+index cc0e7c2f7d..5ecf254074 100644
+--- a/content/test/BUILD.gn
++++ b/content/test/BUILD.gn
+@@ -3218,7 +3218,8 @@ test("content_unittests") {
+     sources += [ "../services/isolated_xr_device/xr_sandbox_hook_linux_unittest.cc" ]
+   }
+ 
+-  if (is_android || is_linux || is_chromeos || is_mac || is_win || is_fuchsia) {
++  if (is_android || is_linux || is_chromeos || is_mac || is_win || is_fuchsia ||
++      is_desktopos) {
+     data = [
+       "$root_out_dir/content_shell.pak",
+       "data/",
+diff --git a/gin/array_buffer.cc b/gin/array_buffer.cc
+index a87b06a928..9d6b6feccc 100644
+--- a/gin/array_buffer.cc
++++ b/gin/array_buffer.cc
+@@ -18,6 +18,11 @@
+ #include "partition_alloc/partition_root.h"
+ #include "v8/include/v8-initialization.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include <base/files.h>
++#include <base/system/handle.h>
++#endif
++
+ #if BUILDFLAG(IS_POSIX)
+ #include <sys/mman.h>
+ 
+@@ -188,6 +193,18 @@ class ArrayBufferSharedMemoryMapper : public base::SharedMemoryMapper {
+     v8_handle = v8::SharedMemoryHandleFromFileMapping(handle);
+ #elif BUILDFLAG(IS_ANDROID)
+     v8_handle = v8::SharedMemoryHandleFromFileDescriptor(handle);
++#elif BUILDFLAG(IS_DESKTOPOS)
++    // The region's descriptor wraps a pageset, which V8 maps by its handle.
++    // V8 does not keep the handle, so a duplicate serves for the mapping.
++    const auto* files = desktop::base::fileOperations();
++    desktop::Handle pageset;
++    desktop::HandleRights rights;
++    if (!files || !files->readHandle ||
++        files->readHandle(handle.fd, &pageset, &rights)) {
++      return std::nullopt;
++    }
++    v8_handle = v8::SharedMemoryHandle::FromPlatformHandle(
++        static_cast<uint64_t>(pageset));
+ #elif BUILDFLAG(IS_POSIX)
+     v8_handle = v8::SharedMemoryHandleFromFileDescriptor(handle.fd);
+ #else
+@@ -205,6 +222,9 @@ class ArrayBufferSharedMemoryMapper : public base::SharedMemoryMapper {
+                                           : v8::PagePermissions::kRead;
+     uintptr_t mapping = v8::V8::GetSandboxAddressSpace()->AllocateSharedPages(
+         0, mapping_size, permissions, v8_handle, offset);
++#if BUILDFLAG(IS_DESKTOPOS)
++    desktop::base::handleClose(pageset);
++#endif
+     if (!mapping)
+       return std::nullopt;
+ 
+diff --git a/sandbox/policy/sandbox.cc b/sandbox/policy/sandbox.cc
+index 1ba20dade5..a809306ddc 100644
+--- a/sandbox/policy/sandbox.cc
++++ b/sandbox/policy/sandbox.cc
+@@ -116,6 +116,11 @@ bool Sandbox::IsProcessSandboxed() {
+   constexpr int kLayer2Flags =
+       SandboxLinux::Status::kSeccompBPF | SandboxLinux::Status::kSeccompTSYNC;
+   return (status & kLayer1Flags) != 0 && (status & kLayer2Flags) != 0;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // Children are launched with the browser's authority; a restricted launch
++  // (the OS's library/loader.md) would sandbox them, and nothing asks for one
++  // yet.
++  return false;
+ #elif BUILDFLAG(IS_MAC)
+   return Seatbelt::IsSandboxed();
+ #elif BUILDFLAG(IS_IOS)
+diff --git a/services/device/time_zone_monitor/BUILD.gn b/services/device/time_zone_monitor/BUILD.gn
+index 2009e857a5..751a5e645f 100644
+--- a/services/device/time_zone_monitor/BUILD.gn
++++ b/services/device/time_zone_monitor/BUILD.gn
+@@ -59,6 +59,10 @@ source_set("time_zone_monitor") {
+   if (is_fuchsia) {
+     sources += [ "time_zone_monitor_fuchsia.cc" ]
+   }
++
++  if (is_desktopos) {
++    sources += [ "time_zone_monitor_desktopos.cc" ]
++  }
+ }
+ 
+ source_set("test_support") {
+diff --git a/services/device/time_zone_monitor/time_zone_monitor_desktopos.cc b/services/device/time_zone_monitor/time_zone_monitor_desktopos.cc
+new file mode 100644
+index 0000000000..4260cb0db9
+--- /dev/null
++++ b/services/device/time_zone_monitor/time_zone_monitor_desktopos.cc
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/device/time_zone_monitor/time_zone_monitor.h"
++
++#include <memory>
++
++#include "base/task/sequenced_task_runner.h"
++
++namespace device {
++
++namespace {
++
++// The time zone ICU found at startup, from the OS's settings. A change made
++// while Chromium runs is not followed; that would mean watching the OS's
++// region settings.
++class TimeZoneMonitorDesktopOS : public TimeZoneMonitor {
++ public:
++  TimeZoneMonitorDesktopOS() = default;
++
++  TimeZoneMonitorDesktopOS(const TimeZoneMonitorDesktopOS&) = delete;
++  TimeZoneMonitorDesktopOS& operator=(const TimeZoneMonitorDesktopOS&) =
++      delete;
++
++  ~TimeZoneMonitorDesktopOS() override = default;
++};
++
++}  // namespace
++
++// static
++std::unique_ptr<TimeZoneMonitor> TimeZoneMonitor::Create(
++    scoped_refptr<base::SequencedTaskRunner> file_task_runner) {
++  return std::make_unique<TimeZoneMonitorDesktopOS>();
++}
++
++}  // namespace device
+diff --git a/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn b/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn
+index c1a52503b7..6b23e41c24 100644
+--- a/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn
++++ b/services/resource_coordinator/public/cpp/memory_instrumentation/BUILD.gn
+@@ -35,6 +35,10 @@ component("memory_instrumentation") {
+     sources += [ "os_metrics_fuchsia.cc" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [ "os_metrics_desktopos.cc" ]
++  }
++
+   defines = [ "IS_RESOURCE_COORDINATOR_PUBLIC_MEMORY_INSTRUMENTATION_IMPL" ]
+ 
+   deps = []
+diff --git a/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_desktopos.cc b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_desktopos.cc
+new file mode 100644
+index 0000000000..8dd421afec
+--- /dev/null
++++ b/services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics_desktopos.cc
+@@ -0,0 +1,36 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/resource_coordinator/public/cpp/memory_instrumentation/os_metrics.h"
++
++#include <vector>
++
++#include "base/notimplemented.h"
++#include "base/numerics/safe_conversions.h"
++
++namespace memory_instrumentation {
++
++bool OSMetrics::FillOSMemoryDump(base::ProcessHandle handle,
++                                 const MemDumpFlagSet& flags,
++                                 mojom::RawOSMemDump* dump) {
++  auto info = GetMemoryInfo(handle);
++  if (!info.has_value()) {
++    return false;
++  }
++
++  dump->platform_private_footprint->rss_anon_bytes = info->rss_anon_bytes;
++  dump->platform_private_footprint->vm_swap_bytes = info->vm_swap_bytes;
++  dump->resident_set_kb =
++      base::saturated_cast<uint32_t>(info->resident_set_bytes / 1024);
++  return true;
++}
++
++// The OS has no way for a process to list another's mappings.
++std::vector<mojom::VmRegionPtr> OSMetrics::GetProcessMemoryMaps(
++    base::ProcessHandle) {
++  NOTIMPLEMENTED_LOG_ONCE();
++  return std::vector<mojom::VmRegionPtr>();
++}
++
++}  // namespace memory_instrumentation
+diff --git a/services/tracing/public/cpp/BUILD.gn b/services/tracing/public/cpp/BUILD.gn
+index b3cee97f10..a58ccdfdca 100644
+--- a/services/tracing/public/cpp/BUILD.gn
++++ b/services/tracing/public/cpp/BUILD.gn
+@@ -145,7 +145,7 @@ target("component", "cpp") {
+           "//third_party/fuchsia-sdk/sdk/pkg/sys_cpp",
+         ]
+         public_deps += [ "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.tracing.perfetto:fuchsia.tracing.perfetto_cpp" ]
+-      } else if (!is_android) {
++      } else if (!is_android && !is_desktopos) {
+         sources += [
+           "system_tracing_service.cc",
+           "system_tracing_service.h",
+diff --git a/third_party/cpuinfo/cpuinfo.gni b/third_party/cpuinfo/cpuinfo.gni
+index be4e1554f5..3ad3a069e6 100644
+--- a/third_party/cpuinfo/cpuinfo.gni
++++ b/third_party/cpuinfo/cpuinfo.gni
+@@ -6,8 +6,8 @@ use_cpuinfo =
+     # cpuinfo is not supported on these chips.
+     current_cpu != "ppc64" && current_cpu != "ppc64le" &&
+     current_cpu != "s390" && current_cpu != "s390x" &&
+-    # cpuinfo is not supported on fuchsia.
+-    !is_fuchsia &&
++    # cpuinfo is not supported on fuchsia or DesktopOS.
++    !is_fuchsia && !is_desktopos &&
+     # There's a few arm architectures that are not supported by cpuinfo,
+     # especially amongst ChromeOS devices.
+     # See //third_party/cpuinfo/src/src/arm/linux/cp.h.
+diff --git a/third_party/libxml/BUILD.gn b/third_party/libxml/BUILD.gn
+index 1e7616c916..a9d9fa16e7 100644
+--- a/third_party/libxml/BUILD.gn
++++ b/third_party/libxml/BUILD.gn
+@@ -300,7 +300,7 @@ static_library("libxml") {
+   public_deps = [ "//third_party/icu:icuuc" ]
+   deps = [ "//third_party/zlib" ]
+ 
+-  if (is_apple || is_android || is_fuchsia) {
++  if (is_apple || is_android || is_fuchsia || is_desktopos) {
+     # http://www.xmlsoft.org/threads.html says that this is required when using
+     # libxml from several threads, which can possibly happen in chrome. On
+     # linux, this is picked up by transitivity from pkg-config output from
+diff --git a/third_party/libxslt/BUILD.gn b/third_party/libxslt/BUILD.gn
+index 6460d87f59..9a957ef426 100644
+--- a/third_party/libxslt/BUILD.gn
++++ b/third_party/libxslt/BUILD.gn
+@@ -92,7 +92,7 @@ static_library("libxslt") {
+   }
+ 
+   cflags = []
+-  if (is_linux || is_chromeos || is_android || is_fuchsia) {
++  if (is_linux || is_chromeos || is_android || is_fuchsia || is_desktopos) {
+     include_dirs = [ "linux" ]
+   } else if (is_win) {
+     include_dirs = [ "win32" ]
+diff --git a/third_party/tflite/features.gni b/third_party/tflite/features.gni
+index 36202850d1..f07fd22bb2 100644
+--- a/third_party/tflite/features.gni
++++ b/third_party/tflite/features.gni
+@@ -15,7 +15,9 @@ declare_args() {
+   use_litert_tflite = false
+ 
+   # This enables building TFLite with XNNPACK.
+-  build_tflite_with_xnnpack = current_cpu != "arm" && !is_fuchsia
++  # XNNPACK needs cpuinfo, which DesktopOS, like Fuchsia, does not have.
++  build_tflite_with_xnnpack =
++      current_cpu != "arm" && !is_fuchsia && !is_desktopos
+ 
+   # Turns on TFLITE_WITH_RUY, using ruy as the gemm backend instead of gemmlowp.
+   build_tflite_with_ruy = true

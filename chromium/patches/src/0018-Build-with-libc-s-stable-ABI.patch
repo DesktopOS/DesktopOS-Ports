@@ -1,0 +1,60 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:40:17 -0400
+Subject: [PATCH 18/27] Build with libc++'s stable ABI
+
+DesktopOS's SDK builds libc++ with its default, stable ABI rather than
+Chromium's version 2. There, std::string_view's iterators are plain
+pointers, from which std::string's iterators cannot be made, and
+std::vector<bool>'s elements are proxies rather than bools.
+---
+ mojo/public/cpp/bindings/clone_traits.h | 4 +++-
+ net/cookies/cookie_util.cc              | 6 +++---
+ 2 files changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/mojo/public/cpp/bindings/clone_traits.h b/mojo/public/cpp/bindings/clone_traits.h
+index d0425321dd..e089e7cef7 100644
+--- a/mojo/public/cpp/bindings/clone_traits.h
++++ b/mojo/public/cpp/bindings/clone_traits.h
+@@ -57,7 +57,9 @@ struct CloneTraits<std::vector<T>> {
+   static std::vector<T> Clone(const std::vector<T>& input) {
+     std::vector<T> result;
+     result.reserve(input.size());
+-    for (const auto& element : input) {
++    // `const T&` rather than `auto`: in libc++'s stable ABI a
++    // std::vector<bool>'s elements are proxies rather than bools.
++    for (const T& element : input) {
+       result.push_back(mojo::Clone(element));
+     }
+ 
+diff --git a/net/cookies/cookie_util.cc b/net/cookies/cookie_util.cc
+index 787de50a6a..7dc7dd1fbe 100644
+--- a/net/cookies/cookie_util.cc
++++ b/net/cookies/cookie_util.cc
+@@ -844,7 +844,7 @@ bool IsCookiePartitionedValid(
+ 
+ void ParseRequestCookieLine(std::string_view header_value,
+                             ParsedRequestCookies* parsed_cookies) {
+-  std::string::const_iterator i = header_value.begin();
++  std::string_view::const_iterator i = header_value.begin();
+   while (i != header_value.end()) {
+     // Here we are at the beginning of a cookie.
+ 
+@@ -853,7 +853,7 @@ void ParseRequestCookieLine(std::string_view header_value,
+     if (i == header_value.end()) return;
+ 
+     // Find cookie name.
+-    std::string::const_iterator cookie_name_beginning = i;
++    std::string_view::const_iterator cookie_name_beginning = i;
+     while (i != header_value.end() && *i != '=') ++i;
+     auto cookie_name = std::string_view(cookie_name_beginning, i);
+ 
+@@ -862,7 +862,7 @@ void ParseRequestCookieLine(std::string_view header_value,
+     // Cookies may have no value, in this case '=' may or may not be there.
+     if (i != header_value.end() && i + 1 != header_value.end()) {
+       ++i;  // Skip '='.
+-      std::string::const_iterator cookie_value_beginning = i;
++      std::string_view::const_iterator cookie_value_beginning = i;
+       if (*i == '"') {
+         ++i;  // Skip '"'.
+         while (i != header_value.end() && *i != '"') ++i;

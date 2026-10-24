@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:48:44 -0400
+Subject: [PATCH 23/27] Port ui's platform layer to DesktopOS
+
+ui/base takes the Aura Linux resource bundle, the non-backed drag data
+provider and the Linux idle detection, which asks the screen. File
+dialogs are Fuchsia's, which report none. Native pixmaps carry their
+planes as file descriptors with a modifier, as on Linux, though
+DesktopOS's have no modifier. Native key codes are USB codes, since the
+Ozone platform maps the compositor's key names straight to DomCodes, and
+gfx animations take the generic path.
+---
+ ui/base/BUILD.gn                                   |  4 ++--
+ ui/base/clipboard/clipboard_constants.h            | 10 ++++++----
+ .../dragdrop/os_exchange_data_provider_factory.cc  |  5 +++--
+ ui/base/idle/BUILD.gn                              |  3 ++-
+ ui/events/keycodes/dom/keycode_converter.cc        |  4 +++-
+ ui/gfx/animation/animation.cc                      |  6 ++++--
+ ui/gfx/mojom/native_handle_types_mojom_traits.cc   |  4 ++--
+ ui/gfx/native_pixmap_handle.cc                     | 14 ++++++++++----
+ ui/gfx/native_pixmap_handle.h                      | 10 ++++++----
+ ui/menus/BUILD.gn                                  |  2 +-
+ ui/shell_dialogs/BUILD.gn                          |  3 ++-
+ 11 files changed, 41 insertions(+), 24 deletions(-)
+
+diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
+index c8161436a0..be7bcff4c3 100644
+--- a/ui/base/BUILD.gn
++++ b/ui/base/BUILD.gn
+@@ -576,7 +576,7 @@ component("base") {
+     deps += [ "//ui/events" ]
+   }
+ 
+-  if (use_aura && (is_linux || is_chromeos)) {
++  if (use_aura && (is_linux || is_chromeos || is_desktopos)) {
+     sources += [ "resource/resource_bundle_auralinux.cc" ]
+   }
+ 
+@@ -588,7 +588,7 @@ component("base") {
+     public_deps += [ "//ui/base/glib" ]
+   }
+ 
+-  if (is_chromeos || (use_aura && is_linux) || is_fuchsia) {
++  if (is_chromeos || (use_aura && is_linux) || is_fuchsia || is_desktopos) {
+     sources += [
+       "dragdrop/os_exchange_data_provider_non_backed.cc",
+       "dragdrop/os_exchange_data_provider_non_backed.h",
+diff --git a/ui/base/clipboard/clipboard_constants.h b/ui/base/clipboard/clipboard_constants.h
+index 7fe32486d7..f7d2b52d0a 100644
+--- a/ui/base/clipboard/clipboard_constants.h
++++ b/ui/base/clipboard/clipboard_constants.h
+@@ -46,7 +46,8 @@ inline constexpr char kMimeTypeWindowDrag[] = "chromium/x-window-drag";
+ 
+ // ----- LINUX & CHROMEOS & FUCHSIA MIME TYPES -----
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ inline constexpr char kMimeTypeLinuxUtf8String[] = "UTF8_STRING";
+ inline constexpr char kMimeTypeLinuxString[] = "STRING";
+ inline constexpr char kMimeTypeLinuxText[] = "TEXT";
+@@ -56,13 +57,14 @@ inline constexpr char kMimeTypePortalFileTransfer[] =
+     "application/vnd.portal.filetransfer";
+ inline constexpr char kMimeTypePortalFiles[] = "application/vnd.portal.files";
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
+-        // BUILDFLAG(IS_FUCHSIA)
++        // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
+-    BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOPOS)
+ inline constexpr char kMimeTypeSourceUrl[] = "chromium/x-source-url";
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||
+-        // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_ANDROID)
++        // BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_ANDROID) ||
++        // BUILDFLAG(IS_DESKTOPOS)
+ 
+ // ----- EVERYTHING EXCEPT FOR APPLE MIME TYPES -----
+ 
+diff --git a/ui/base/dragdrop/os_exchange_data_provider_factory.cc b/ui/base/dragdrop/os_exchange_data_provider_factory.cc
+index 4f3f3f5398..93f02dc96e 100644
+--- a/ui/base/dragdrop/os_exchange_data_provider_factory.cc
++++ b/ui/base/dragdrop/os_exchange_data_provider_factory.cc
+@@ -7,7 +7,8 @@
+ #include "base/notreached.h"
+ #include "build/build_config.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #include "ui/base/dragdrop/os_exchange_data_provider_factory_ozone.h"
+ #include "ui/base/dragdrop/os_exchange_data_provider_non_backed.h"
+ #elif BUILDFLAG(IS_APPLE)
+@@ -21,7 +22,7 @@ namespace ui {
+ // static
+ std::unique_ptr<OSExchangeDataProvider>
+ OSExchangeDataProviderFactory::CreateProvider() {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   // The instance can be nullptr in tests that do not instantiate the platform,
+   // or on platforms that do not implement specific drag'n'drop.  For them,
+   // falling back to the Aura provider should be fine.
+diff --git a/ui/base/idle/BUILD.gn b/ui/base/idle/BUILD.gn
+index ad99568afe..8c55398ec5 100644
+--- a/ui/base/idle/BUILD.gn
++++ b/ui/base/idle/BUILD.gn
+@@ -65,7 +65,8 @@ component("idle") {
+     sources += [ "idle_fuchsia.cc" ]
+   }
+ 
+-  if (is_linux) {
++  # The Linux file asks the screen, and D-Bus where there is one.
++  if (is_linux || is_desktopos) {
+     sources += [ "idle_linux.cc" ]
+     deps += [ "//ui/display" ]
+     if (use_dbus) {
+diff --git a/ui/events/keycodes/dom/keycode_converter.cc b/ui/events/keycodes/dom/keycode_converter.cc
+index c69dd14536..e41bb3e0dd 100644
+--- a/ui/events/keycodes/dom/keycode_converter.cc
++++ b/ui/events/keycodes/dom/keycode_converter.cc
+@@ -37,7 +37,9 @@ namespace {
+ #elif BUILDFLAG(IS_ANDROID)
+ #define DOM_CODE(usb, evdev, xkb, win, mac, code, id) \
+   { usb, evdev, code }
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS's compositor names keys rather than reporting scan codes, and the
++// Ozone platform turns them into DomCodes, so the native code is the USB one.
+ #define DOM_CODE(usb, evdev, xkb, win, mac, code, id) \
+   { usb, usb, code }
+ #else
+diff --git a/ui/gfx/animation/animation.cc b/ui/gfx/animation/animation.cc
+index 5b4c00b18f..3f40719d96 100644
+--- a/ui/gfx/animation/animation.cc
++++ b/ui/gfx/animation/animation.cc
+@@ -115,7 +115,8 @@ base::TimeDelta Animation::RichAnimationDuration(base::TimeDelta duration) {
+   return ShouldRenderRichAnimation() ? duration : base::TimeDelta();
+ }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ // static
+ bool Animation::ShouldRenderRichAnimationImpl() {
+   return true;
+@@ -140,7 +141,8 @@ void Animation::UpdatePrefersReducedMotion() {
+   prefers_reduced_motion_ = false;
+ }
+ #endif  // !BUILDFLAG(IS_ANDROID)
+-#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA)
++#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS) || BUILDFLAG(IS_FUCHSIA) ||
++        // BUILDFLAG(IS_DESKTOPOS)
+ 
+ // static
+ bool Animation::PrefersReducedMotion() {
+diff --git a/ui/gfx/mojom/native_handle_types_mojom_traits.cc b/ui/gfx/mojom/native_handle_types_mojom_traits.cc
+index 22313e64a5..5bcc858aeb 100644
+--- a/ui/gfx/mojom/native_handle_types_mojom_traits.cc
++++ b/ui/gfx/mojom/native_handle_types_mojom_traits.cc
+@@ -84,7 +84,7 @@ bool StructTraits<gfx::mojom::AHardwareBufferHandleDataView,
+ mojo::PlatformHandle StructTraits<
+     gfx::mojom::NativePixmapPlaneDataView,
+     gfx::NativePixmapPlane>::buffer_handle(gfx::NativePixmapPlane& plane) {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   return mojo::PlatformHandle(std::move(plane.fd));
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return mojo::PlatformHandle(std::move(plane.vmo));
+@@ -100,7 +100,7 @@ bool StructTraits<
+   out->size = data.size();
+ 
+   mojo::PlatformHandle handle = data.TakeBufferHandle();
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   if (!handle.is_fd())
+     return false;
+   out->fd = handle.TakeFD();
+diff --git a/ui/gfx/native_pixmap_handle.cc b/ui/gfx/native_pixmap_handle.cc
+index 283d48686a..1958a860e0 100644
+--- a/ui/gfx/native_pixmap_handle.cc
++++ b/ui/gfx/native_pixmap_handle.cc
+@@ -18,6 +18,12 @@
+ #include "base/posix/eintr_wrapper.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include <unistd.h>
++
++#include "base/posix/eintr_wrapper.h"
++#endif
++
+ #if BUILDFLAG(IS_FUCHSIA)
+ #include <lib/zx/vmo.h>
+ #include "base/fuchsia/fuchsia_logging.h"
+@@ -36,7 +42,7 @@ NativePixmapPlane::NativePixmapPlane() : stride(0), offset(0), size(0) {}
+ NativePixmapPlane::NativePixmapPlane(uint32_t stride,
+                                      uint64_t offset,
+                                      uint64_t size
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+                                      ,
+                                      base::ScopedFD fd
+ #elif BUILDFLAG(IS_FUCHSIA)
+@@ -47,7 +53,7 @@ NativePixmapPlane::NativePixmapPlane(uint32_t stride,
+     : stride(stride),
+       offset(offset),
+       size(size)
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+       ,
+       fd(std::move(fd))
+ #elif BUILDFLAG(IS_FUCHSIA)
+@@ -75,7 +81,7 @@ NativePixmapHandle& NativePixmapHandle::operator=(NativePixmapHandle&& other) =
+ NativePixmapHandle CloneHandleForIPC(const NativePixmapHandle& handle) {
+   NativePixmapHandle clone;
+   for (auto& plane : handle.planes) {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+     DCHECK(plane.fd.is_valid());
+     // Combining the HANDLE_EINTR and ScopedFD's constructor causes the compiler
+     // to emit some very strange assembly that tends to cause FD ownership
+@@ -113,7 +119,7 @@ NativePixmapHandle CloneHandleForIPC(const NativePixmapHandle& handle) {
+ #endif
+   }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   clone.modifier = handle.modifier;
+   clone.supports_zero_copy_webgpu_import =
+       handle.supports_zero_copy_webgpu_import;
+diff --git a/ui/gfx/native_pixmap_handle.h b/ui/gfx/native_pixmap_handle.h
+index a0f06338cd..d719434b66 100644
+--- a/ui/gfx/native_pixmap_handle.h
++++ b/ui/gfx/native_pixmap_handle.h
+@@ -14,7 +14,7 @@
+ #include "build/build_config.h"
+ #include "components/viz/common/resources/shared_image_format.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ #include "base/files/scoped_file.h"
+ #endif
+ 
+@@ -34,7 +34,7 @@ struct COMPONENT_EXPORT(GFX) NativePixmapPlane {
+   NativePixmapPlane(uint32_t stride,
+                     uint64_t offset,
+                     uint64_t size
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+                     ,
+                     base::ScopedFD fd
+ #elif BUILDFLAG(IS_FUCHSIA)
+@@ -55,7 +55,7 @@ struct COMPONENT_EXPORT(GFX) NativePixmapPlane {
+   // This is necessary to map the buffers.
+   uint64_t size;
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   // File descriptor for the underlying memory object (usually dmabuf).
+   base::ScopedFD fd;
+ #elif BUILDFLAG(IS_FUCHSIA)
+@@ -78,7 +78,9 @@ struct COMPONENT_EXPORT(GFX) NativePixmapHandle {
+ 
+   std::vector<NativePixmapPlane> planes;
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++// DesktopOS takes Ozone's paths, which read the modifier, though its pixmaps
++// have none.
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   // The modifier is retrieved from GBM library and passed to EGL driver.
+   // Generally it's platform specific, and we don't need to modify it in
+   // Chromium code. Also one per plane per entry.
+diff --git a/ui/menus/BUILD.gn b/ui/menus/BUILD.gn
+index dbf5936ff2..505ec14346 100644
+--- a/ui/menus/BUILD.gn
++++ b/ui/menus/BUILD.gn
+@@ -4,7 +4,7 @@
+ 
+ import("//testing/test.gni")
+ assert(is_win || is_mac || is_linux || is_chromeos || is_android ||
+-       is_fuchsia || is_ios)
++       is_fuchsia || is_ios || is_desktopos)
+ 
+ component("menus") {
+   sources = [
+diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
+index b113be5131..54ff01c702 100644
+--- a/ui/shell_dialogs/BUILD.gn
++++ b/ui/shell_dialogs/BUILD.gn
+@@ -140,7 +140,8 @@ component("shell_dialogs") {
+     ]
+   }
+ 
+-  if (is_fuchsia) {
++  # No file dialogs on DesktopOS yet either; the native ones would serve.
++  if (is_fuchsia || is_desktopos) {
+     sources += [ "select_file_dialog_fuchsia.cc" ]
+   }
+ }

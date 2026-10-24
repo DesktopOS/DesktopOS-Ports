@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:53:00 -0400
+Subject: [PATCH] Build ANGLE for DesktopOS
+
+DesktopOS is a POSIX platform to ANGLE, with Linux's system utilities.
+It has no GL, Vulkan or WebGPU backend there yet, since Chromium draws
+in software on DesktopOS, so no Vulkan loader is built either.
+---
+ gni/angle.gni         | 16 ++++++++++------
+ src/common/platform.h |  2 +-
+ src/libGLESv2.gni     |  2 +-
+ 3 files changed, 12 insertions(+), 8 deletions(-)
+
+diff --git a/gni/angle.gni b/gni/angle.gni
+index 34451e3..b3fb6ff 100644
+--- a/gni/angle.gni
++++ b/gni/angle.gni
+@@ -186,8 +186,10 @@ declare_args() {
+   }
+ 
+   # Vulkan loader is statically linked on Mac unless the embedder specifies
+-  # otherwise. http://anglebug.com/40096682
+-  angle_shared_libvulkan = !is_mac || angle_shared_libvulkan_on_mac
++  # otherwise. http://anglebug.com/40096682 DesktopOS has no Vulkan backend
++  # (see angle_enable_vulkan), so no loader.
++  angle_shared_libvulkan =
++      (!is_mac || angle_shared_libvulkan_on_mac) && !is_desktopos
+ 
+   # There's no "is_winuwp" helper in BUILDCONFIG.gn, so we define one ourselves
+   # Windows App SDK is almost UWP but for Win32, so we want all the same things
+@@ -230,7 +232,8 @@ declare_args() {
+   angle_enable_gl =
+       (ozone_platform_drm || ozone_platform_wayland || !is_linux ||
+        ((angle_use_x11 && !is_chromeos) || angle_use_wayland || is_castos)) &&
+-      !is_fuchsia && !angle_is_winuwp && !is_win_arm64 && !is_ios
++      !is_fuchsia && !angle_is_winuwp && !is_win_arm64 && !is_ios &&
++      !is_desktopos
+ 
+   angle_enable_vulkan =
+       angle_has_build &&
+@@ -252,11 +255,12 @@ declare_args() {
+   # Enables the OpenCL pass-through back end
+   angle_enable_cl_passthrough = angle_enable_cl
+ 
+-  # Disable WGPU backend. Currently disabled on Android, Fuchsia, WinUWP, and
+-  # Win MSVC. X11 or Wayland required on Linux.
++  # Disable WGPU backend. Currently disabled on Android, Fuchsia, DesktopOS,
++  # WinUWP, and Win MSVC. X11 or Wayland required on Linux.
+   # anglebug.com/42266968
+   angle_enable_wgpu =
+-      !is_official_build && !(is_android || is_fuchsia || angle_is_winuwp) &&
++      !is_official_build &&
++      !(is_android || is_fuchsia || is_desktopos || angle_is_winuwp) &&
+       (!is_win || is_clang) &&
+       (!is_linux || angle_use_x11 || angle_use_wayland) &&
+       defined(angle_dawn_dir) && checkout_angle_dawn_deps
+diff --git a/src/common/platform.h b/src/common/platform.h
+index cae59a1..e9b1bcc 100644
+--- a/src/common/platform.h
++++ b/src/common/platform.h
+@@ -25,7 +25,7 @@
+ #    define ANGLE_PLATFORM_POSIX 1
+ #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||              \
+     defined(__DragonFly__) || defined(__sun) || defined(__GLIBC__) || defined(__GNU__) || \
+-    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__)
++    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__) || defined(__desktopos__)
+ #    define ANGLE_PLATFORM_POSIX 1
+ #else
+ #    error Unsupported platform.
+diff --git a/src/libGLESv2.gni b/src/libGLESv2.gni
+index 2360cc0..8716d18 100644
+--- a/src/libGLESv2.gni
++++ b/src/libGLESv2.gni
+@@ -126,7 +126,7 @@ if (is_android && angle_enable_unwind_backtrace_support) {
+   libangle_common_sources += [ "src/common/backtrace_utils_noop.cpp" ]
+ }
+ 
+-if (is_linux || is_chromeos || is_android || is_fuchsia) {
++if (is_linux || is_chromeos || is_android || is_fuchsia || is_desktopos) {
+   libangle_common_sources += [
+     "src/common/system_utils_linux.cpp",
+     "src/common/system_utils_posix.cpp",

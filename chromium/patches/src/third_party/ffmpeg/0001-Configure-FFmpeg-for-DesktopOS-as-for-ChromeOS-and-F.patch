@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:52:25 -0400
+Subject: [PATCH] Configure FFmpeg for DesktopOS as for ChromeOS and Fuchsia
+
+FFmpeg's generated configuration is the Linux one, which DesktopOS
+shares.
+---
+ ffmpeg_options.gni | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/ffmpeg_options.gni b/ffmpeg_options.gni
+index a6a012e..6c89b08 100644
+--- a/ffmpeg_options.gni
++++ b/ffmpeg_options.gni
+@@ -63,7 +63,7 @@ if (current_cpu == "x86") {
+ os_config = current_os
+ if ((is_linux || is_chromeos) && is_msan) {
+   os_config = "linux-noasm"
+-} else if (is_chromeos || is_fuchsia) {
++} else if (is_chromeos || is_fuchsia || is_desktopos) {
+   os_config = "linux"
+ } else if (is_win && !is_clang) {
+   os_config = "win-msvc"

@@ -1,0 +1,399 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:42:04 -0400
+Subject: [PATCH 19/27] Port net to DesktopOS
+
+- DNS: DesktopOS has no resolv.h, since its resolver lives in the
+  network service. Its DnsConfigService never reads a configuration,
+  which leaves resolution to the system through getaddrinfo.
+- Certificates: trust the Chrome Root Store alone, as ChromeOS does
+  without a person's own roots, since the OS has no store of its own.
+- Network changes: the passive notifier, since nothing reports them.
+- UDP: received packets are not read for their ECN bits.
+- Local sockets carry no peer credentials.
+- MIME types come from Chromium's built-in table alone.
+---
+ net/BUILD.gn                                  |  6 +++-
+ net/base/network_change_notifier.cc           |  7 +++-
+ net/base/network_change_notifier_passive.cc   |  9 ++++-
+ net/base/platform_mime_util_desktopos.cc      | 30 ++++++++++++++++
+ net/cert/cert_verify_proc.cc                  |  4 ++-
+ net/dns/BUILD.gn                              |  5 +++
+ net/dns/dns_config_service_desktopos.cc       | 35 ++++++++++++++++++
+ net/dns/dns_config_service_desktopos.h        | 36 +++++++++++++++++++
+ net/dns/dns_reloader.cc                       |  6 ++--
+ net/dns/public/BUILD.gn                       |  5 +--
+ net/features.gni                              |  3 +-
+ net/socket/udp_socket_posix.cc                |  6 ++++
+ net/socket/unix_domain_server_socket_posix.cc |  3 ++
+ .../cert_verifier/cert_verifier_creation.cc   |  3 +-
+ .../cert_verifier_service_factory.cc          |  5 +++
+ 15 files changed, 153 insertions(+), 10 deletions(-)
+ create mode 100644 net/base/platform_mime_util_desktopos.cc
+ create mode 100644 net/dns/dns_config_service_desktopos.cc
+ create mode 100644 net/dns/dns_config_service_desktopos.h
+
+diff --git a/net/BUILD.gn b/net/BUILD.gn
+index e71ef4cdff..00d65c18cb 100644
+--- a/net/BUILD.gn
++++ b/net/BUILD.gn
+@@ -1626,7 +1626,7 @@ component("net") {
+     sources += [ "disk_cache/blockfile/mapped_file_posix.cc" ]
+   }
+ 
+-  if (is_android || is_chromeos || is_linux) {
++  if (is_android || is_chromeos || is_linux || is_desktopos) {
+     sources += [
+       "base/network_change_notifier_passive.cc",
+       "base/network_change_notifier_passive.h",
+@@ -1751,6 +1751,10 @@ component("net") {
+     ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [ "base/platform_mime_util_desktopos.cc" ]
++  }
++
+   if (enable_unix_sockets) {
+     sources += [
+       "socket/unix_domain_client_socket_posix.cc",
+diff --git a/net/base/network_change_notifier.cc b/net/base/network_change_notifier.cc
+index 6294bbec43..01e0295a40 100644
+--- a/net/base/network_change_notifier.cc
++++ b/net/base/network_change_notifier.cc
+@@ -38,7 +38,7 @@
+ #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+ #elif BUILDFLAG(IS_APPLE)
+ #include "net/base/network_change_notifier_apple.h"
+-#elif BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#elif BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOPOS)
+ #include "net/base/network_change_notifier_passive.h"
+ #elif BUILDFLAG(IS_FUCHSIA)
+ #include "net/base/network_change_notifier_fuchsia.h"
+@@ -313,6 +313,11 @@ std::unique_ptr<NetworkChangeNotifier> NetworkChangeNotifier::CreateIfNeeded(
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return std::make_unique<NetworkChangeNotifierFuchsia>(
+       /*require_wlan=*/false);
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The network service does not report changes to programs yet, so the
++  // connection keeps the type it started with.
++  return std::make_unique<NetworkChangeNotifierPassive>(initial_type,
++                                                        initial_subtype);
+ #else
+   NOTIMPLEMENTED();
+   return nullptr;
+diff --git a/net/base/network_change_notifier_passive.cc b/net/base/network_change_notifier_passive.cc
+index a5d54954ef..0241f1b42e 100644
+--- a/net/base/network_change_notifier_passive.cc
++++ b/net/base/network_change_notifier_passive.cc
+@@ -12,9 +12,13 @@
+ #include "base/notimplemented.h"
+ #include "base/task/task_traits.h"
+ #include "build/build_config.h"
+-#include "net/dns/dns_config_service_posix.h"
+ #include "net/dns/system_dns_config_change_notifier.h"
+ 
++// DesktopOS has no resolv.h for this header to include.
++#if !BUILDFLAG(IS_DESKTOPOS)
++#include "net/dns/dns_config_service_posix.h"
++#endif
++
+ #if BUILDFLAG(IS_ANDROID)
+ #include "net/android/network_change_notifier_android.h"
+ #endif
+@@ -119,6 +123,9 @@ NetworkChangeNotifierPassive::NetworkChangeCalculatorParamsPassive() {
+   params = NetworkChangeNotifierAndroid::NetworkChangeCalculatorParamsAndroid();
+ #elif BUILDFLAG(IS_LINUX)
+   params = NetworkChangeNotifierLinux::NetworkChangeCalculatorParamsLinux();
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // Nothing reports changes on DesktopOS yet (see CreateIfNeeded), so there
++  // are no signals to debounce.
+ #else
+   NOTIMPLEMENTED();
+ #endif
+diff --git a/net/base/platform_mime_util_desktopos.cc b/net/base/platform_mime_util_desktopos.cc
+new file mode 100644
+index 0000000000..8bd7d07bca
+--- /dev/null
++++ b/net/base/platform_mime_util_desktopos.cc
+@@ -0,0 +1,30 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "net/base/platform_mime_util.h"
++
++#include <string>
++
++namespace net {
++
++// DesktopOS has no MIME database of its own; Chromium's built-in mappings are
++// the only ones.
++
++bool PlatformMimeUtil::GetPlatformMimeTypeFromExtension(
++    const base::FilePath::StringType& extension,
++    std::string* result) const {
++  return false;
++}
++
++bool PlatformMimeUtil::GetPlatformPreferredExtensionForMimeType(
++    std::string_view mime_type,
++    base::FilePath::StringType* extension) const {
++  return false;
++}
++
++void PlatformMimeUtil::GetPlatformExtensionsForMimeType(
++    std::string_view mime_type,
++    std::unordered_set<base::FilePath::StringType>* extensions) const {}
++
++}  // namespace net
+diff --git a/net/cert/cert_verify_proc.cc b/net/cert/cert_verify_proc.cc
+index 042b35bec9..38b8421d95 100644
+--- a/net/cert/cert_verify_proc.cc
++++ b/net/cert/cert_verify_proc.cc
+@@ -419,7 +419,9 @@ scoped_refptr<CertVerifyProc> CertVerifyProc::CreateBuiltinWithChromeRootStore(
+   return CreateCertVerifyProcBuiltin(
+       std::move(cert_net_fetcher), std::move(crl_set), std::move(ct_verifier),
+       std::move(ct_policy_enforcer),
+-#if BUILDFLAG(IS_CHROMEOS)
++// DesktopOS has no store of roots a person added; it trusts the Chrome Root
++// Store alone.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+       CreateChromeOnlySystemTrustStore(std::move(chrome_root)),
+ #else
+       CreateSslSystemTrustStoreChromeRoot(std::move(chrome_root)),
+diff --git a/net/dns/BUILD.gn b/net/dns/BUILD.gn
+index 5f416202e1..dbe4258419 100644
+--- a/net/dns/BUILD.gn
++++ b/net/dns/BUILD.gn
+@@ -176,6 +176,11 @@ source_set("dns") {
+       "dns_config_service_linux.cc",
+       "dns_config_service_linux.h",
+     ]
++  } else if (is_desktopos) {
++    sources += [
++      "dns_config_service_desktopos.cc",
++      "dns_config_service_desktopos.h",
++    ]
+   } else if (is_posix) {
+     sources += [
+       "dns_config_service_posix.cc",
+diff --git a/net/dns/dns_config_service_desktopos.cc b/net/dns/dns_config_service_desktopos.cc
+new file mode 100644
+index 0000000000..49e604d1f9
+--- /dev/null
++++ b/net/dns/dns_config_service_desktopos.cc
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "net/dns/dns_config_service_desktopos.h"
++
++#include <memory>
++
++#include "base/files/file_path.h"
++
++namespace net {
++namespace internal {
++
++DnsConfigServiceDesktopOS::DnsConfigServiceDesktopOS()
++    : DnsConfigService(base::FilePath::StringViewType() /* hosts_file_path */) {
++}
++
++DnsConfigServiceDesktopOS::~DnsConfigServiceDesktopOS() = default;
++
++void DnsConfigServiceDesktopOS::ReadConfigNow() {}
++
++void DnsConfigServiceDesktopOS::ReadHostsNow() {}
++
++bool DnsConfigServiceDesktopOS::StartWatching() {
++  return false;
++}
++
++}  // namespace internal
++
++// static
++std::unique_ptr<DnsConfigService> DnsConfigService::CreateSystemService() {
++  return std::make_unique<internal::DnsConfigServiceDesktopOS>();
++}
++
++}  // namespace net
+diff --git a/net/dns/dns_config_service_desktopos.h b/net/dns/dns_config_service_desktopos.h
+new file mode 100644
+index 0000000000..4750b3648a
+--- /dev/null
++++ b/net/dns/dns_config_service_desktopos.h
+@@ -0,0 +1,36 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef NET_DNS_DNS_CONFIG_SERVICE_DESKTOPOS_H_
++#define NET_DNS_DNS_CONFIG_SERVICE_DESKTOPOS_H_
++
++#include "net/dns/dns_config_service.h"
++
++namespace net {
++namespace internal {
++
++// DnsConfigService for DesktopOS, whose resolver lives in the OS's network
++// service and is reached through getaddrinfo(); there is no resolv.conf to
++// read. It reports no config, so names are always resolved by getaddrinfo().
++class NET_EXPORT_PRIVATE DnsConfigServiceDesktopOS : public DnsConfigService {
++ public:
++  DnsConfigServiceDesktopOS();
++
++  DnsConfigServiceDesktopOS(const DnsConfigServiceDesktopOS&) = delete;
++  DnsConfigServiceDesktopOS& operator=(const DnsConfigServiceDesktopOS&) =
++      delete;
++
++  ~DnsConfigServiceDesktopOS() override;
++
++ protected:
++  // DnsConfigService overrides.
++  void ReadConfigNow() override;
++  void ReadHostsNow() override;
++  bool StartWatching() override;
++};
++
++}  // namespace internal
++}  // namespace net
++
++#endif  // NET_DNS_DNS_CONFIG_SERVICE_DESKTOPOS_H_
+diff --git a/net/dns/dns_reloader.cc b/net/dns/dns_reloader.cc
+index e95bf654c6..d4c51d5703 100644
+--- a/net/dns/dns_reloader.cc
++++ b/net/dns/dns_reloader.cc
+@@ -8,7 +8,9 @@
+ 
+ // If we're not on a POSIX system, it's not even safe to try to include resolv.h
+ // - there's not guarantee it exists at all. :(
+-#if BUILDFLAG(IS_POSIX)
++// DesktopOS has no resolv.h: its resolver, in the network service, reads its
++// own configuration.
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+ #include <resolv.h>
+ 
+@@ -36,7 +38,7 @@
+ // below - it would be easy for the copies below to get out of sync.
+ #define USE_RES_NINIT
+ #endif  // defined(_RES) && ...
+-#endif  // BUILDFLAG(IS_POSIX)
++#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if defined(USE_RES_NINIT)
+ 
+diff --git a/net/dns/public/BUILD.gn b/net/dns/public/BUILD.gn
+index 32bec8338d..7073eec4e5 100644
+--- a/net/dns/public/BUILD.gn
++++ b/net/dns/public/BUILD.gn
+@@ -45,7 +45,8 @@ source_set("public") {
+     "util.h",
+   ]
+ 
+-  if (is_posix && !is_android) {
++  # DesktopOS has no resolv.h; see dns_config_service_desktopos.h.
++  if (is_posix && !is_android && !is_desktopos) {
+     sources += [
+       "resolv_reader.cc",
+       "resolv_reader.h",
+@@ -80,7 +81,7 @@ source_set("tests") {
+     "doh_provider_entry_unittest.cc",
+   ]
+ 
+-  if (is_posix && !is_android) {
++  if (is_posix && !is_android && !is_desktopos) {
+     sources += [ "resolv_reader_unittest.cc" ]
+   }
+ 
+diff --git a/net/features.gni b/net/features.gni
+index 29c0520cc3..7b6de877b1 100644
+--- a/net/features.gni
++++ b/net/features.gni
+@@ -53,7 +53,8 @@ declare_args() {
+ 
+   # Platforms for which certificate verification can only be performed using
+   # the builtin cert verifier with the Chrome Root Store.
+-  chrome_root_store_only = is_win || is_mac || is_linux || is_chromeos
++  chrome_root_store_only =
++      is_win || is_mac || is_linux || is_chromeos || is_desktopos
+ 
+   # DBSC is only supported on Windows, Linux and Mac for now.
+   enable_device_bound_sessions = is_win || is_linux || is_mac
+diff --git a/net/socket/udp_socket_posix.cc b/net/socket/udp_socket_posix.cc
+index b1f48b0b05..1a401bfedb 100644
+--- a/net/socket/udp_socket_posix.cc
++++ b/net/socket/udp_socket_posix.cc
+@@ -806,6 +806,11 @@ int UDPSocketPosix::SetRecvTos() {
+   DCHECK_NE(socket_, kInvalidSocket);
+   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS's network service does not report the ECN bits of received
++  // packets, so every packet reads as not ECN-capable, which QUIC allows for.
++  return OK;
++#else
+   uint32_t ecn = 1;
+   if (addr_family_ == AF_INET6) {
+     if (setsockopt(socket_, IPPROTO_IPV6, IPV6_RECVTCLASS, &ecn, sizeof(ecn)) !=
+@@ -831,6 +836,7 @@ int UDPSocketPosix::SetRecvTos() {
+ 
+   int rv = setsockopt(socket_, IPPROTO_IP, IP_RECVTOS, &ecn, sizeof(ecn));
+   return rv == 0 ? OK : MapSystemError(errno);
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ }
+ 
+ void UDPSocketPosix::SetMsgConfirm(bool confirm) {
+diff --git a/net/socket/unix_domain_server_socket_posix.cc b/net/socket/unix_domain_server_socket_posix.cc
+index 4cb79bdd75..5421c50946 100644
+--- a/net/socket/unix_domain_server_socket_posix.cc
++++ b/net/socket/unix_domain_server_socket_posix.cc
+@@ -46,6 +46,9 @@ bool UnixDomainServerSocket::GetPeerCredentials(SocketDescriptor socket,
+   credentials->user_id = user_cred.uid;
+   credentials->group_id = user_cred.gid;
+   return true;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS's local sockets carry no peer credentials.
++  return false;
+ #else
+   return getpeereid(
+       socket, &credentials->user_id, &credentials->group_id) == 0;
+diff --git a/services/cert_verifier/cert_verifier_creation.cc b/services/cert_verifier/cert_verifier_creation.cc
+index c28eba8e0e..0591b3c352 100644
+--- a/services/cert_verifier/cert_verifier_creation.cc
++++ b/services/cert_verifier/cert_verifier_creation.cc
+@@ -129,7 +129,8 @@ class CertVerifyProcFactoryImpl : public net::CertVerifyProcFactory {
+                                                 root_store_mtc_metadata);
+ 
+     std::unique_ptr<net::SystemTrustStore> trust_store;
+-#if BUILDFLAG(IS_CHROMEOS)
++    // DesktopOS has no platform store of roots; see net's cert_verify_proc.cc.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+     trust_store = net::CreateChromeOnlySystemTrustStore(std::move(chrome_root));
+ #else
+     if (instance_params.include_system_trust_store) {
+diff --git a/services/cert_verifier/cert_verifier_service_factory.cc b/services/cert_verifier/cert_verifier_service_factory.cc
+index 26e6bf32bb..521d800748 100644
+--- a/services/cert_verifier/cert_verifier_service_factory.cc
++++ b/services/cert_verifier/cert_verifier_service_factory.cc
+@@ -174,6 +174,10 @@ bool IsAnchorTrustedOnThisChromeVersion(
+ mojom::PlatformRootStoreInfoPtr GetPlatformRootStoreInfoOnBackgroundThread() {
+   mojom::PlatformRootStoreInfoPtr info_ptr =
+       mojom::PlatformRootStoreInfo::New();
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS has no platform store of roots.
++  return info_ptr;
++#else
+   std::unique_ptr<net::SystemTrustStore> system_trust_store =
+       net::CreateSslSystemTrustStoreChromeRoot(
+           std::make_unique<net::TrustStoreChrome>());
+@@ -204,6 +208,7 @@ mojom::PlatformRootStoreInfoPtr GetPlatformRootStoreInfoOnBackgroundThread() {
+   }
+ 
+   return info_ptr;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ }
+ #endif
+ #endif  // BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)

@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:48:26 -0400
+Subject: [PATCH 22/27] Port the GPU and media layers to DesktopOS
+
+DesktopOS reports no GPU to Chromium, which draws in software there,
+so its GPU information names no device. The GPU control lists get a
+DesktopOS system type of their own, which no entry names, and GPU tests
+an unknown one. Shared images take native pixmaps, and the GPU service
+Ozone's image transport surfaces, as on Linux.
+
+Media has no audio backend over the OS's audio service yet: output
+plays to nothing and input is silence, through the fake audio manager.
+Capture is built, with fake video devices reporting an unknown API, and
+WebRTC's audio processing takes the analog gain control Fuchsia does.
+---
+ .../shared_image/shared_image_factory.cc      |  3 +-
+ gpu/config/BUILD.gn                           |  3 ++
+ gpu/config/gpu_control_list.cc                |  2 ++
+ gpu/config/gpu_control_list.h                 |  2 ++
+ gpu/config/gpu_info_collector_desktopos.cc    | 28 +++++++++++++++++++
+ gpu/config/gpu_test_config.cc                 |  3 ++
+ gpu/ipc/service/BUILD.gn                      |  4 ++-
+ gpu/ipc/service/gpu_init.cc                   |  2 +-
+ media/audio/BUILD.gn                          |  4 +++
+ .../desktopos/audio_manager_desktopos.cc      | 21 ++++++++++++++
+ .../fake_video_capture_device_factory.cc      |  2 ++
+ media/media_options.gni                       |  3 +-
+ media/webrtc/helpers.cc                       |  4 +--
+ 13 files changed, 75 insertions(+), 6 deletions(-)
+ create mode 100644 gpu/config/gpu_info_collector_desktopos.cc
+ create mode 100644 media/audio/desktopos/audio_manager_desktopos.cc
+
+diff --git a/gpu/command_buffer/service/shared_image/shared_image_factory.cc b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
+index 39c5e6b1fb..d8f3dea24f 100644
+--- a/gpu/command_buffer/service/shared_image/shared_image_factory.cc
++++ b/gpu/command_buffer/service/shared_image/shared_image_factory.cc
+@@ -130,7 +130,8 @@ const char* GmbTypeToString(gfx::GpuMemoryBufferType type) {
+     case gfx::IO_SURFACE_BUFFER:
+       return "platform";
+ #endif
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+     case gfx::NATIVE_PIXMAP:
+       return "platform";
+ #endif
+diff --git a/gpu/config/BUILD.gn b/gpu/config/BUILD.gn
+index 09bedb08fc..26bc461c5d 100644
+--- a/gpu/config/BUILD.gn
++++ b/gpu/config/BUILD.gn
+@@ -127,6 +127,9 @@ component("config") {
+   if (is_fuchsia) {
+     sources += [ "gpu_info_collector_fuchsia.cc" ]
+   }
++  if (is_desktopos) {
++    sources += [ "gpu_info_collector_desktopos.cc" ]
++  }
+ 
+   sources += process_json_outputs
+ 
+diff --git a/gpu/config/gpu_control_list.cc b/gpu/config/gpu_control_list.cc
+index a7c6208cb0..c2f7879bf2 100644
+--- a/gpu/config/gpu_control_list.cc
++++ b/gpu/config/gpu_control_list.cc
+@@ -843,6 +843,8 @@ GpuControlList::OsType GpuControlList::GetOsType() {
+   return kOsMacosx;
+ #elif BUILDFLAG(IS_IOS)
+   return kOsIOS;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return kOsDesktopOS;
+ #else
+   return kOsAny;
+ #endif
+diff --git a/gpu/config/gpu_control_list.h b/gpu/config/gpu_control_list.h
+index 12a6cfe578..5ad2821c84 100644
+--- a/gpu/config/gpu_control_list.h
++++ b/gpu/config/gpu_control_list.h
+@@ -34,6 +34,8 @@ class GPU_CONFIG_EXPORT GpuControlList {
+     kOsAndroid,
+     kOsFuchsia,
+     kOsIOS,
++    // No entry names DesktopOS, so only those for every system apply.
++    kOsDesktopOS,
+     kOsAny
+   };
+ 
+diff --git a/gpu/config/gpu_info_collector_desktopos.cc b/gpu/config/gpu_info_collector_desktopos.cc
+new file mode 100644
+index 0000000000..a6e96bc8a8
+--- /dev/null
++++ b/gpu/config/gpu_info_collector_desktopos.cc
+@@ -0,0 +1,28 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "gpu/config/gpu_info_collector.h"
++
++#include "base/trace_event/trace_event.h"
++#include "ui/gl/gl_display.h"
++#include "ui/gl/gl_utils.h"
++
++namespace gpu {
++
++bool CollectContextGraphicsInfo(GPUInfo* gpu_info) {
++  DCHECK(gpu_info);
++
++  TRACE_EVENT0("gpu", "gpu_info_collector::CollectGraphicsInfo");
++
++  return CollectGraphicsInfoGL(gpu_info, gl::GetDefaultDisplay());
++}
++
++// DesktopOS reports no GPU devices to Chromium: ANGLE's system information has
++// no backend for it, and Chromium draws in software there.
++bool CollectBasicGraphicsInfo(GPUInfo* gpu_info) {
++  DCHECK(gpu_info);
++  return false;
++}
++
++}  // namespace gpu
+diff --git a/gpu/config/gpu_test_config.cc b/gpu/config/gpu_test_config.cc
+index 51567417cf..56c9977a2f 100644
+--- a/gpu/config/gpu_test_config.cc
++++ b/gpu/config/gpu_test_config.cc
+@@ -87,6 +87,9 @@ GPUTestConfig::OS GetCurrentOS() {
+   return GPUTestConfig::kOsFuchsia;
+ #elif BUILDFLAG(IS_IOS)
+   return GPUTestConfig::kOsIOS;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // GPU tests have no expectations for DesktopOS.
++  return GPUTestConfig::kOsUnknown;
+ #else
+ #error "unknown os"
+ #endif
+diff --git a/gpu/ipc/service/BUILD.gn b/gpu/ipc/service/BUILD.gn
+index 71c53f0d23..df28631d5f 100644
+--- a/gpu/ipc/service/BUILD.gn
++++ b/gpu/ipc/service/BUILD.gn
+@@ -140,7 +140,9 @@ component("service") {
+     sources += [ "image_transport_surface_android.cc" ]
+     libs += [ "android" ]
+   }
+-  if (is_linux || is_chromeos) {
++
++  # The Linux file makes Ozone's surfaces, which DesktopOS's are too.
++  if (is_linux || is_chromeos || is_desktopos) {
+     sources += [ "image_transport_surface_linux.cc" ]
+   }
+   if (is_chromeos) {
+diff --git a/gpu/ipc/service/gpu_init.cc b/gpu/ipc/service/gpu_init.cc
+index 710d5de3d8..1ccdc17897 100644
+--- a/gpu/ipc/service/gpu_init.cc
++++ b/gpu/ipc/service/gpu_init.cc
+@@ -991,7 +991,7 @@ bool GpuInit::InitializeAndStartSandbox(base::CommandLine* command_line,
+   ui::OzonePlatform::GetInstance()->AfterSandboxEntry();
+   [[maybe_unused]] auto* factory =
+       ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
+-  bool filter_set = false;
++  [[maybe_unused]] bool filter_set = false;
+ #if BUILDFLAG(ENABLE_VULKAN)
+   if (gpu_feature_info_.status_values[GPU_FEATURE_TYPE_VULKAN] ==
+           kGpuFeatureStatusEnabled &&
+diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
+index 6aa7e5cafa..a6c95a2b35 100644
+--- a/media/audio/BUILD.gn
++++ b/media/audio/BUILD.gn
+@@ -294,6 +294,10 @@ source_set("audio") {
+     sources += [ "linux/audio_manager_linux.cc" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [ "desktopos/audio_manager_desktopos.cc" ]
++  }
++
+   if (use_alsa) {
+     libs += [ "asound" ]
+     sources += [
+diff --git a/media/audio/desktopos/audio_manager_desktopos.cc b/media/audio/desktopos/audio_manager_desktopos.cc
+new file mode 100644
+index 0000000000..ae967b4f85
+--- /dev/null
++++ b/media/audio/desktopos/audio_manager_desktopos.cc
+@@ -0,0 +1,21 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include <memory>
++
++#include "media/audio/audio_manager.h"
++#include "media/audio/fake_audio_manager.h"
++
++namespace media {
++
++// There is no backend over the DesktopOS audio service yet, so output is
++// played to nothing and input is silence, as on Linux without an audio system.
++std::unique_ptr<AudioManager> CreateAudioManager(
++    std::unique_ptr<AudioThread> audio_thread,
++    AudioLogFactory* audio_log_factory) {
++  return std::make_unique<FakeAudioManager>(std::move(audio_thread),
++                                            audio_log_factory);
++}
++
++}  // namespace media
+diff --git a/media/capture/video/fake_video_capture_device_factory.cc b/media/capture/video/fake_video_capture_device_factory.cc
+index 920c9d3267..cadcd46e4c 100644
+--- a/media/capture/video/fake_video_capture_device_factory.cc
++++ b/media/capture/video/fake_video_capture_device_factory.cc
+@@ -242,6 +242,8 @@ void FakeVideoCaptureDeviceFactory::GetDevicesInfo(
+         VideoCaptureApi::ANDROID_API2_LEGACY;
+ #elif BUILDFLAG(IS_FUCHSIA)
+         VideoCaptureApi::FUCHSIA_CAMERA3;
++#elif BUILDFLAG(IS_DESKTOPOS)
++        VideoCaptureApi::UNKNOWN;
+ #else
+ #error Unsupported platform
+ #endif
+diff --git a/media/media_options.gni b/media/media_options.gni
+index f3313ea467..e68879c1c0 100644
+--- a/media/media_options.gni
++++ b/media/media_options.gni
+@@ -131,7 +131,8 @@ declare_args() {
+   # Determines if a GpuChannel is needed between media capture utility process
+   # and gpu process for a given platform.
+   enable_gpu_channel_media_capture =
+-      is_linux || is_win || is_chromeos || is_apple || is_android || is_fuchsia
++      is_linux || is_win || is_chromeos || is_apple || is_android ||
++      is_fuchsia || is_desktopos
+ }
+ 
+ # Use another declare_args() to allow dependence on args defined above.
+diff --git a/media/webrtc/helpers.cc b/media/webrtc/helpers.cc
+index 2be0defec9..d1bdcb3d69 100644
+--- a/media/webrtc/helpers.cc
++++ b/media/webrtc/helpers.cc
+@@ -68,12 +68,12 @@ void ConfigAutomaticGainControl(const AudioProcessingSettings& settings,
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   const bool kInputVolumeAdjustmentOverrideAllowed = true;
+-#elif BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   const bool kInputVolumeAdjustmentOverrideAllowed = false;
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   // Use AGC2 digital and input volume controller.
+   // TODO(crbug.com/40872787): Remove `kWebRtcAllowInputVolumeAdjustment` safely
+   // and set `input_volume_controller.enabled` true.

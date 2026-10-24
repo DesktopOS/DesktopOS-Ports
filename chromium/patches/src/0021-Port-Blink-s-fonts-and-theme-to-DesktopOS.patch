@@ -1,0 +1,284 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:47:52 -0400
+Subject: [PATCH 21/27] Port Blink's fonts and theme to DesktopOS
+
+Skia finds fonts with its directory font manager over /Desktop/Fonts,
+and Blink and gfx take them through Skia alone, as on Fuchsia: Blink's
+font cache, metrics and platform data take Fuchsia's paths, and gfx
+uses Skia's fallback and render parameters. The layout theme is
+Fuchsia's, which is Blink's default. Blink reads a thread's stack
+bounds through pthread_getattr_np, and navigator.platform is empty.
+Blink's test support leaves out the fuzzed data provider, whose
+headers the SDK's clang does not install.
+---
+ skia/BUILD.gn                                            | 6 ++++++
+ skia/ext/font_utils.cc                                   | 9 +++++++++
+ .../renderer/core/execution_context/navigator_base.cc    | 2 +-
+ third_party/blink/renderer/core/layout/build.gni         | 3 ++-
+ third_party/blink/renderer/platform/BUILD.gn             | 8 +++++---
+ third_party/blink/renderer/platform/fonts/font_cache.cc  | 2 +-
+ .../blink/renderer/platform/fonts/font_metrics.cc        | 6 +++---
+ .../blink/renderer/platform/fonts/font_platform_data.cc  | 5 +++--
+ .../renderer/platform/fonts/skia/font_cache_skia.cc      | 3 ++-
+ .../renderer/platform/fonts/skia/sktypeface_factory.cc   | 6 +++---
+ third_party/blink/renderer/platform/wtf/stack_util.cc    | 7 ++++---
+ ui/gfx/BUILD.gn                                          | 5 +++--
+ 12 files changed, 42 insertions(+), 20 deletions(-)
+
+diff --git a/skia/BUILD.gn b/skia/BUILD.gn
+index ef4a697c98..1d41ad3c71 100644
+--- a/skia/BUILD.gn
++++ b/skia/BUILD.gn
+@@ -476,6 +476,12 @@ component("skia") {
+     sources += skia_ports_fontmgr_android_ndk_sources
+   }
+ 
++  if (is_desktopos) {
++    # The system's fonts are files in one directory; see font_utils.cc.
++    public += skia_ports_fontmgr_directory_public
++    sources += skia_ports_fontmgr_directory_sources
++  }
++
+   if (is_fuchsia) {
+     public += skia_ports_fontmgr_fuchsia_public
+     sources += skia_ports_fontmgr_fuchsia_sources
+diff --git a/skia/ext/font_utils.cc b/skia/ext/font_utils.cc
+index eeea5dd2d1..0d87796669 100644
+--- a/skia/ext/font_utils.cc
++++ b/skia/ext/font_utils.cc
+@@ -30,6 +30,10 @@
+ #include "third_party/skia/include/ports/SkFontMgr_mac_ct.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "third_party/skia/include/ports/SkFontMgr_directory.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+ #include "third_party/skia/include/ports/SkFontConfigInterface.h"
+ #include "third_party/skia/include/ports/SkFontMgr_FontConfigInterface.h"
+@@ -100,6 +104,11 @@ static sk_sp<SkFontMgr> fontmgr_factory() {
+                                SkFontScanner_Make_Fontations());
+ #elif BUILDFLAG(IS_WIN)
+   return SkFontMgr_New_DirectWrite();
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The system's fonts. The OS's own font manager also reads the person's
++  // fonts in /User/Fonts, which replace the system's of the same family and
++  // style; this one does not.
++  return SkFontMgr_New_Custom_Directory("/Desktop/Fonts/");
+ #elif defined(SK_FONTMGR_FREETYPE_EMPTY_AVAILABLE)
+   return SkFontMgr_New_Custom_Empty();
+ #else
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index 83f427c5ec..d0e3eebd1c 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -45,7 +45,7 @@ String GetReducedNavigatorPlatform() {
+   return "MacIntel";
+ #elif BUILDFLAG(IS_WIN)
+   return "Win32";
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   return "";
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   return kLinuxX86_64;
+diff --git a/third_party/blink/renderer/core/layout/build.gni b/third_party/blink/renderer/core/layout/build.gni
+index 7220f56eec..78a138d50d 100644
+--- a/third_party/blink/renderer/core/layout/build.gni
++++ b/third_party/blink/renderer/core/layout/build.gni
+@@ -737,7 +737,8 @@ if (is_android) {
+   ]
+ }
+ 
+-if (is_fuchsia) {
++# The default theme, which DesktopOS shares.
++if (is_fuchsia || is_desktopos) {
+   blink_core_sources_layout += [ "layout_theme_fuchsia.cc" ]
+ }
+ 
+diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
+index b8484d6cd9..952095412d 100644
+--- a/third_party/blink/renderer/platform/BUILD.gn
++++ b/third_party/blink/renderer/platform/BUILD.gn
+@@ -1970,7 +1970,8 @@ component("platform") {
+     deps += [ "//third_party/blink/renderer/platform/widget/compositing/android_webview" ]
+   }
+ 
+-  if (is_fuchsia) {
++  # DesktopOS, like Fuchsia, finds fonts through Skia's font manager alone.
++  if (is_fuchsia || is_desktopos) {
+     sources += [ "fonts/fuchsia/font_cache_fuchsia.cc" ]
+   }
+ 
+@@ -2101,8 +2102,9 @@ static_library("test_support") {
+     "widget/compositing/test/stub_widget_base_client.h",
+   ]
+ 
+-  # fuzzed_data_provider may not work with a custom toolchain.
+-  if (custom_toolchain == "" && is_clang) {
++  # fuzzed_data_provider may not work with a custom toolchain. DesktopOS's
++  # clang, the SDK's, installs no fuzzer headers.
++  if (custom_toolchain == "" && is_clang && !is_desktopos) {
+     sources += [
+       "testing/fuzzed_data_provider.cc",
+       "testing/fuzzed_data_provider.h",
+diff --git a/third_party/blink/renderer/platform/fonts/font_cache.cc b/third_party/blink/renderer/platform/fonts/font_cache.cc
+index 09a2d1c79e..0e3a2ac1b8 100644
+--- a/third_party/blink/renderer/platform/fonts/font_cache.cc
++++ b/third_party/blink/renderer/platform/fonts/font_cache.cc
+@@ -142,7 +142,7 @@ const FontPlatformData* FontCache::SystemFontPlatformData(
+     const FontDescription& font_description) {
+   const AtomicString& family = FontCache::SystemFontFamily();
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
+-    BUILDFLAG(IS_IOS)
++    BUILDFLAG(IS_IOS) || BUILDFLAG(IS_DESKTOPOS)
+   if (family.empty() || family == font_family_names::kSystemUi)
+     return nullptr;
+ #else
+diff --git a/third_party/blink/renderer/platform/fonts/font_metrics.cc b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+index 11f9a7e8fc..063d2578d9 100644
+--- a/third_party/blink/renderer/platform/fonts/font_metrics.cc
++++ b/third_party/blink/renderer/platform/fonts/font_metrics.cc
+@@ -42,7 +42,7 @@
+ namespace blink {
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+ // This is the largest VDMX table which we'll try to load and parse.
+ static const size_t kMaxVDMXTableSize = 1024 * 1024;  // 1 MB
+ #endif
+@@ -70,7 +70,7 @@ void FontMetrics::AscentDescentWithHacks(
+   bool is_vdmx_valid = false;
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   // Manually digging up VDMX metrics is only applicable when bytecode hinting
+   // using FreeType.  With DirectWrite or CoreText, no bytecode hinting is ever
+   // done.  This code should be pushed into FreeType (hinted font metrics).
+@@ -118,7 +118,7 @@ void FontMetrics::AscentDescentWithHacks(
+     descent = SkScalarRoundToScalar(metrics.fDescent);
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+     // When subpixel positioning is enabled, if the descent is rounded down,
+     // the descent part of the glyph may be truncated when displayed in a
+     // 'overflow: hidden' container.  To avoid that, borrow 1 unit from the
+diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+index a1db0415e0..b7be887dea 100644
+--- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
++++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
+@@ -226,7 +226,8 @@ WebFontRenderStyle FontPlatformData::QuerySystemRenderStyle(
+     TextRenderingMode text_rendering) {
+   WebFontRenderStyle result;
+ 
+-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_IOS)
++#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_IOS) && \
++    !BUILDFLAG(IS_DESKTOPOS)
+   // If the font name is missing (i.e. probably a web font) or the sandbox is
+   // disabled, use the system defaults.
+   if (family.length() && Platform::Current()->GetSandboxSupport()) {
+@@ -251,7 +252,7 @@ WebFontRenderStyle FontPlatformData::QuerySystemRenderStyle(
+     result.hint_style = 0;
+   }
+ #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) &&
+-        // !BUILDFLAG(IS_IOS)
++        // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+   return result;
+ }
+diff --git a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+index 31af2c1f7c..8fd6e15358 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc
+@@ -277,7 +277,8 @@ sk_sp<SkTypeface> FontCache::CreateTypeface(
+     const FontDescription& font_description,
+     const FontFaceCreationParams& creation_params,
+     std::string& name) {
+-#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
++#if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) && \
++    !BUILDFLAG(IS_DESKTOPOS)
+   // TODO(fuchsia): Revisit this and other font code for Fuchsia.
+ 
+   if (creation_params.CreationType() == kCreateFontByFciIdAndTtcIndex) {
+diff --git a/third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.cc b/third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.cc
+index 6781015c43..85d1d9f646 100644
+--- a/third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.cc
++++ b/third_party/blink/renderer/platform/fonts/skia/sktypeface_factory.cc
+@@ -11,7 +11,7 @@
+ #include "third_party/skia/include/ports/SkFontConfigInterface.h"
+ 
+ #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_WIN) && \
+-    !BUILDFLAG(IS_FUCHSIA)
++    !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "third_party/skia/include/ports/SkFontMgr_Fontations.h"
+ #endif
+ 
+@@ -22,7 +22,7 @@ sk_sp<SkTypeface> SkTypeface_Factory::FromFontConfigInterfaceIdAndTtcIndex(
+     int config_id,
+     int ttc_index) {
+ #if !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_WIN) && \
+-    !BUILDFLAG(IS_FUCHSIA)
++    !BUILDFLAG(IS_FUCHSIA) && !BUILDFLAG(IS_DESKTOPOS)
+   sk_sp<SkFontConfigInterface> fci(SkFontConfigInterface::RefGlobal());
+   SkFontConfigInterface::FontIdentity font_identity;
+   font_identity.fID = config_id;
+@@ -38,7 +38,7 @@ sk_sp<SkTypeface> SkTypeface_Factory::FromFilenameAndTtcIndex(
+     const std::string& filename,
+     int ttc_index) {
+ #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) && \
+-    !BUILDFLAG(IS_APPLE)
++    !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_DESKTOPOS)
+   return SkFontMgr_New_Fontations_Empty()->makeFromFile(filename.c_str(),
+                                                         ttc_index);
+ #else
+diff --git a/third_party/blink/renderer/platform/wtf/stack_util.cc b/third_party/blink/renderer/platform/wtf/stack_util.cc
+index 9dcb1221db..eb02c7403b 100644
+--- a/third_party/blink/renderer/platform/wtf/stack_util.cc
++++ b/third_party/blink/renderer/platform/wtf/stack_util.cc
+@@ -33,8 +33,9 @@ size_t GetUnderestimatedStackSize() {
+ // FIXME: On Mac OSX and Linux, this method cannot estimate stack size
+ // correctly for the main thread.
+ 
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FREEBSD) || BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) ||                       \
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FREEBSD) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   // pthread_getattr_np() can fail if the thread is not invoked by
+   // pthread_create() (e.g., the main thread of blink_unittests).
+   // If so, a conservative size estimate is returned.
+@@ -107,7 +108,7 @@ thread_local void* thread_stack_start = nullptr;
+ 
+ void* GetStackStartImpl() {
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_FREEBSD) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_FREEBSD) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   pthread_attr_t attr;
+   int error;
+ #if BUILDFLAG(IS_FREEBSD)
+diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
+index 9da1b20464..b8ff2f5a72 100644
+--- a/ui/gfx/BUILD.gn
++++ b/ui/gfx/BUILD.gn
+@@ -400,14 +400,15 @@ component("gfx") {
+     public_deps += [ "//cc/paint" ]
+     deps += [ "//third_party/harfbuzz" ]
+ 
+-    if (is_android || is_fuchsia || is_ios) {
++    # DesktopOS, like Fuchsia, finds fonts through Skia's font manager alone.
++    if (is_android || is_fuchsia || is_ios || is_desktopos) {
+       sources += [
+         "font_fallback_skia.cc",
+         "font_render_params_skia.cc",
+       ]
+     }
+ 
+-    if (is_android || is_fuchsia || is_win || is_apple) {
++    if (is_android || is_fuchsia || is_win || is_apple || is_desktopos) {
+       sources += [
+         "font_fallback_skia_impl.cc",
+         "font_fallback_skia_impl.h",

@@ -1,0 +1,530 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:45:23 -0400
+Subject: [PATCH 20/27] Place DesktopOS in components' platform lists
+
+Where a component picks its behavior by platform, DesktopOS takes the
+Linux desktop's: policies, flags, website settings, variations,
+download file types and the client's update parameters. Feature
+engagement counts it among the desktops. The user agent names no
+platform in its legacy string and "DesktopOS" in its client hints,
+and sync reports an unknown OS type with the host name as the device's.
+Variations studies have no DesktopOS platform, so none applies to it.
+
+The OAuth2 token service builder includes its delegate's header, which
+libc++'s other headers do not bring along on DesktopOS.
+---
+ .../core/browser/website_settings_registry.cc |  3 ++-
+ .../embedder_support/user_agent_utils.cc      |  4 +++-
+ .../public/event_constants.cc                 |  3 ++-
+ .../public/event_constants.h                  |  3 ++-
+ .../public/feature_configurations.cc          |  6 +++--
+ .../public/feature_constants.cc               | 12 ++++++----
+ .../public/feature_constants.h                | 12 ++++++----
+ .../feature_engagement/public/feature_list.cc | 12 ++++++----
+ .../feature_engagement/public/feature_list.h  | 24 ++++++++++++-------
+ .../core/common/cloud/cloud_policy_util.cc    |  9 +++----
+ .../policy/tools/generate_policy_source.gni   |  8 ++++++-
+ .../safe_browsing/content/resources/BUILD.gn  |  3 ++-
+ .../profile_oauth2_token_service_builder.cc   |  1 +
+ components/sync_device_info/BUILD.gn          |  3 ++-
+ .../local_device_info_util.cc                 |  2 ++
+ .../trusted_vault_connection_impl.cc          |  4 ++--
+ .../update_client/update_query_params.cc      |  2 ++
+ .../variations/service/variations_service.cc  |  7 +++---
+ components/webui/flags/flags_state.cc         |  3 ++-
+ tools/variations/fieldtrial_to_struct.py      |  3 +++
+ 20 files changed, 85 insertions(+), 39 deletions(-)
+
+diff --git a/components/content_settings/core/browser/website_settings_registry.cc b/components/content_settings/core/browser/website_settings_registry.cc
+index 8abc6e3dba..41452e9070 100644
+--- a/components/content_settings/core/browser/website_settings_registry.cc
++++ b/components/content_settings/core/browser/website_settings_registry.cc
+@@ -66,7 +66,8 @@ const WebsiteSettingsInfo* WebsiteSettingsRegistry::Register(
+ #if BUILDFLAG(IS_WIN)
+   if (!(platform & PLATFORM_WINDOWS))
+     return nullptr;
+-#elif BUILDFLAG(IS_LINUX)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS takes the settings of the other Unix desktop.
+   if (!(platform & PLATFORM_LINUX))
+     return nullptr;
+ #elif BUILDFLAG(IS_MAC)
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index e699a6a394..3e9719e513 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -287,7 +287,7 @@ std::string GetUserAgentPlatform() {
+   return "X11; ";  // strange, but that's what Firefox uses
+ #elif BUILDFLAG(IS_ANDROID)
+   return "Linux; ";
+-#elif BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   return "";
+ #elif BUILDFLAG(IS_IOS)
+   return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET
+@@ -323,6 +323,8 @@ std::string GetUnifiedPlatform() {
+   return "Windows NT 10.0; Win64; x64";
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "Fuchsia";
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return "DesktopOS";
+ #elif BUILDFLAG(IS_LINUX)
+   return "X11; Linux x86_64";
+ #elif BUILDFLAG(IS_IOS)
+diff --git a/components/feature_engagement/public/event_constants.cc b/components/feature_engagement/public/event_constants.cc
+index 2fd1f1fa18..8b68cffba5 100644
+--- a/components/feature_engagement/public/event_constants.cc
++++ b/components/feature_engagement/public/event_constants.cc
+@@ -11,7 +11,8 @@ namespace feature_engagement {
+ namespace events {
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ const char kNewTabOpened[] = "new_tab_opened";
+ const char kSixthTabOpened[] = "sixth_tab_opened";
+ const char kReadingListItemAdded[] = "reading_list_item_added";
+diff --git a/components/feature_engagement/public/event_constants.h b/components/feature_engagement/public/event_constants.h
+index a36265a42e..41dae44a03 100644
+--- a/components/feature_engagement/public/event_constants.h
++++ b/components/feature_engagement/public/event_constants.h
+@@ -14,7 +14,8 @@ namespace events {
+ 
+ // Desktop
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ // The user has explicitly opened a new tab via an entry point from inside of
+ // Chrome.
+ extern const char kNewTabOpened[];
+diff --git a/components/feature_engagement/public/feature_configurations.cc b/components/feature_engagement/public/feature_configurations.cc
+index b6633d0a92..d904656e7b 100644
+--- a/components/feature_engagement/public/feature_configurations.cc
++++ b/components/feature_engagement/public/feature_configurations.cc
+@@ -101,7 +101,8 @@ std::optional<FeatureConfig> CreateNewUserGestureInProductHelpConfig(
+ std::optional<FeatureConfig> GetClientSideFeatureConfig(
+     const base::Feature* feature) {
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   if (kIPHPasswordsManagementBubbleAfterSaveFeature.name == feature->name) {
+     FeatureConfig config;
+     config.valid = true;
+@@ -2253,7 +2254,8 @@ std::optional<FeatureConfig> GetClientSideFeatureConfig(
+ #endif  // BUILDFLAG(IS_ANDROID)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ 
+   if (kIPHAutofillCreditCardBenefitFeature.name == feature->name) {
+     // The credit card benefit IPH appears up to three times over 10 years and
+diff --git a/components/feature_engagement/public/feature_constants.cc b/components/feature_engagement/public/feature_constants.cc
+index 8a243a2d93..8505af461a 100644
+--- a/components/feature_engagement/public/feature_constants.cc
++++ b/components/feature_engagement/public/feature_constants.cc
+@@ -32,7 +32,8 @@ bool IsOnDeviceStorageEnabled() {
+ }
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ BASE_FEATURE(kEsbDownloadRowPromoFeature,
+              "EsbDownloadRowPromo",
+@@ -990,7 +991,8 @@ BASE_FEATURE(kIPHiOSActiveDaysTrackingFeature,
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ BASE_FEATURE(kIPHAutofillAtMemoryFeature,
+              "IPH_AutofillAtMemory",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+@@ -1056,7 +1058,8 @@ BASE_FEATURE(kIPHLauncherSearchHelpUiFeature,
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ // This can be enabled by default, as the DesktopPWAsLinkCapturing
+ // flag is needed for the IPH linked to this feature to work, and
+ // use-cases to show the IPH are guarded by that flag.
+@@ -1073,7 +1076,8 @@ BASE_FEATURE(kIPHDesktopPWAsLinkCapturingLaunchAppInTab,
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+         // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ BASE_FEATURE(kIPHSignInBenefitsFeature,
+              "IPH_SignInBenefits",
+              base::FEATURE_DISABLED_BY_DEFAULT);
+diff --git a/components/feature_engagement/public/feature_constants.h b/components/feature_engagement/public/feature_constants.h
+index 4615ef244b..65195b0e11 100644
+--- a/components/feature_engagement/public/feature_constants.h
++++ b/components/feature_engagement/public/feature_constants.h
+@@ -32,7 +32,8 @@ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHDemoMode);
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHDummyFeature);
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kEsbDownloadRowPromoFeature);
+ #endif
+@@ -441,7 +442,8 @@ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHiOSActiveDaysTrackingFeature);
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHAutofillAtMemoryFeature);
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHAutofillBnplAffirmOrZipSuggestionFeature);
+ FEATURE_CONSTANTS_DECLARE_FEATURE(
+@@ -475,13 +477,15 @@ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHLauncherSearchHelpUiFeature);
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHDesktopPWAsLinkCapturingLaunch);
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHDesktopPWAsLinkCapturingLaunchAppInTab);
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+         // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHSignInBenefitsFeature);
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHSignInBenefitsNewSigninFeature);
+ FEATURE_CONSTANTS_DECLARE_FEATURE(kIPHSupervisedUserProfileSigninFeature);
+diff --git a/components/feature_engagement/public/feature_list.cc b/components/feature_engagement/public/feature_list.cc
+index f7caaa062b..7d7ebcf34a 100644
+--- a/components/feature_engagement/public/feature_list.cc
++++ b/components/feature_engagement/public/feature_list.cc
+@@ -250,7 +250,8 @@ const base::Feature* const kAllFeatures[] = {
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+     &kEsbDownloadRowPromoFeature,
+ #endif
+@@ -347,7 +348,8 @@ const base::Feature* const kAllFeatures[] = {
+         // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+     // keep-sorted start case=no
+     &kIPHAutofillAccountNameEmailSuggestionFeature,
+     &kIPHAutofillAiValuablesFeature,
+@@ -380,7 +382,8 @@ const base::Feature* const kAllFeatures[] = {
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+     // keep-sorted start case=no
+     &kIPHDesktopPWAsLinkCapturingLaunch,
+     &kIPHDesktopPWAsLinkCapturingLaunchAppInTab,
+@@ -392,7 +395,8 @@ const base::Feature* const kAllFeatures[] = {
+     &kIPHExtensionsPinnedByDefaultFeature,
+ #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+     // keep-sorted start case=no
+     &kIPHSignInBenefitsFeature,
+     &kIPHSignInBenefitsNewSigninFeature,
+diff --git a/components/feature_engagement/public/feature_list.h b/components/feature_engagement/public/feature_list.h
+index 3078c85b22..5cd192c04d 100644
+--- a/components/feature_engagement/public/feature_list.h
++++ b/components/feature_engagement/public/feature_list.h
+@@ -404,7 +404,8 @@ DEFINE_VARIATION_PARAM(kIPHiOSPinMostVisitedSiteFeature,
+ #endif  // BUILDFLAG(IS_IOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ DEFINE_VARIATION_PARAM(kEsbDownloadRowPromoFeature, "EsbDownloadRowPromo");
+ #endif
+@@ -562,7 +563,8 @@ DEFINE_VARIATION_PARAM(kIPHTabGroupsSharedTabFeedbackFeature,
+         // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ DEFINE_VARIATION_PARAM(kIPHAutofillAccountNameEmailSuggestionFeature,
+                        "IPH_AutofillAccountNameEmailSuggestion");
+ DEFINE_VARIATION_PARAM(kIPHAutofillAiValuablesFeature,
+@@ -608,7 +610,8 @@ DEFINE_VARIATION_PARAM(kIPHLauncherSearchHelpUiFeature,
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ DEFINE_VARIATION_PARAM(kIPHDesktopPWAsLinkCapturingLaunch,
+                        "IPH_DesktopPWAsLinkCapturingLaunch");
+ DEFINE_VARIATION_PARAM(kIPHDesktopPWAsLinkCapturingLaunchAppInTab,
+@@ -616,7 +619,8 @@ DEFINE_VARIATION_PARAM(kIPHDesktopPWAsLinkCapturingLaunchAppInTab,
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+         // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ DEFINE_VARIATION_PARAM(kIPHSignInBenefitsFeature, "IPH_SignInBenefits");
+ DEFINE_VARIATION_PARAM(kIPHSupervisedUserProfileSigninFeature,
+                        "IPH_SupervisedUserProfileSignin");
+@@ -864,7 +868,8 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
+         VARIATION_ENTRY(kIPHWhatsNewUpdatedFeature),
+ // keep-sorted end
+ #elif BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+         VARIATION_ENTRY(kIPHExtensionsMenuFeature),
+         VARIATION_ENTRY(kIPHExtensionsRequestAccessButtonFeature),
+@@ -944,7 +949,8 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
+         // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ // keep-sorted start case=no
+         VARIATION_ENTRY(kIPHAutofillAccountNameEmailSuggestionFeature),
+         VARIATION_ENTRY(kIPHAutofillAiValuablesFeature),
+@@ -971,13 +977,15 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
+         VARIATION_ENTRY(kIPHLauncherSearchHelpUiFeature),
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || \
++    BUILDFLAG(IS_DESKTOPOS)
+         VARIATION_ENTRY(kIPHDesktopPWAsLinkCapturingLaunch),
+         VARIATION_ENTRY(kIPHDesktopPWAsLinkCapturingLaunchAppInTab),
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+         // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+         VARIATION_ENTRY(kIPHSignInBenefitsFeature),
+         VARIATION_ENTRY(kIPHSupervisedUserProfileSigninFeature),
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+diff --git a/components/policy/core/common/cloud/cloud_policy_util.cc b/components/policy/core/common/cloud/cloud_policy_util.cc
+index 1fb1b09ff3..6833f9825e 100644
+--- a/components/policy/core/common/cloud/cloud_policy_util.cc
++++ b/components/policy/core/common/cloud/cloud_policy_util.cc
+@@ -24,7 +24,8 @@
+ #include "base/win/wincred_shim.h"
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_FUCHSIA) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #include <pwd.h>
+ #include <sys/types.h>
+ #include <unistd.h>
+@@ -93,7 +94,7 @@ const int kMinimumVersionForExtensionInstallPolicy = 146;
+ }  // namespace
+ 
+ std::string GetMachineName() {
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   char hostname[HOST_NAME_MAX];
+   if (gethostname(hostname, HOST_NAME_MAX) == 0)  // Success.
+     return hostname;
+@@ -149,7 +150,7 @@ std::string GetMachineName() {
+ 
+ std::string GetOSVersion() {
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_APPLE) || \
+-    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   return base::SysInfo::OperatingSystemVersion();
+ #elif BUILDFLAG(IS_WIN)
+   base::win::OSInfo::VersionNumber version_number =
+@@ -200,7 +201,7 @@ std::string GetOSUsername() {
+     return std::string();
+   }
+   return primary_session->account_id().GetUserEmail();
+-#elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
++#elif BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   // TODO(crbug.com/40200780): This should be fully implemented when there is
+   // support in fuchsia.
+   return std::string();
+diff --git a/components/policy/tools/generate_policy_source.gni b/components/policy/tools/generate_policy_source.gni
+index 9bfa540933..b619809f02 100644
+--- a/components/policy/tools/generate_policy_source.gni
++++ b/components/policy/tools/generate_policy_source.gni
+@@ -59,8 +59,14 @@ template("generate_policy_source") {
+       "--chrome-version-major=" + chrome_version_major,
+       "--policy-templates-file=" +
+           rebase_path(policy_templates_generated_json_path, root_build_dir),
+-      "--target-platform=" + target_os,
+     ]
++
++    # DesktopOS takes the policies of the other Unix desktop.
++    if (target_os == "desktopos") {
++      args += [ "--target-platform=linux" ]
++    } else {
++      args += [ "--target-platform=" + target_os ]
++    }
+     if (!chunking) {
+       args += [ "--no-chunking" ]
+     }
+diff --git a/components/safe_browsing/content/resources/BUILD.gn b/components/safe_browsing/content/resources/BUILD.gn
+index 7b9ff6e088..ab603be61a 100644
+--- a/components/safe_browsing/content/resources/BUILD.gn
++++ b/components/safe_browsing/content/resources/BUILD.gn
+@@ -29,7 +29,8 @@ action("make_file_types_protobuf") {
+     target_arch = "win"
+   } else if (is_mac) {
+     target_arch = "mac"
+-  } else if (is_linux) {
++  } else if (is_linux || is_desktopos) {
++    # DesktopOS's downloads are judged as the other Unix desktop's.
+     target_arch = "linux"
+   } else {
+     # This will cause the script to fail.
+diff --git a/components/signin/internal/identity_manager/profile_oauth2_token_service_builder.cc b/components/signin/internal/identity_manager/profile_oauth2_token_service_builder.cc
+index 0c26172d8a..a91920ee81 100644
+--- a/components/signin/internal/identity_manager/profile_oauth2_token_service_builder.cc
++++ b/components/signin/internal/identity_manager/profile_oauth2_token_service_builder.cc
+@@ -10,6 +10,7 @@
+ #include "build/build_config.h"
+ #include "components/prefs/pref_service.h"
+ #include "components/signin/internal/identity_manager/profile_oauth2_token_service.h"
++#include "components/signin/internal/identity_manager/profile_oauth2_token_service_delegate.h"
+ #include "components/signin/public/base/device_id_helper.h"
+ #include "components/signin/public/base/signin_client.h"
+ #include "components/signin/public/base/signin_switches.h"
+diff --git a/components/sync_device_info/BUILD.gn b/components/sync_device_info/BUILD.gn
+index 1f747b080e..c655454ce7 100644
+--- a/components/sync_device_info/BUILD.gn
++++ b/components/sync_device_info/BUILD.gn
+@@ -78,7 +78,8 @@ static_library("sync_device_info") {
+     sources += [ "local_device_info_util_linux.cc" ]
+   }
+ 
+-  if (is_fuchsia) {
++  # The host name, from gethostname(), on DesktopOS as on Fuchsia.
++  if (is_fuchsia || is_desktopos) {
+     sources += [ "local_device_info_util_fuchsia.cc" ]
+   }
+ 
+diff --git a/components/sync_device_info/local_device_info_util.cc b/components/sync_device_info/local_device_info_util.cc
+index f57a6f5b1c..680e156e89 100644
+--- a/components/sync_device_info/local_device_info_util.cc
++++ b/components/sync_device_info/local_device_info_util.cc
+@@ -126,6 +126,8 @@ DeviceInfo::OsType GetLocalDeviceOSType() {
+   return DeviceInfo::OsType::kWindows;
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return DeviceInfo::OsType::kFuchsia;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return DeviceInfo::OsType::kUnknown;
+ #else
+ #error Please handle your new device OS here.
+ #endif
+diff --git a/components/trusted_vault/trusted_vault_connection_impl.cc b/components/trusted_vault/trusted_vault_connection_impl.cc
+index 2431181618..e8d1049460 100644
+--- a/components/trusted_vault/trusted_vault_connection_impl.cc
++++ b/components/trusted_vault/trusted_vault_connection_impl.cc
+@@ -115,8 +115,8 @@ GetLocalPhysicalDeviceType() {
+   return trusted_vault_pb::PhysicalDeviceMetadata::DEVICE_TYPE_MAC_OS;
+ #elif BUILDFLAG(IS_WIN)
+   return trusted_vault_pb::PhysicalDeviceMetadata::DEVICE_TYPE_WINDOWS;
+-#elif BUILDFLAG(IS_FUCHSIA)
+-  // Not used in Fuchsia.
++#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++  // Not used in Fuchsia or DesktopOS.
+   return trusted_vault_pb::PhysicalDeviceMetadata::DEVICE_TYPE_UNKNOWN;
+ #else
+ #error Please handle your new device OS here.
+diff --git a/components/update_client/update_query_params.cc b/components/update_client/update_query_params.cc
+index b865f09a02..cb1d31c903 100644
+--- a/components/update_client/update_query_params.cc
++++ b/components/update_client/update_query_params.cc
+@@ -39,6 +39,8 @@ constexpr std::string_view kOs =
+     "fuchsia";
+ #elif BUILDFLAG(IS_OPENBSD)
+     "openbsd";
++#elif BUILDFLAG(IS_DESKTOPOS)
++    "desktopos";
+ #else
+ #error "unknown os"
+ #endif
+diff --git a/components/variations/service/variations_service.cc b/components/variations/service/variations_service.cc
+index cb4ef4fb86..8aeea63329 100644
+--- a/components/variations/service/variations_service.cc
++++ b/components/variations/service/variations_service.cc
+@@ -149,9 +149,10 @@ std::string GetPlatformString() {
+   return "android";
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "fuchsia";
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS)
+-  // Default BSD and SOLARIS to Linux to not break those builds, although these
+-  // platforms are not officially supported by Chrome.
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_BSD) || BUILDFLAG(IS_SOLARIS) || \
++    BUILDFLAG(IS_DESKTOPOS)
++  // Default BSD, SOLARIS and DesktopOS to Linux to not break those builds,
++  // although these platforms are not officially supported by Chrome.
+   return "linux";
+ #else
+ #error Unknown platform
+diff --git a/components/webui/flags/flags_state.cc b/components/webui/flags/flags_state.cc
+index 1d89b27546..6a6a4c7532 100644
+--- a/components/webui/flags/flags_state.cc
++++ b/components/webui/flags/flags_state.cc
+@@ -793,7 +793,8 @@ unsigned short FlagsState::GetCurrentPlatform() {
+   return kOsWin;
+ #elif BUILDFLAG(IS_CHROMEOS)
+   return kOsCrOS;
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OPENBSD)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_OPENBSD) || BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS takes the flags of the other Unix desktop.
+   return kOsLinux;
+ #elif BUILDFLAG(IS_ANDROID)
+   return kOsAndroid;
+diff --git a/tools/variations/fieldtrial_to_struct.py b/tools/variations/fieldtrial_to_struct.py
+index 4c1ecb080a..7fba234b07 100755
+--- a/tools/variations/fieldtrial_to_struct.py
++++ b/tools/variations/fieldtrial_to_struct.py
+@@ -22,10 +22,13 @@ try:
+ finally:
+   sys.path.pop(0)
+ 
++# Variations has no platform for DesktopOS, so no study names it and its
++# testing config is empty.
+ _platforms = [
+   'android',
+   'android_webview',
+   'chromeos',
++  'desktopos',
+   'fuchsia',
+   'ios',
+   'linux',

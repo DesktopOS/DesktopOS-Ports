@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:52:25 -0400
+Subject: [PATCH] Detect arm64 extensions on DesktopOS
+
+BoringSSL reads DesktopOS's auxiliary vector as Linux's, since the
+kernel gives AT_HWCAP and AT_HWCAP2 in Linux's encoding.
+---
+ crypto/cpu_aarch64_linux.cc | 7 +++++--
+ include/openssl/target.h    | 4 ++++
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/crypto/cpu_aarch64_linux.cc b/crypto/cpu_aarch64_linux.cc
+index 527c7f0..4208f0d 100644
+--- a/crypto/cpu_aarch64_linux.cc
++++ b/crypto/cpu_aarch64_linux.cc
+@@ -14,7 +14,9 @@
+ 
+ #include "internal.h"
+ 
+-#if defined(OPENSSL_AARCH64) && defined(OPENSSL_LINUX) && \
++// DesktopOS gives AT_HWCAP in Linux's encoding.
++#if defined(OPENSSL_AARCH64) &&                                  \
++    (defined(OPENSSL_LINUX) || defined(OPENSSL_DESKTOPOS)) &&    \
+     !defined(OPENSSL_STATIC_ARMCAP) && !defined(OPENSSL_NO_ASM)
+ 
+ #include <sys/auxv.h>
+@@ -63,4 +65,5 @@ void bssl::OPENSSL_cpuid_setup() {
+   }
+ }
+ 
+-#endif  // OPENSSL_AARCH64 && OPENSSL_LINUX && !OPENSSL_STATIC_ARMCAP
++#endif  // OPENSSL_AARCH64 && (OPENSSL_LINUX || OPENSSL_DESKTOPOS) &&
++        // !OPENSSL_STATIC_ARMCAP
+diff --git a/include/openssl/target.h b/include/openssl/target.h
+index 2372a05..ca4e9c9 100644
+--- a/include/openssl/target.h
++++ b/include/openssl/target.h
+@@ -105,6 +105,10 @@
+ #define OPENSSL_FUCHSIA
+ #endif
+ 
++#if defined(__desktopos__)
++#define OPENSSL_DESKTOPOS
++#endif
++
+ // See go/boringssl-on-pythia.
+ #if defined(__pythia__)
+ #define OPENSSL_PYTHIA

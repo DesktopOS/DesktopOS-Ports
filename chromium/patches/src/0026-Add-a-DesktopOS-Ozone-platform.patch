@@ -1,0 +1,1980 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:50:03 -0400
+Subject: [PATCH 26/27] Add a DesktopOS Ozone platform
+
+DesktopOS's Chromium is Aura over Ozone, and Ozone's desktopos platform,
+the default there, puts each platform window in a window of the OS's
+compositor:
+
+- One thread per process runs the OS's coroutine executor, which owns
+  every compositor window the process opens. Chromium's threads post
+  work to it, and it posts configuration, input and closing back to
+  the UI thread.
+- Windows open tiled. Their size in logical units and their scale make
+  the bounds in pixels, and the screen follows the window, since the
+  window protocol has no way to ask for the output.
+- Keys arrive by name, mapped to DomCodes with the modifiers tracked;
+  text comes from the key's character. Pointer buttons, motion and
+  wheel steps (in 120ths) become Chromium's events. Cursors are the
+  Cursors icon set's by name, or pictures.
+- Drawing is in software: the surface factory's canvas keeps Viz's
+  frame in a bitmap and copies what changed into the window's buffer,
+  using the buffer's age and a history of damage to redraw what a
+  reused buffer lacks. One frame is in flight at a time, acknowledged
+  when the compositor has it. The canvas reaches the window through the
+  browser process's connection, so Viz runs in that process
+  (--in-process-gpu).
+- Native pixmaps are not supported.
+---
+ build/config/ozone.gni                        |  18 +-
+ build/config/ui.gni                           |   2 +-
+ ui/ozone/BUILD.gn                             |   5 +
+ ui/ozone/platform/desktopos/BUILD.gn          |  53 ++
+ .../client_native_pixmap_factory_desktopos.cc |  16 +
+ .../client_native_pixmap_factory_desktopos.h  |  18 +
+ .../desktopos/desktopos_connection.cc         | 310 +++++++++
+ .../platform/desktopos/desktopos_connection.h | 148 ++++
+ .../platform/desktopos/desktopos_screen.cc    |  97 +++
+ .../platform/desktopos/desktopos_screen.h     |  57 ++
+ .../desktopos/desktopos_surface_factory.cc    | 126 ++++
+ .../desktopos/desktopos_surface_factory.h     |  37 +
+ .../platform/desktopos/desktopos_window.cc    | 652 ++++++++++++++++++
+ .../platform/desktopos/desktopos_window.h     | 111 +++
+ .../desktopos/ozone_platform_desktopos.cc     | 121 ++++
+ .../desktopos/ozone_platform_desktopos.h      |  17 +
+ 16 files changed, 1781 insertions(+), 7 deletions(-)
+ create mode 100644 ui/ozone/platform/desktopos/BUILD.gn
+ create mode 100644 ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.cc
+ create mode 100644 ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.h
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_connection.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_connection.h
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_screen.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_screen.h
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_surface_factory.h
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_window.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_window.h
+ create mode 100644 ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+ create mode 100644 ui/ozone/platform/desktopos/ozone_platform_desktopos.h
+
+diff --git a/build/config/ozone.gni b/build/config/ozone.gni
+index f75adeef2d..76e447360e 100644
+--- a/build/config/ozone.gni
++++ b/build/config/ozone.gni
+@@ -8,7 +8,7 @@ import("//build/toolchain/toolchain.gni")
+ declare_args() {
+   # Indicates if Ozone is enabled. Ozone is a low-level library layer for Linux
+   # that does not require X11.
+-  use_ozone = is_chromeos || is_fuchsia || is_linux
++  use_ozone = is_chromeos || is_fuchsia || is_linux || is_desktopos
+ }
+ 
+ declare_args() {
+@@ -56,6 +56,9 @@ declare_args() {
+   # Compile the 'wayland' platform.
+   ozone_platform_wayland = false
+ 
++  # Compile the 'desktopos' platform.
++  ozone_platform_desktopos = false
++
+   if (ozone_auto_platforms) {
+     # Use headless as the default platform unless modified below.
+     ozone_platform = "headless"
+@@ -85,6 +88,9 @@ declare_args() {
+     } else if (is_fuchsia) {
+       ozone_platform = "flatland"
+       ozone_platform_flatland = true
++    } else if (is_desktopos) {
++      ozone_platform = "desktopos"
++      ozone_platform_desktopos = true
+     }
+   }
+ 
+@@ -103,11 +109,11 @@ _ozone_extra_directory = get_path_info(ozone_extra_path, "dir")
+ ozone_external_platform_visibility = [ "$_ozone_extra_directory/*" ]
+ 
+ if (is_a_target_toolchain) {
+-  assert(
+-      use_ozone || !(ozone_platform_cast || ozone_platform_drm ||
+-                         ozone_platform_flatland || ozone_platform_headless ||
+-                         ozone_platform_x11 || ozone_platform_wayland),
+-      "Must set use_ozone to select ozone platforms")
++  assert(use_ozone || !(ozone_platform_cast || ozone_platform_drm ||
++                            ozone_platform_flatland ||
++                            ozone_platform_headless || ozone_platform_x11 ||
++                            ozone_platform_wayland || ozone_platform_desktopos),
++         "Must set use_ozone to select ozone platforms")
+ }
+ 
+ # TODO(petermcneeley): Backwards compatiblity support for VM images.
+diff --git a/build/config/ui.gni b/build/config/ui.gni
+index 9b879a7e4c..9a08b8d7e1 100644
+--- a/build/config/ui.gni
++++ b/build/config/ui.gni
+@@ -24,7 +24,7 @@ import("//build/config/ozone.gni")
+ declare_args() {
+   # Indicates if Aura is enabled. Aura is a low-level windowing library, sort
+   # of a replacement for GDI or GTK.
+-  use_aura = is_win || is_linux || is_chromeos || is_fuchsia
++  use_aura = is_win || is_linux || is_chromeos || is_fuchsia || is_desktopos
+ }
+ 
+ declare_args() {
+diff --git a/ui/ozone/BUILD.gn b/ui/ozone/BUILD.gn
+index 4a3e48570c..c56a6fe44c 100644
+--- a/ui/ozone/BUILD.gn
++++ b/ui/ozone/BUILD.gn
+@@ -66,6 +66,11 @@ if (ozone_platform_x11) {
+   ozone_platform_ui_test_support_deps += [ "platform/x11:test_support" ]
+ }
+ 
++if (ozone_platform_desktopos) {
++  ozone_platforms += [ "desktopos" ]
++  ozone_platform_deps += [ "platform/desktopos" ]
++}
++
+ if (ozone_platform_flatland) {
+   ozone_platforms += [ "flatland" ]
+   ozone_platform_deps += [ "platform/flatland" ]
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+new file mode 100644
+index 0000000000..e9ea69799e
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -0,0 +1,53 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++assert(is_desktopos)
++
++visibility = [ "//ui/ozone/*" ]
++
++# Windows, input and software output through the DesktopOS compositor, by way
++# of its window library.
++source_set("desktopos") {
++  sources = [
++    "client_native_pixmap_factory_desktopos.cc",
++    "client_native_pixmap_factory_desktopos.h",
++    "desktopos_connection.cc",
++    "desktopos_connection.h",
++    "desktopos_screen.cc",
++    "desktopos_screen.h",
++    "desktopos_surface_factory.cc",
++    "desktopos_surface_factory.h",
++    "desktopos_window.cc",
++    "desktopos_window.h",
++    "ozone_platform_desktopos.cc",
++    "ozone_platform_desktopos.h",
++  ]
++
++  defines = [ "OZONE_IMPLEMENTATION" ]
++
++  deps = [
++    "//base",
++    "//skia",
++    "//ui/base",
++    "//ui/base/cursor",
++    "//ui/base/cursor/mojom:cursor_type",
++    "//ui/base/ime",
++    "//ui/display",
++    "//ui/events",
++    "//ui/events:dom_keycode_converter",
++    "//ui/events/ozone/layout",
++    "//ui/events/platform",
++    "//ui/gfx",
++    "//ui/gfx/geometry",
++    "//ui/ozone:ozone_base",
++    "//ui/ozone/common",
++    "//ui/platform_window",
++  ]
++
++  # The window library and the OS libraries under it, from the SDK.
++  libs = [
++    "window",
++    "base-cpp",
++  ]
++}
+diff --git a/ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.cc b/ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.cc
+new file mode 100644
+index 0000000000..9b6647341c
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.cc
+@@ -0,0 +1,16 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.h"
++
++#include "ui/ozone/common/stub_client_native_pixmap_factory.h"
++
++namespace ui {
++
++// Frames are drawn in software, so there are no native pixmaps to map.
++gfx::ClientNativePixmapFactory* CreateClientNativePixmapFactoryDesktopos() {
++  return CreateStubClientNativePixmapFactory();
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.h b/ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.h
+new file mode 100644
+index 0000000000..1a52f4818c
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/client_native_pixmap_factory_desktopos.h
+@@ -0,0 +1,18 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_CLIENT_NATIVE_PIXMAP_FACTORY_DESKTOPOS_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_CLIENT_NATIVE_PIXMAP_FACTORY_DESKTOPOS_H_
++
++namespace gfx {
++class ClientNativePixmapFactory;
++}
++
++namespace ui {
++
++gfx::ClientNativePixmapFactory* CreateClientNativePixmapFactoryDesktopos();
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_CLIENT_NATIVE_PIXMAP_FACTORY_DESKTOPOS_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+new file mode 100644
+index 0000000000..8253ff05d3
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -0,0 +1,310 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++
++#include <algorithm>
++#include <coroutine>
++#include <cstring>
++#include <thread>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/threading/platform_thread.h"
++#include "ui/ozone/platform/desktopos/desktopos_window.h"
++
++namespace ui {
++
++namespace {
++
++// Resumes the awaiting coroutine after every coroutine already ready on the
++// executor, such as those a stopped window's calls queued.
++struct Yield {
++  bool await_ready() const noexcept { return false; }
++  void await_suspend(std::coroutine_handle<> handle) {
++    DesktopOSConnection::Get().executor().ready(handle);
++  }
++  void await_resume() const noexcept {}
++};
++
++// How many commits' damage a window remembers. The window library alternates
++// between two buffers, so a reused buffer is usually two commits old.
++constexpr size_t kHistory = 4;
++
++// How many times Close lets the window's coroutines run before giving up on
++// them. Stopping a window queues each of its pending calls, so they finish
++// within a few turns; one that does not is left with the window unclosed.
++constexpr int kMostTurnsToFinish = 1000;
++
++}  // namespace
++
++// static
++DesktopOSConnection& DesktopOSConnection::Get() {
++  static base::NoDestructor<DesktopOSConnection> connection;
++  return *connection;
++}
++
++DesktopOSConnection::DesktopOSConnection() {
++  CHECK(executor_.valid());
++  std::thread([this] {
++    base::PlatformThread::SetName("DesktopOSWindows");
++    executor_.run();
++  }).detach();
++}
++
++void DesktopOSConnection::Post(std::function<void()> work) {
++  executor_.post(std::move(work));
++}
++
++DesktopOSWindowConnection* DesktopOSConnection::Find(
++    gfx::AcceleratedWidget widget) {
++  auto found = windows_.find(widget);
++  return found == windows_.end() ? nullptr : found->second;
++}
++
++// static
++void DesktopOSWindowConnection::Open(
++    gfx::AcceleratedWidget widget,
++    scoped_refptr<base::SequencedTaskRunner> ui_runner,
++    base::WeakPtr<DesktopOSWindow> window) {
++  auto& connection = DesktopOSConnection::Get();
++  CHECK(!connection.Find(widget));
++  auto* self =
++      new DesktopOSWindowConnection(widget, std::move(ui_runner), window);
++  connection.windows_[widget] = self;
++  connection.executor().spawn(self->Start());
++}
++
++DesktopOSWindowConnection::DesktopOSWindowConnection(
++    gfx::AcceleratedWidget widget,
++    scoped_refptr<base::SequencedTaskRunner> ui_runner,
++    base::WeakPtr<DesktopOSWindow> window)
++    : widget_(widget),
++      ui_runner_(std::move(ui_runner)),
++      ui_window_(std::move(window)),
++      window_(DesktopOSConnection::Get().executor()) {}
++
++DesktopOSWindowConnection::~DesktopOSWindowConnection() = default;
++
++void DesktopOSWindowConnection::Close() {
++  if (stopping_) {
++    return;
++  }
++  stopping_ = true;
++  DesktopOSConnection::Get().windows_.erase(widget_);
++  window_.stop();
++  DesktopOSConnection::Get().executor().spawn(Finish());
++}
++
++desktop::base::Task DesktopOSWindowConnection::Finish() {
++  for (int turn = 0; running_ > 0; ++turn) {
++    if (turn == kMostTurnsToFinish) {
++      LOG(ERROR) << "A DesktopOS window's calls did not finish; leaving it "
++                    "open.";
++      co_return;
++    }
++    co_await Yield();
++  }
++  window_.close();
++  delete this;
++}
++
++void DesktopOSWindowConnection::SetTitle(std::string title) {
++  title_ = title;
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         std::string title) -> desktop::base::Task {
++        if (!co_await self->window_.setTitle(title) && !self->stopping_) {
++          LOG(WARNING) << "The compositor refused a window title.";
++        }
++        --self->running_;
++      }(this, std::move(title)));
++}
++
++void DesktopOSWindowConnection::SetCursor(std::string name) {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         std::string name) -> desktop::base::Task {
++        (void)co_await self->window_.setCursor(name);
++        --self->running_;
++      }(this, std::move(name)));
++}
++
++void DesktopOSWindowConnection::SetCursorImage(std::vector<uint32_t> pixels,
++                                               uint32_t width,
++                                               uint32_t height,
++                                               uint32_t hotspot_x,
++                                               uint32_t hotspot_y,
++                                               uint32_t scale) {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self, std::vector<uint32_t> pixels,
++         uint32_t width, uint32_t height, uint32_t hotspot_x,
++         uint32_t hotspot_y, uint32_t scale) -> desktop::base::Task {
++        (void)co_await self->window_.setCursorImage(pixels, width, height,
++                                                    hotspot_x, hotspot_y, scale);
++        --self->running_;
++      }(this, std::move(pixels), width, height, hotspot_x, hotspot_y, scale));
++}
++
++void DesktopOSWindowConnection::Present(Presentation presentation) {
++  if (stopping_ || !open_) {
++    std::move(presentation.done).Run(false);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(Commit(std::move(presentation)));
++}
++
++desktop::base::Task DesktopOSWindowConnection::Start() {
++  ++running_;
++  bool opened = co_await window_.open(title_.c_str());
++  if (!stopping_) {
++    if (!opened) {
++      LOG(ERROR) << "The compositor refused a window.";
++      Lost();
++    } else {
++      open_ = true;
++      Configured();
++      ++running_;
++      DesktopOSConnection::Get().executor().spawn(ReadInput());
++      ++running_;
++      DesktopOSConnection::Get().executor().spawn(FollowConfiguration());
++    }
++  }
++  --running_;
++}
++
++desktop::base::Task DesktopOSWindowConnection::ReadInput() {
++  while (!stopping_) {
++    std::vector<desktop::window::Event> events;
++    if (!co_await window_.input(events)) {
++      if (!stopping_) {
++        Lost();
++      }
++      break;
++    }
++    if (!events.empty() && !stopping_) {
++      ui_runner_->PostTask(FROM_HERE,
++                           base::BindOnce(&DesktopOSWindow::OnInput, ui_window_,
++                                          std::move(events)));
++    }
++  }
++  --running_;
++}
++
++desktop::base::Task DesktopOSWindowConnection::FollowConfiguration() {
++  while (!stopping_) {
++    if (!co_await window_.reconfigured()) {
++      if (!stopping_) {
++        Lost();
++      }
++      break;
++    }
++    if (!stopping_) {
++      Configured();
++    }
++  }
++  --running_;
++}
++
++desktop::base::Task DesktopOSWindowConnection::Commit(
++    Presentation presentation) {
++  bool presented = false;
++  desktop::window::Frame frame = co_await window_.acquire();
++  if (!stopping_ && !frame.valid()) {
++    LOG(ERROR) << "Could not acquire a DesktopOS window buffer.";
++  } else if (!stopping_) {
++    const desktop::window::Surface surface = frame.surface();
++    const uint32_t generation = frame.configuration().generation;
++    const gfx::Rect bounds(surface.width, surface.height);
++    const SkBitmap& pixels = presentation.pixels;
++    const gfx::Rect drawn(pixels.width(), pixels.height());
++
++    // The image differs from the last one presented where Viz drew, or
++    // everywhere for a new configuration.
++    const bool reconfigured = history_.empty() || generation != generation_;
++    gfx::Rect damage = reconfigured ? bounds : presentation.damage;
++    damage.Intersect(bounds);
++
++    // What the buffer lacks: the damage, and what the commits since it was
++    // last presented changed, or everything if its contents are unknown.
++    gfx::Rect stale = damage;
++    const uint32_t age = frame.age();
++    if (age == 0 || reconfigured || age - 1 > history_.size()) {
++      stale = bounds;
++    } else {
++      for (size_t i = history_.size() - (age - 1); i < history_.size(); ++i) {
++        stale.Union(history_[i]);
++      }
++    }
++    stale.Intersect(bounds);
++
++    // Viz's canvas and the buffer differ in size while a resize is on its
++    // way; what Viz has not drawn is left white.
++    for (int y = stale.y(); y < stale.bottom(); ++y) {
++      uint32_t* row = surface.rowAt(y);
++      int x = stale.x();
++      if (y < drawn.height() && x < drawn.width()) {
++        const int end = std::min(stale.right(), drawn.width());
++        std::memcpy(row + x, pixels.getAddr32(x, y),
++                    static_cast<size_t>(end - x) * sizeof(uint32_t));
++        x = end;
++      }
++      for (; x < stale.right(); ++x) {
++        row[x] = 0xffffffff;
++      }
++    }
++
++    const desktop::window::Rectangle rectangle{
++        static_cast<uint32_t>(damage.x()), static_cast<uint32_t>(damage.y()),
++        static_cast<uint32_t>(damage.width()),
++        static_cast<uint32_t>(damage.height())};
++    const desktop::window::CommitResult result =
++        co_await window_.commit(std::move(frame), &rectangle, 1);
++    if (result == desktop::window::CommitResult::kPresented) {
++      presented = true;
++      generation_ = generation;
++      history_.push_back(damage);
++      if (history_.size() > kHistory) {
++        history_.pop_front();
++      }
++    } else {
++      // The next frame redraws everything: for a configuration the watch
++      // brings, or after a commit the compositor did not take.
++      history_.clear();
++      if (result == desktop::window::CommitResult::kFailed && !stopping_) {
++        LOG(ERROR) << "A DesktopOS window commit failed.";
++        Lost();
++      }
++    }
++  }
++  std::move(presentation.done).Run(presented);
++  --running_;
++}
++
++void DesktopOSWindowConnection::Configured() {
++  ui_runner_->PostTask(FROM_HERE,
++                       base::BindOnce(&DesktopOSWindow::OnConfigured,
++                                      ui_window_, window_.configuration()));
++}
++
++void DesktopOSWindowConnection::Lost() {
++  ui_runner_->PostTask(FROM_HERE,
++                       base::BindOnce(&DesktopOSWindow::OnLost, ui_window_));
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+new file mode 100644
+index 0000000000..94e23cb66e
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -0,0 +1,148 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CONNECTION_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CONNECTION_H_
++
++#include <base/executor.h>
++#include <window/window.h>
++
++#include <cstdint>
++#include <deque>
++#include <functional>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/functional/callback.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/native_ui_types.h"
++
++namespace ui {
++
++class DesktopOSWindow;
++class DesktopOSWindowConnection;
++
++// The process's connection to the DesktopOS compositor: a thread of its own
++// running the OS's coroutine executor, which owns every compositor window this
++// process opens (desktop::window::Window belongs to one executor thread).
++// Chromium's threads hand it work with Post; it hands results back by posting
++// to their task runners. Made on first use and never destroyed.
++class DesktopOSConnection {
++ public:
++  static DesktopOSConnection& Get();
++
++  DesktopOSConnection(const DesktopOSConnection&) = delete;
++  DesktopOSConnection& operator=(const DesktopOSConnection&) = delete;
++
++  // Runs `work` on the executor thread. Callable from any thread.
++  void Post(std::function<void()> work);
++
++  // The rest is for the executor thread alone.
++  desktop::base::Executor& executor() { return executor_; }
++
++  // The connection of the window `widget` names, or null once it has closed.
++  DesktopOSWindowConnection* Find(gfx::AcceleratedWidget widget);
++
++ private:
++  friend class base::NoDestructor<DesktopOSConnection>;
++  friend class DesktopOSWindowConnection;
++
++  DesktopOSConnection();
++  ~DesktopOSConnection() = delete;
++
++  desktop::base::Executor executor_;
++  std::map<gfx::AcceleratedWidget, DesktopOSWindowConnection*> windows_;
++};
++
++// One compositor window, on the executor thread. DesktopOSWindow makes it on
++// the UI thread's behalf and gets its configuration and input back on that
++// thread; the software canvas presents Viz's frames through it from the Viz
++// thread. Lives from Open until Close has drained its coroutines.
++class DesktopOSWindowConnection {
++ public:
++  // A frame Viz drew: its pixels, which the canvas does not touch again until
++  // `done` runs, and the pixels Viz changed since the frame before.
++  struct Presentation {
++    SkBitmap pixels;
++    gfx::Rect damage;
++    // Runs on the executor thread once the frame is in a window buffer, or is
++    // dropped, with whether it was presented.
++    base::OnceCallback<void(bool)> done;
++  };
++
++  // Opens a tiled window. Its configuration, input and closing reach `window`
++  // on `ui_runner`.
++  static void Open(gfx::AcceleratedWidget widget,
++                   scoped_refptr<base::SequencedTaskRunner> ui_runner,
++                   base::WeakPtr<DesktopOSWindow> window);
++
++  DesktopOSWindowConnection(const DesktopOSWindowConnection&) = delete;
++  DesktopOSWindowConnection& operator=(const DesktopOSWindowConnection&) =
++      delete;
++
++  // Stops the window, closes it once its coroutines have finished, and
++  // destroys this.
++  void Close();
++
++  // Changes the caption, or sets the one the window opens with.
++  void SetTitle(std::string title);
++  // A cursor by name in the Cursors icon set; empty is the arrow.
++  void SetCursor(std::string name);
++  // A cursor picture: premultiplied 0xAARRGGBB pixels, rows packed.
++  void SetCursorImage(std::vector<uint32_t> pixels,
++                      uint32_t width,
++                      uint32_t height,
++                      uint32_t hotspot_x,
++                      uint32_t hotspot_y,
++                      uint32_t scale);
++
++  // Copies a frame into a window buffer and commits it. One at a time: the
++  // canvas waits for `done` before presenting again.
++  void Present(Presentation presentation);
++
++ private:
++  DesktopOSWindowConnection(gfx::AcceleratedWidget widget,
++                            scoped_refptr<base::SequencedTaskRunner> ui_runner,
++                            base::WeakPtr<DesktopOSWindow> window);
++  ~DesktopOSWindowConnection();
++
++  desktop::base::Task Start();
++  desktop::base::Task ReadInput();
++  desktop::base::Task FollowConfiguration();
++  desktop::base::Task Commit(Presentation presentation);
++  desktop::base::Task Finish();
++
++  // Reports the configuration to the UI thread.
++  void Configured();
++  // The window cannot be used: closes it from the UI thread's side.
++  void Lost();
++
++  const gfx::AcceleratedWidget widget_;
++  const scoped_refptr<base::SequencedTaskRunner> ui_runner_;
++  const base::WeakPtr<DesktopOSWindow> ui_window_;
++
++  desktop::window::Window window_;
++  std::string title_;
++  bool open_ = false;
++  bool stopping_ = false;
++  // Coroutines of this window that have not finished; Close waits for none.
++  int running_ = 0;
++
++  // The damage of each commit presented, latest last, for redrawing what a
++  // reused buffer lacks.
++  std::deque<gfx::Rect> history_;
++  // The configuration generation of the last commit.
++  uint32_t generation_ = 0;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CONNECTION_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.cc b/ui/ozone/platform/desktopos/desktopos_screen.cc
+new file mode 100644
+index 0000000000..2cd61f290e
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_screen.cc
+@@ -0,0 +1,97 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_screen.h"
++
++#include "ui/display/display.h"
++#include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
++
++namespace ui {
++
++namespace {
++
++constexpr int64_t kDisplayId = 1;
++
++// Until a window is configured: the compositor's default scale, 2.0, over a
++// typical virtual machine's 1280 by 800 pixels.
++constexpr gfx::Size kInitialSize(640, 400);
++constexpr float kInitialScale = 2.0f;
++
++DesktopOSScreen* g_screen = nullptr;
++
++display::Display MakeDisplay(const gfx::Size& size, float scale) {
++  display::Display display(kDisplayId, gfx::Rect(size));
++  display.set_device_scale_factor(scale);
++  display.set_work_area(gfx::Rect(size));
++  return display;
++}
++
++}  // namespace
++
++DesktopOSScreen::DesktopOSScreen() {
++  display_list_.AddDisplay(MakeDisplay(kInitialSize, kInitialScale),
++                           display::DisplayList::Type::PRIMARY);
++  g_screen = this;
++}
++
++DesktopOSScreen::~DesktopOSScreen() {
++  g_screen = nullptr;
++}
++
++// static
++DesktopOSScreen* DesktopOSScreen::Get() {
++  return g_screen;
++}
++
++void DesktopOSScreen::OnWindowConfigured(const gfx::Size& size, float scale) {
++  const display::Display display = MakeDisplay(size, scale);
++  const display::Display& current = *display_list_.GetPrimaryDisplayIterator();
++  if (display.bounds() != current.bounds() ||
++      display.device_scale_factor() != current.device_scale_factor()) {
++    display_list_.UpdateDisplay(display);
++  }
++}
++
++const std::vector<display::Display>& DesktopOSScreen::GetAllDisplays() const {
++  return display_list_.displays();
++}
++
++display::Display DesktopOSScreen::GetPrimaryDisplay() const {
++  return *display_list_.GetPrimaryDisplayIterator();
++}
++
++display::Display DesktopOSScreen::GetDisplayForAcceleratedWidget(
++    gfx::AcceleratedWidget widget) const {
++  return GetPrimaryDisplay();
++}
++
++gfx::Point DesktopOSScreen::GetCursorScreenPoint() const {
++  return gfx::Point();
++}
++
++gfx::AcceleratedWidget DesktopOSScreen::GetAcceleratedWidgetAtScreenPoint(
++    const gfx::Point& point) const {
++  return gfx::kNullAcceleratedWidget;
++}
++
++display::Display DesktopOSScreen::GetDisplayNearestPoint(
++    const gfx::Point& point) const {
++  return GetPrimaryDisplay();
++}
++
++display::Display DesktopOSScreen::GetDisplayMatching(
++    const gfx::Rect& match_rect) const {
++  return GetPrimaryDisplay();
++}
++
++void DesktopOSScreen::AddObserver(display::DisplayObserver* observer) {
++  display_list_.AddObserver(observer);
++}
++
++void DesktopOSScreen::RemoveObserver(display::DisplayObserver* observer) {
++  display_list_.RemoveObserver(observer);
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.h b/ui/ozone/platform/desktopos/desktopos_screen.h
+new file mode 100644
+index 0000000000..0b310e16aa
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_screen.h
+@@ -0,0 +1,57 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SCREEN_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SCREEN_H_
++
++#include <vector>
++
++#include "ui/display/display_list.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/ozone/public/platform_screen.h"
++
++namespace ui {
++
++// The one display, as DesktopOS windows see it. The window protocol tells a
++// window its own size and scale, not the output's, so the display takes the
++// scale of the last window configured and its size, which for a fullscreen
++// window is the whole output's.
++class DesktopOSScreen : public PlatformScreen {
++ public:
++  DesktopOSScreen();
++
++  DesktopOSScreen(const DesktopOSScreen&) = delete;
++  DesktopOSScreen& operator=(const DesktopOSScreen&) = delete;
++
++  ~DesktopOSScreen() override;
++
++  // The screen, once the platform has made it, on the UI thread.
++  static DesktopOSScreen* Get();
++
++  // A window was configured at `size` logical units and `scale` pixels per
++  // unit.
++  void OnWindowConfigured(const gfx::Size& size, float scale);
++
++  // PlatformScreen:
++  const std::vector<display::Display>& GetAllDisplays() const override;
++  display::Display GetPrimaryDisplay() const override;
++  display::Display GetDisplayForAcceleratedWidget(
++      gfx::AcceleratedWidget widget) const override;
++  gfx::Point GetCursorScreenPoint() const override;
++  gfx::AcceleratedWidget GetAcceleratedWidgetAtScreenPoint(
++      const gfx::Point& point) const override;
++  display::Display GetDisplayNearestPoint(
++      const gfx::Point& point) const override;
++  display::Display GetDisplayMatching(
++      const gfx::Rect& match_rect) const override;
++  void AddObserver(display::DisplayObserver* observer) override;
++  void RemoveObserver(display::DisplayObserver* observer) override;
++
++ private:
++  display::DisplayList display_list_;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SCREEN_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+new file mode 100644
+index 0000000000..ba8dc740d3
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -0,0 +1,126 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
++
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/bind_post_task.h"
++#include "base/task/sequenced_task_runner.h"
++#include "skia/ext/legacy_display_globals.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkSurface.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/geometry/size.h"
++#include "ui/gfx/vsync_provider.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/public/surface_ozone_canvas.h"
++
++namespace ui {
++
++namespace {
++
++// Viz draws a frame into a bitmap of its own, which keeps what it drew before
++// (Viz redraws only damage), and each frame is copied into the window's next
++// buffer on the connection's thread. Viz draws no further frame until that
++// copy has been committed and the swap acknowledged.
++class DesktopOSCanvas : public SurfaceOzoneCanvas {
++ public:
++  explicit DesktopOSCanvas(gfx::AcceleratedWidget widget)
++      : widget_(widget),
++        runner_(base::SequencedTaskRunner::GetCurrentDefault()) {}
++
++  DesktopOSCanvas(const DesktopOSCanvas&) = delete;
++  DesktopOSCanvas& operator=(const DesktopOSCanvas&) = delete;
++
++  ~DesktopOSCanvas() override = default;
++
++  // SurfaceOzoneCanvas:
++  SkCanvas* GetCanvas() override { return surface_->getCanvas(); }
++
++  void ResizeCanvas(const gfx::Size& viewport_size, float scale) override {
++    // A new bitmap rather than the old one resized, since the last frame's
++    // may still be on its way into the window.
++    bitmap_.allocN32Pixels(viewport_size.width(), viewport_size.height(),
++                           /*isOpaque=*/true);
++    SkSurfaceProps props = skia::LegacyDisplayGlobals::GetSkSurfaceProps();
++    surface_ = SkSurfaces::WrapPixels(bitmap_.pixmap(), &props);
++  }
++
++  void PresentCanvas(const gfx::Rect& damage) override {
++    presented_ = false;
++    auto presentation =
++        std::make_shared<DesktopOSWindowConnection::Presentation>();
++    presentation->pixels = bitmap_;
++    presentation->damage = damage;
++    presentation->done = base::BindPostTask(
++        runner_, base::BindOnce(&DesktopOSCanvas::OnPresented,
++                                weak_factory_.GetWeakPtr()));
++    DesktopOSConnection::Get().Post([widget = widget_, presentation] {
++      if (auto* window = DesktopOSConnection::Get().Find(widget)) {
++        window->Present(std::move(*presentation));
++      } else {
++        std::move(presentation->done).Run(false);
++      }
++    });
++  }
++
++  std::unique_ptr<gfx::VSyncProvider> CreateVSyncProvider() override {
++    return nullptr;
++  }
++
++  bool SupportsAsyncBufferSwap() const override { return true; }
++
++  void OnSwapBuffers(SwapBuffersCallback swap_ack_callback,
++                     gfx::FrameData data) override {
++    if (presented_) {
++      std::move(swap_ack_callback).Run(gfx::Size(bitmap_.width(),
++                                                 bitmap_.height()));
++    } else {
++      swap_ack_callback_ = std::move(swap_ack_callback);
++    }
++  }
++
++  int MaxFramesPending() const override { return 1; }
++
++ private:
++  void OnPresented(bool presented) {
++    presented_ = true;
++    if (swap_ack_callback_) {
++      std::move(swap_ack_callback_)
++          .Run(gfx::Size(bitmap_.width(), bitmap_.height()));
++    }
++  }
++
++  const gfx::AcceleratedWidget widget_;
++  const scoped_refptr<base::SequencedTaskRunner> runner_;
++  SkBitmap bitmap_;
++  sk_sp<SkSurface> surface_;
++  // Whether the last frame has reached the window, or been dropped.
++  bool presented_ = true;
++  SwapBuffersCallback swap_ack_callback_;
++  base::WeakPtrFactory<DesktopOSCanvas> weak_factory_{this};
++};
++
++}  // namespace
++
++DesktopOSSurfaceFactory::DesktopOSSurfaceFactory() = default;
++
++DesktopOSSurfaceFactory::~DesktopOSSurfaceFactory() = default;
++
++std::vector<gl::GLImplementationParts>
++DesktopOSSurfaceFactory::GetAllowedGLImplementations() {
++  return {};
++}
++
++std::unique_ptr<SurfaceOzoneCanvas>
++DesktopOSSurfaceFactory::CreateCanvasForWidget(gfx::AcceleratedWidget widget) {
++  return std::make_unique<DesktopOSCanvas>(widget);
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.h b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+new file mode 100644
+index 0000000000..f5213fc375
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SURFACE_FACTORY_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SURFACE_FACTORY_H_
++
++#include <memory>
++
++#include "ui/ozone/public/surface_factory_ozone.h"
++
++namespace ui {
++
++// Viz's software output into DesktopOS windows. There is no GL or Vulkan
++// implementation yet, so Chromium composites in software and draws each
++// window's frames through a canvas that copies them into the window's buffers.
++// The canvas reaches the window through this process's compositor connection,
++// so Viz runs in the browser process (--in-process-gpu).
++class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
++ public:
++  DesktopOSSurfaceFactory();
++
++  DesktopOSSurfaceFactory(const DesktopOSSurfaceFactory&) = delete;
++  DesktopOSSurfaceFactory& operator=(const DesktopOSSurfaceFactory&) = delete;
++
++  ~DesktopOSSurfaceFactory() override;
++
++  // SurfaceFactoryOzone:
++  std::vector<gl::GLImplementationParts> GetAllowedGLImplementations()
++      override;
++  std::unique_ptr<SurfaceOzoneCanvas> CreateCanvasForWidget(
++      gfx::AcceleratedWidget widget) override;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SURFACE_FACTORY_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+new file mode 100644
+index 0000000000..8149a6685e
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -0,0 +1,652 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_window.h"
++
++#include <algorithm>
++#include <array>
++#include <utility>
++
++#include "base/strings/utf_string_conversion_utils.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
++#include "ui/display/types/display_constants.h"
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/keyboard_code_conversion.h"
++#include "ui/ozone/common/bitmap_cursor.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/platform/desktopos/desktopos_screen.h"
++
++namespace ui {
++
++namespace {
++
++// drivers/keyboard.capnp's KeyAction and pointer.capnp's ButtonAction.
++constexpr uint8_t kRelease = 0;
++constexpr uint8_t kPress = 1;
++constexpr uint8_t kRepeat = 2;
++
++// drivers/pointer.capnp's Button.
++constexpr uint16_t kLeftButton = 1;
++constexpr uint16_t kRightButton = 2;
++constexpr uint16_t kMiddleButton = 3;
++
++// drivers/keyboard.capnp's Key, by ordinal, as the physical key it names.
++constexpr auto kKeys = std::to_array<DomCode>({
++    DomCode::NONE,  // unknown
++    DomCode::US_A,
++    DomCode::US_B,
++    DomCode::US_C,
++    DomCode::US_D,
++    DomCode::US_E,
++    DomCode::US_F,
++    DomCode::US_G,
++    DomCode::US_H,
++    DomCode::US_I,
++    DomCode::US_J,
++    DomCode::US_K,
++    DomCode::US_L,
++    DomCode::US_M,
++    DomCode::US_N,
++    DomCode::US_O,
++    DomCode::US_P,
++    DomCode::US_Q,
++    DomCode::US_R,
++    DomCode::US_S,
++    DomCode::US_T,
++    DomCode::US_U,
++    DomCode::US_V,
++    DomCode::US_W,
++    DomCode::US_X,
++    DomCode::US_Y,
++    DomCode::US_Z,
++    DomCode::DIGIT0,
++    DomCode::DIGIT1,
++    DomCode::DIGIT2,
++    DomCode::DIGIT3,
++    DomCode::DIGIT4,
++    DomCode::DIGIT5,
++    DomCode::DIGIT6,
++    DomCode::DIGIT7,
++    DomCode::DIGIT8,
++    DomCode::DIGIT9,
++    DomCode::BACKQUOTE,
++    DomCode::MINUS,
++    DomCode::EQUAL,
++    DomCode::BRACKET_LEFT,
++    DomCode::BRACKET_RIGHT,
++    DomCode::BACKSLASH,
++    DomCode::SEMICOLON,
++    DomCode::QUOTE,
++    DomCode::COMMA,
++    DomCode::PERIOD,
++    DomCode::SLASH,
++    DomCode::SPACE,
++    DomCode::ENTER,
++    DomCode::TAB,
++    DomCode::BACKSPACE,
++    DomCode::SHIFT_LEFT,
++    DomCode::SHIFT_RIGHT,
++    DomCode::CAPS_LOCK,
++    DomCode::CONTROL_LEFT,
++    DomCode::CONTROL_RIGHT,
++    DomCode::ALT_LEFT,
++    DomCode::ALT_RIGHT,
++    DomCode::ESCAPE,
++    DomCode::ARROW_UP,
++    DomCode::ARROW_DOWN,
++    DomCode::ARROW_LEFT,
++    DomCode::ARROW_RIGHT,
++    DomCode::HOME,
++    DomCode::END,
++    DomCode::INSERT,
++    DomCode::DEL,
++    DomCode::PAGE_UP,
++    DomCode::PAGE_DOWN,
++    DomCode::BRIGHTNESS_DOWN,
++    DomCode::BRIGHTNESS_UP,
++    DomCode::META_LEFT,
++    DomCode::META_RIGHT,
++    DomCode::VOLUME_DOWN,
++    DomCode::VOLUME_UP,
++    DomCode::F1,
++    DomCode::F2,
++    DomCode::F3,
++    DomCode::F4,
++    DomCode::F5,
++    DomCode::F6,
++    DomCode::F7,
++    DomCode::F8,
++    DomCode::F9,
++    DomCode::F10,
++    DomCode::F11,
++    DomCode::F12,
++    DomCode::F13,
++    DomCode::F14,
++    DomCode::F15,
++    DomCode::F16,
++    DomCode::F17,
++    DomCode::F18,
++    DomCode::F19,
++    DomCode::F20,
++    DomCode::F21,
++    DomCode::F22,
++    DomCode::F23,
++    DomCode::F24,
++    DomCode::NUM_LOCK,
++    DomCode::NUMPAD_DIVIDE,
++    DomCode::NUMPAD_MULTIPLY,
++    DomCode::NUMPAD_SUBTRACT,
++    DomCode::NUMPAD_ADD,
++    DomCode::NUMPAD_ENTER,
++    DomCode::NUMPAD0,
++    DomCode::NUMPAD1,
++    DomCode::NUMPAD2,
++    DomCode::NUMPAD3,
++    DomCode::NUMPAD4,
++    DomCode::NUMPAD5,
++    DomCode::NUMPAD6,
++    DomCode::NUMPAD7,
++    DomCode::NUMPAD8,
++    DomCode::NUMPAD9,
++    DomCode::NUMPAD_DECIMAL,
++    DomCode::NUMPAD_EQUAL,
++    DomCode::PRINT_SCREEN,
++    DomCode::SCROLL_LOCK,
++    DomCode::PAUSE,
++    DomCode::CONTEXT_MENU,
++    DomCode::VOLUME_MUTE,
++});
++
++DomCode CodeForKey(uint16_t key) {
++  return key < kKeys.size() ? kKeys[key] : DomCode::NONE;
++}
++
++// The event flag a modifier key holds, or 0.
++int ModifierForCode(DomCode code) {
++  switch (code) {
++    case DomCode::SHIFT_LEFT:
++    case DomCode::SHIFT_RIGHT:
++      return EF_SHIFT_DOWN;
++    case DomCode::CONTROL_LEFT:
++    case DomCode::CONTROL_RIGHT:
++      return EF_CONTROL_DOWN;
++    case DomCode::ALT_LEFT:
++    case DomCode::ALT_RIGHT:
++      return EF_ALT_DOWN;
++    case DomCode::META_LEFT:
++    case DomCode::META_RIGHT:
++      return EF_COMMAND_DOWN;
++    default:
++      return 0;
++  }
++}
++
++int FlagForButton(uint16_t button) {
++  switch (button) {
++    case kLeftButton:
++      return EF_LEFT_MOUSE_BUTTON;
++    case kRightButton:
++      return EF_RIGHT_MOUSE_BUTTON;
++    case kMiddleButton:
++      return EF_MIDDLE_MOUSE_BUTTON;
++    default:
++      return 0;
++  }
++}
++
++// The name in the OS's Cursors icon set nearest to `type`; empty is the arrow.
++std::string CursorName(mojom::CursorType type) {
++  switch (type) {
++    case mojom::CursorType::kIBeam:
++    case mojom::CursorType::kVerticalText:
++      return "text";
++    case mojom::CursorType::kWait:
++    case mojom::CursorType::kProgress:
++      return "busy";
++    case mojom::CursorType::kEastResize:
++    case mojom::CursorType::kWestResize:
++    case mojom::CursorType::kEastWestResize:
++    case mojom::CursorType::kColumnResize:
++      return "resize-ew";
++    case mojom::CursorType::kNorthResize:
++    case mojom::CursorType::kSouthResize:
++    case mojom::CursorType::kNorthSouthResize:
++    case mojom::CursorType::kRowResize:
++      return "resize-ns";
++    case mojom::CursorType::kNorthEastResize:
++    case mojom::CursorType::kSouthWestResize:
++    case mojom::CursorType::kNorthEastSouthWestResize:
++      return "resize-nesw";
++    case mojom::CursorType::kNorthWestResize:
++    case mojom::CursorType::kSouthEastResize:
++    case mojom::CursorType::kNorthWestSouthEastResize:
++      return "resize-nwse";
++    default:
++      return "";
++  }
++}
++
++gfx::AcceleratedWidget NextWidget() {
++  static gfx::AcceleratedWidget next = 1;
++  return next++;
++}
++
++}  // namespace
++
++DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
++                                 const gfx::Rect& bounds)
++    : delegate_(delegate), widget_(NextWidget()), bounds_(bounds.size()) {
++  delegate_->OnAcceleratedWidgetAvailable(widget_);
++  DesktopOSConnection::Get().Post(
++      [widget = widget_, runner = base::SequencedTaskRunner::GetCurrentDefault(),
++       window = weak_factory_.GetWeakPtr()] {
++        DesktopOSWindowConnection::Open(widget, runner, window);
++      });
++}
++
++DesktopOSWindow::~DesktopOSWindow() {
++  if (!closed_) {
++    WithConnection([](DesktopOSWindowConnection& connection) {
++      connection.Close();
++    });
++  }
++}
++
++void DesktopOSWindow::WithConnection(
++    std::function<void(DesktopOSWindowConnection&)> work) {
++  DesktopOSConnection::Get().Post([widget = widget_, work = std::move(work)] {
++    if (auto* connection = DesktopOSConnection::Get().Find(widget)) {
++      work(*connection);
++    }
++  });
++}
++
++void DesktopOSWindow::OnConfigured(
++    const desktop::window::Configuration& configuration) {
++  if (closed_) {
++    return;
++  }
++  configured_ = true;
++  scale_ = static_cast<float>(configuration.scale) /
++           static_cast<float>(desktop::window::kUnitScale);
++  // The display's scale first, which Aura reads to take the bounds to DIPs.
++  if (auto* screen = DesktopOSScreen::Get()) {
++    screen->OnWindowConfigured(
++        gfx::Size(configuration.width, configuration.height), scale_);
++  }
++  bounds_ = gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
++  delegate_->OnBoundsChanged({/*origin changed=*/false});
++}
++
++void DesktopOSWindow::OnLost() {
++  if (closed_) {
++    return;
++  }
++  // The compositor window is gone, so the Chromium window goes too.
++  closed_ = true;
++  WithConnection(
++      [](DesktopOSWindowConnection& connection) { connection.Close(); });
++  delegate_->OnClosed();
++}
++
++void DesktopOSWindow::OnInput(std::vector<desktop::window::Event> events) {
++  auto weak = weak_factory_.GetWeakPtr();
++  for (const auto& event : events) {
++    // A dispatched event can close and destroy this window.
++    if (!weak || closed_) {
++      return;
++    }
++    switch (event.kind) {
++      case desktop::window::Input::kKey:
++        DispatchKey(event);
++        break;
++      case desktop::window::Input::kMotion:
++      case desktop::window::Input::kButton:
++      case desktop::window::Input::kScroll:
++      case desktop::window::Input::kEnter:
++      case desktop::window::Input::kLeave:
++        DispatchPointer(event);
++        break;
++      case desktop::window::Input::kFocused:
++        active_ = true;
++        delegate_->OnActivationChanged(true);
++        break;
++      case desktop::window::Input::kUnfocused:
++        ReleaseHeld();
++        if (weak) {
++          active_ = false;
++          delegate_->OnActivationChanged(false);
++        }
++        break;
++      case desktop::window::Input::kReset:
++      case desktop::window::Input::kKeyboardCaptureChanged:
++      case desktop::window::Input::kCaptureChanged:
++        ReleaseHeld();
++        break;
++      case desktop::window::Input::kClose:
++        delegate_->OnCloseRequest();
++        break;
++      default:
++        break;
++    }
++  }
++}
++
++void DesktopOSWindow::DispatchKey(const desktop::window::Event& event) {
++  const DomCode code = CodeForKey(event.key);
++  if (code == DomCode::NONE) {
++    return;
++  }
++  const bool pressed = event.keyAction != kRelease;
++  const int modifier = ModifierForCode(code);
++  auto held = std::ranges::find(pressed_, event.key);
++  if (pressed) {
++    if (held == pressed_.end()) {
++      pressed_.push_back(event.key);
++    }
++    modifiers_ |= modifier;
++  } else {
++    if (held == pressed_.end()) {
++      return;
++    }
++    pressed_.erase(held);
++    // The other Shift, Control, Alt or Super may still be down.
++    if (modifier && std::ranges::none_of(pressed_, [&](uint16_t key) {
++          return ModifierForCode(CodeForKey(key)) == modifier;
++        })) {
++      modifiers_ &= ~modifier;
++    }
++  }
++  if (code == DomCode::CAPS_LOCK && event.keyAction == kPress) {
++    modifiers_ ^= EF_CAPS_LOCK_ON;
++  }
++
++  int flags = modifiers_;
++  if (event.keyAction == kRepeat) {
++    flags |= EF_IS_REPEAT;
++  }
++
++  // The character the compositor's layout typed, or the key's meaning in a
++  // US layout for keys that type nothing.
++  DomKey key;
++  KeyboardCode key_code = DomCodeToUsLayoutKeyboardCode(code);
++  base_icu::UChar32 character = 0;
++  size_t index = 0;
++  if (!event.text.empty() &&
++      base::ReadUnicodeCharacter(event.text, &index, &character) &&
++      index + 1 == event.text.size()) {
++    key = DomKey::FromCharacter(character);
++  } else {
++    KeyboardCode us_code;
++    if (!DomCodeToUsLayoutDomKey(code, flags, &key, &us_code)) {
++      key = DomKey::UNIDENTIFIED;
++    }
++  }
++
++  KeyEvent key_event(pressed ? EventType::kKeyPressed : EventType::kKeyReleased,
++                     key_code, code, flags, key, base::TimeTicks::Now());
++  delegate_->DispatchEvent(&key_event);
++}
++
++void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
++  const base::TimeTicks now = base::TimeTicks::Now();
++  if (event.kind != desktop::window::Input::kLeave) {
++    pointer_ = ToPixels(event.x, event.y);
++  }
++
++  switch (event.kind) {
++    case desktop::window::Input::kMotion: {
++      MouseEvent motion(buttons_ ? EventType::kMouseDragged
++                                 : EventType::kMouseMoved,
++                        pointer_, pointer_, now, modifiers_ | buttons_, 0);
++      delegate_->DispatchEvent(&motion);
++      break;
++    }
++    case desktop::window::Input::kEnter: {
++      MouseEvent enter(EventType::kMouseEntered, pointer_, pointer_, now,
++                       modifiers_ | buttons_, 0);
++      delegate_->DispatchEvent(&enter);
++      break;
++    }
++    case desktop::window::Input::kLeave: {
++      MouseEvent leave(EventType::kMouseExited, pointer_, pointer_, now,
++                       modifiers_ | buttons_, 0);
++      delegate_->DispatchEvent(&leave);
++      break;
++    }
++    case desktop::window::Input::kButton: {
++      const int button = FlagForButton(event.button);
++      if (!button) {
++        return;
++      }
++      const bool pressed = event.buttonAction == kPress;
++      if (pressed == ((buttons_ & button) != 0)) {
++        return;
++      }
++      // A press carries the button it pressed; a release carries it too, as
++      // the button changing.
++      if (pressed) {
++        buttons_ |= button;
++      }
++      MouseEvent mouse(
++          pressed ? EventType::kMousePressed : EventType::kMouseReleased,
++          pointer_, pointer_, now, modifiers_ | buttons_, button);
++      if (!pressed) {
++        buttons_ &= ~button;
++      }
++      delegate_->DispatchEvent(&mouse);
++      break;
++    }
++    case desktop::window::Input::kScroll: {
++      // Both count 120ths of a detent. Chromium's horizontal offset is
++      // positive to the left, the compositor's to the right.
++      MouseWheelEvent wheel(
++          gfx::Vector2d(-event.scrollHorizontal, event.scrollVertical),
++          gfx::ToFlooredPoint(pointer_), gfx::ToFlooredPoint(pointer_), now,
++          modifiers_ | buttons_, 0);
++      delegate_->DispatchEvent(&wheel);
++      break;
++    }
++    default:
++      break;
++  }
++}
++
++void DesktopOSWindow::ReleaseHeld() {
++  auto weak = weak_factory_.GetWeakPtr();
++  const base::TimeTicks now = base::TimeTicks::Now();
++  std::vector<uint16_t> keys = std::move(pressed_);
++  pressed_.clear();
++  modifiers_ &= EF_CAPS_LOCK_ON;
++  for (uint16_t key : keys) {
++    const DomCode code = CodeForKey(key);
++    KeyEvent release(EventType::kKeyReleased,
++                     DomCodeToUsLayoutKeyboardCode(code), code, modifiers_,
++                     DomKey::UNIDENTIFIED, now);
++    delegate_->DispatchEvent(&release);
++    if (!weak) {
++      return;
++    }
++  }
++  for (int button : {EF_LEFT_MOUSE_BUTTON, EF_MIDDLE_MOUSE_BUTTON,
++                     EF_RIGHT_MOUSE_BUTTON}) {
++    if (buttons_ & button) {
++      MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
++                         modifiers_ | buttons_, button);
++      buttons_ &= ~button;
++      delegate_->DispatchEvent(&release);
++      if (!weak) {
++        return;
++      }
++    }
++  }
++}
++
++gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
++  return gfx::PointF(x * scale_, y * scale_);
++}
++
++void DesktopOSWindow::Show(bool inactive) {
++  visible_ = true;
++}
++
++void DesktopOSWindow::Hide() {
++  visible_ = false;
++}
++
++void DesktopOSWindow::Close() {
++  if (closed_) {
++    return;
++  }
++  closed_ = true;
++  WithConnection(
++      [](DesktopOSWindowConnection& connection) { connection.Close(); });
++  delegate_->OnClosed();
++}
++
++bool DesktopOSWindow::IsVisible() const {
++  return visible_;
++}
++
++void DesktopOSWindow::PrepareForShutdown() {}
++
++void DesktopOSWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
++  // The compositor sizes and places tiled windows. Until it has, the window
++  // keeps the size asked for.
++  if (!configured_ && bounds.size() != bounds_.size()) {
++    bounds_ = gfx::Rect(bounds.size());
++    delegate_->OnBoundsChanged({/*origin changed=*/false});
++  }
++}
++
++gfx::Rect DesktopOSWindow::GetBoundsInPixels() const {
++  return bounds_;
++}
++
++void DesktopOSWindow::SetBoundsInDIP(const gfx::Rect& bounds) {
++  SetBoundsInPixels(delegate_->ConvertRectToPixels(bounds));
++}
++
++gfx::Rect DesktopOSWindow::GetBoundsInDIP() const {
++  return delegate_->ConvertRectToDIP(bounds_);
++}
++
++void DesktopOSWindow::SetTitle(const std::u16string& title) {
++  std::string utf8 = base::UTF16ToUTF8(title);
++  if (utf8.size() > desktop::window::kMaximumTitleBytes) {
++    utf8.resize(desktop::window::kMaximumTitleBytes);
++    // Not in the middle of a character.
++    while (!utf8.empty() && (utf8.back() & 0xc0) == 0x80) {
++      utf8.pop_back();
++    }
++    if (!utf8.empty() && (utf8.back() & 0x80)) {
++      utf8.pop_back();
++    }
++  }
++  if (utf8 == title_) {
++    return;
++  }
++  title_ = utf8;
++  WithConnection([utf8](DesktopOSWindowConnection& connection) {
++    connection.SetTitle(utf8);
++  });
++}
++
++void DesktopOSWindow::SetCapture() {}
++
++void DesktopOSWindow::ReleaseCapture() {}
++
++bool DesktopOSWindow::HasCapture() const {
++  return false;
++}
++
++void DesktopOSWindow::SetFullscreen(bool fullscreen,
++                                    int64_t target_display_id) {}
++
++void DesktopOSWindow::Maximize() {}
++
++void DesktopOSWindow::Minimize() {}
++
++void DesktopOSWindow::Restore() {}
++
++PlatformWindowState DesktopOSWindow::GetPlatformWindowState() const {
++  return PlatformWindowState::kNormal;
++}
++
++void DesktopOSWindow::Activate() {}
++
++void DesktopOSWindow::Deactivate() {}
++
++void DesktopOSWindow::SetUseNativeFrame(bool use_native_frame) {}
++
++bool DesktopOSWindow::ShouldUseNativeFrame() const {
++  // The compositor draws every tiled window's frame.
++  return true;
++}
++
++void DesktopOSWindow::SetCursor(scoped_refptr<PlatformCursor> platform_cursor) {
++  scoped_refptr<BitmapCursor> cursor =
++      BitmapCursor::FromPlatformCursor(platform_cursor);
++  if (!cursor) {
++    return;
++  }
++  if (cursor->type() == mojom::CursorType::kNone) {
++    // No pixels hide the cursor.
++    WithConnection([](DesktopOSWindowConnection& connection) {
++      connection.SetCursorImage({}, 0, 0, 0, 0, desktop::window::kUnitScale);
++    });
++    return;
++  }
++  if (cursor->type() == mojom::CursorType::kCustom &&
++      !cursor->bitmaps().empty()) {
++    const SkBitmap& bitmap = cursor->bitmaps().front();
++    if (bitmap.colorType() != kN32_SkColorType || !bitmap.getPixels()) {
++      return;
++    }
++    std::vector<uint32_t> pixels;
++    pixels.reserve(static_cast<size_t>(bitmap.width()) * bitmap.height());
++    for (int y = 0; y < bitmap.height(); ++y) {
++      const uint32_t* row = bitmap.getAddr32(0, y);
++      pixels.insert(pixels.end(), row, row + bitmap.width());
++    }
++    const gfx::Point hotspot = cursor->hotspot();
++    const auto scale = static_cast<uint32_t>(
++        cursor->cursor_image_scale_factor() * desktop::window::kUnitScale);
++    WithConnection([pixels = std::move(pixels), width = bitmap.width(),
++                    height = bitmap.height(), hotspot,
++                    scale](DesktopOSWindowConnection& connection) {
++      connection.SetCursorImage(pixels, width, height, hotspot.x(),
++                                hotspot.y(), scale);
++    });
++    return;
++  }
++  WithConnection([name = CursorName(cursor->type())](
++                     DesktopOSWindowConnection& connection) {
++    connection.SetCursor(name);
++  });
++}
++
++void DesktopOSWindow::MoveCursorTo(const gfx::Point& location) {}
++
++void DesktopOSWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
++
++void DesktopOSWindow::SetRestoredBoundsInDIP(const gfx::Rect& bounds) {}
++
++gfx::Rect DesktopOSWindow::GetRestoredBoundsInDIP() const {
++  return GetBoundsInDIP();
++}
++
++void DesktopOSWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
++                                     const gfx::ImageSkia& app_icon) {}
++
++void DesktopOSWindow::SizeConstraintsChanged() {}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+new file mode 100644
+index 0000000000..5ecd22392d
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -0,0 +1,111 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_WINDOW_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_WINDOW_H_
++
++#include <window/window.h>
++
++#include <string>
++#include <vector>
++
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "ui/gfx/geometry/point_f.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/native_ui_types.h"
++#include "ui/platform_window/platform_window.h"
++#include "ui/platform_window/platform_window_delegate.h"
++
++namespace ui {
++
++class DesktopOSWindowConnection;
++
++// A Chromium window as a tiled DesktopOS window. The compositor places it,
++// sizes it and draws its frame, so its bounds are its content's size at the
++// origin, and Chromium draws no frame of its own. Lives on the UI thread; its
++// compositor window lives on the connection's thread (DesktopOSConnection).
++class DesktopOSWindow : public PlatformWindow {
++ public:
++  DesktopOSWindow(PlatformWindowDelegate* delegate, const gfx::Rect& bounds);
++
++  DesktopOSWindow(const DesktopOSWindow&) = delete;
++  DesktopOSWindow& operator=(const DesktopOSWindow&) = delete;
++
++  ~DesktopOSWindow() override;
++
++  // From the window's connection.
++  void OnConfigured(const desktop::window::Configuration& configuration);
++  void OnInput(std::vector<desktop::window::Event> events);
++  // The compositor window failed or went away.
++  void OnLost();
++
++  // PlatformWindow:
++  void Show(bool inactive) override;
++  void Hide() override;
++  void Close() override;
++  bool IsVisible() const override;
++  void PrepareForShutdown() override;
++  void SetBoundsInPixels(const gfx::Rect& bounds) override;
++  gfx::Rect GetBoundsInPixels() const override;
++  void SetBoundsInDIP(const gfx::Rect& bounds) override;
++  gfx::Rect GetBoundsInDIP() const override;
++  void SetTitle(const std::u16string& title) override;
++  void SetCapture() override;
++  void ReleaseCapture() override;
++  bool HasCapture() const override;
++  void SetFullscreen(bool fullscreen, int64_t target_display_id) override;
++  void Maximize() override;
++  void Minimize() override;
++  void Restore() override;
++  PlatformWindowState GetPlatformWindowState() const override;
++  void Activate() override;
++  void Deactivate() override;
++  void SetUseNativeFrame(bool use_native_frame) override;
++  bool ShouldUseNativeFrame() const override;
++  void SetCursor(scoped_refptr<PlatformCursor> cursor) override;
++  void MoveCursorTo(const gfx::Point& location) override;
++  void ConfineCursorToBounds(const gfx::Rect& bounds) override;
++  void SetRestoredBoundsInDIP(const gfx::Rect& bounds) override;
++  gfx::Rect GetRestoredBoundsInDIP() const override;
++  void SetWindowIcons(const gfx::ImageSkia& window_icon,
++                      const gfx::ImageSkia& app_icon) override;
++  void SizeConstraintsChanged() override;
++
++ private:
++  void DispatchKey(const desktop::window::Event& event);
++  void DispatchPointer(const desktop::window::Event& event);
++  // Releases held keys and buttons, as after lost input or focus.
++  void ReleaseHeld();
++  // A position in the window's logical units, in pixels.
++  gfx::PointF ToPixels(int32_t x, int32_t y) const;
++  // Runs `work` with the connection on its thread, if it is still open.
++  void WithConnection(std::function<void(DesktopOSWindowConnection&)> work);
++
++  const raw_ptr<PlatformWindowDelegate> delegate_;
++  const gfx::AcceleratedWidget widget_;
++
++  // The content's size in pixels, at the origin.
++  gfx::Rect bounds_;
++  // Pixels per logical unit.
++  float scale_ = 1.0f;
++  bool configured_ = false;
++  bool visible_ = false;
++  bool active_ = false;
++  bool closed_ = false;
++  std::string title_;
++
++  // Modifier keys and mouse buttons held, as event flags.
++  int modifiers_ = 0;
++  int buttons_ = 0;
++  // Keys pressed and not yet released, by the compositor's key ordinal.
++  std::vector<uint16_t> pressed_;
++  gfx::PointF pointer_;
++
++  base::WeakPtrFactory<DesktopOSWindow> weak_factory_{this};
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_WINDOW_H_
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+new file mode 100644
+index 0000000000..304b50e677
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -0,0 +1,121 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/ozone_platform_desktopos.h"
++
++#include <memory>
++
++#include "ui/base/cursor/cursor_factory.h"
++#include "ui/base/ime/input_method_minimal.h"
++#include "ui/display/types/native_display_delegate.h"
++#include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
++#include "ui/events/ozone/layout/stub/stub_keyboard_layout_engine.h"
++#include "ui/events/platform/platform_event_source.h"
++#include "ui/ozone/common/bitmap_cursor_factory.h"
++#include "ui/ozone/common/stub_overlay_manager.h"
++#include "ui/ozone/platform/desktopos/desktopos_screen.h"
++#include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
++#include "ui/ozone/platform/desktopos/desktopos_window.h"
++#include "ui/ozone/public/gpu_platform_support_host.h"
++#include "ui/ozone/public/input_controller.h"
++#include "ui/ozone/public/ozone_platform.h"
++#include "ui/ozone/public/stub_input_controller.h"
++#include "ui/ozone/public/system_input_injector.h"
++#include "ui/platform_window/platform_window_init_properties.h"
++
++namespace ui {
++
++namespace {
++
++// Events come from each window's connection rather than from one source, but
++// Chromium expects an instance.
++class DesktopOSPlatformEventSource : public PlatformEventSource {};
++
++class OzonePlatformDesktopOS : public OzonePlatform {
++ public:
++  OzonePlatformDesktopOS() = default;
++
++  OzonePlatformDesktopOS(const OzonePlatformDesktopOS&) = delete;
++  OzonePlatformDesktopOS& operator=(const OzonePlatformDesktopOS&) = delete;
++
++  ~OzonePlatformDesktopOS() override = default;
++
++  // OzonePlatform:
++  SurfaceFactoryOzone* GetSurfaceFactoryOzone() override {
++    return surface_factory_.get();
++  }
++  OverlayManagerOzone* GetOverlayManager() override {
++    return overlay_manager_.get();
++  }
++  CursorFactory* GetCursorFactory() override { return cursor_factory_.get(); }
++  InputController* GetInputController() override {
++    return input_controller_.get();
++  }
++  GpuPlatformSupportHost* GetGpuPlatformSupportHost() override {
++    return gpu_platform_support_host_.get();
++  }
++  std::unique_ptr<SystemInputInjector> CreateSystemInputInjector() override {
++    return nullptr;
++  }
++  std::unique_ptr<PlatformWindow> CreatePlatformWindow(
++      PlatformWindowDelegate* delegate,
++      PlatformWindowInitProperties properties) override {
++    return std::make_unique<DesktopOSWindow>(delegate, properties.bounds);
++  }
++  // The compositor blends translucent windows over what is beneath.
++  bool IsWindowCompositingSupported() const override { return true; }
++  std::unique_ptr<display::NativeDisplayDelegate> CreateNativeDisplayDelegate()
++      override {
++    return nullptr;
++  }
++  std::unique_ptr<PlatformScreen> CreateScreen() override {
++    return std::make_unique<DesktopOSScreen>();
++  }
++  void InitScreen(PlatformScreen* screen) override {}
++  std::unique_ptr<InputMethod> CreateInputMethod(
++      ImeKeyEventDispatcher* ime_key_event_dispatcher,
++      gfx::AcceleratedWidget widget) override {
++    return std::make_unique<InputMethodMinimal>(ime_key_event_dispatcher);
++  }
++
++  bool InitializeUI(const InitParams& params) override {
++    surface_factory_ = std::make_unique<DesktopOSSurfaceFactory>();
++    if (!PlatformEventSource::GetInstance()) {
++      platform_event_source_ = std::make_unique<DesktopOSPlatformEventSource>();
++    }
++    // The compositor gives each key's text, which the window reads; the US
++    // layout gives the meaning of keys that type nothing.
++    keyboard_layout_engine_ = std::make_unique<StubKeyboardLayoutEngine>();
++    KeyboardLayoutEngineManager::SetKeyboardLayoutEngine(
++        keyboard_layout_engine_.get());
++    overlay_manager_ = std::make_unique<StubOverlayManager>();
++    input_controller_ = std::make_unique<StubInputController>();
++    cursor_factory_ = std::make_unique<BitmapCursorFactory>();
++    gpu_platform_support_host_.reset(CreateStubGpuPlatformSupportHost());
++    return true;
++  }
++
++  void InitializeGPU(const InitParams& params) override {
++    if (!surface_factory_) {
++      surface_factory_ = std::make_unique<DesktopOSSurfaceFactory>();
++    }
++  }
++
++ private:
++  std::unique_ptr<DesktopOSSurfaceFactory> surface_factory_;
++  std::unique_ptr<PlatformEventSource> platform_event_source_;
++  std::unique_ptr<KeyboardLayoutEngine> keyboard_layout_engine_;
++  std::unique_ptr<OverlayManagerOzone> overlay_manager_;
++  std::unique_ptr<InputController> input_controller_;
++  std::unique_ptr<CursorFactory> cursor_factory_;
++  std::unique_ptr<GpuPlatformSupportHost> gpu_platform_support_host_;
++};
++
++}  // namespace
++
++OzonePlatform* CreateOzonePlatformDesktopos() {
++  return new OzonePlatformDesktopOS;
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.h b/ui/ozone/platform/desktopos/ozone_platform_desktopos.h
+new file mode 100644
+index 0000000000..4a9232d866
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.h
+@@ -0,0 +1,17 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_OZONE_PLATFORM_DESKTOPOS_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_OZONE_PLATFORM_DESKTOPOS_H_
++
++namespace ui {
++
++class OzonePlatform;
++
++// Windows, input and software output through the DesktopOS compositor.
++OzonePlatform* CreateOzonePlatformDesktopos();
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_OZONE_PLATFORM_DESKTOPOS_H_

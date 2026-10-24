@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 01:37:06 -0400
+Subject: [PATCH 16/27] Build zlib for DesktopOS on arm64
+
+zlib's arm64 code asks the auxiliary vector for CRC32 and PMULL, as on
+Linux; DesktopOS's getauxval reports them in the same HWCAP bits.
+minizip uses the 32-bit file calls, since mlibc has no fopen64.
+---
+ third_party/zlib/BUILD.gn       |  8 +++++---
+ third_party/zlib/cpu_features.c | 12 +++++++++++-
+ 2 files changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/third_party/zlib/BUILD.gn b/third_party/zlib/BUILD.gn
+index 29248e1da4..53a1eed4af 100644
+--- a/third_party/zlib/BUILD.gn
++++ b/third_party/zlib/BUILD.gn
+@@ -127,6 +127,8 @@ if (use_arm_neon_optimizations) {
+       defines += [ "ARMV8_OS_IOS" ]
+     } else if (is_fuchsia) {
+       defines += [ "ARMV8_OS_FUCHSIA" ]
++    } else if (is_desktopos) {
++      defines += [ "ARMV8_OS_DESKTOPOS" ]
+     } else if (is_win) {
+       defines += [ "ARMV8_OS_WINDOWS" ]
+     } else {
+@@ -412,9 +414,9 @@ static_library("minizip") {
+     ]
+   }
+ 
+-  if (is_apple || is_android) {
+-    # Mac, Android and the BSDs don't have fopen64, ftello64, or fseeko64. We
+-    # use fopen, ftell, and fseek instead on these systems.
++  if (is_apple || is_android || is_desktopos) {
++    # Mac, Android, DesktopOS and the BSDs don't have fopen64, ftello64, or
++    # fseeko64. We use fopen, ftell, and fseek instead on these systems.
+     defines = [ "USE_FILE32API" ]
+   }
+ 
+diff --git a/third_party/zlib/cpu_features.c b/third_party/zlib/cpu_features.c
+index 6613a65e33..a0dcecb145 100644
+--- a/third_party/zlib/cpu_features.c
++++ b/third_party/zlib/cpu_features.c
+@@ -39,7 +39,8 @@ int ZLIB_INTERNAL riscv_cpu_enable_vclmul = 0;
+ #ifndef CPU_NO_SIMD
+ 
+ #if defined(ARMV8_OS_ANDROID) || defined(ARMV8_OS_LINUX) || \
+-    defined(ARMV8_OS_FUCHSIA) || defined(ARMV8_OS_IOS)
++    defined(ARMV8_OS_FUCHSIA) || defined(ARMV8_OS_IOS) || \
++    defined(ARMV8_OS_DESKTOPOS)
+ #include <pthread.h>
+ #endif
+ 
+@@ -48,6 +49,8 @@ int ZLIB_INTERNAL riscv_cpu_enable_vclmul = 0;
+ #elif defined(ARMV8_OS_LINUX)
+ #include <asm/hwcap.h>
+ #include <sys/auxv.h>
++#elif defined(ARMV8_OS_DESKTOPOS)
++#include <sys/auxv.h>
+ #elif defined(ARMV8_OS_FUCHSIA)
+ #include <zircon/features.h>
+ #include <zircon/syscalls.h>
+@@ -68,6 +71,7 @@ static void _cpu_check_features(void);
+ 
+ #if defined(ARMV8_OS_ANDROID) || defined(ARMV8_OS_LINUX) || \
+     defined(ARMV8_OS_MACOS) || defined(ARMV8_OS_FUCHSIA) || \
++    defined(ARMV8_OS_DESKTOPOS) || \
+     defined(X86_NOT_WINDOWS) || defined(ARMV8_OS_IOS) || \
+     defined(RISCV_RVV)
+ #if !defined(ARMV8_OS_MACOS)
+@@ -122,6 +126,12 @@ static void _cpu_check_features(void)
+     unsigned long features = getauxval(AT_HWCAP2);
+     arm_cpu_enable_crc32 = !!(features & HWCAP2_CRC32);
+     arm_cpu_enable_pmull = !!(features & HWCAP2_PMULL);
++#elif defined(ARMV8_OS_DESKTOPOS)
++    /* The kernel gives AT_HWCAP in Linux's encoding: HWCAP_PMULL and
++     * HWCAP_CRC32. */
++    unsigned long features = getauxval(AT_HWCAP);
++    arm_cpu_enable_crc32 = !!(features & (1 << 7));
++    arm_cpu_enable_pmull = !!(features & (1 << 4));
+ #elif defined(ARMV8_OS_FUCHSIA)
+     uint32_t features;
+     zx_status_t rc = zx_system_get_features(ZX_FEATURE_KIND_CPU, &features);

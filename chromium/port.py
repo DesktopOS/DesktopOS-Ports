@@ -24,16 +24,14 @@ GCLIENT = {
         "src/third_party/webpagereplay",
         "src/tools/perf/*",
     ],
-    # The DEPS hooks that run; every other one is left out.
-    "hooks": ["lastchange"],
+    # The DEPS hooks that run; every other one is left out. The last three write the version headers the GPU
+    # lists, Skia and Dawn include.
+    "hooks": ["lastchange", "gpu_lists_version", "lastchange_skia", "lastchange_dawn"],
 }
 BUNDLE = "base_unittests"
 
 # Unit tests, run from Terminal.
 APPLICATION = None
-
-# The Chromium port builds for x86_64 alone for now.
-ARCHITECTURES = ["x86_64"]
 
 # The bundle's program is the first; the others are programs beside it.
 TESTS = ["base_unittests", "mojo_unittests"]
