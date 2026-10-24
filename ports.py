@@ -534,8 +534,9 @@ class Port:
                 *[f"-D{key}={value}" for key, value in (options or {}).items()],
             ]
         )
-        run([find("cmake"), "--build", directory])
+        # Recorded before building, so a build that stops partway carries on from where it got to.
         marker.write_text(json.dumps(current))
+        run([find("cmake"), "--build", directory])
         return directory
 
     def meson(self, options: dict[str, str] | None = None, source: Path | None = None) -> None:
@@ -564,11 +565,12 @@ class Port:
                     source,
                 ]
             )
+            # Recorded before building, so a build that stops partway carries on from where it got to.
+            marker.write_text(json.dumps(current))
 
         if configured and options:
             run([find("meson"), "configure", *[f"-D{key}={value}" for key, value in options.items()], self.build])
         run([find("ninja"), "-C", self.build])
-        marker.write_text(json.dumps(current))
 
     def cargo(
         self,
@@ -618,9 +620,10 @@ class Port:
             command.append("--no-default-features")
         if features:
             command += ["--features", ",".join(features)]
+        # Recorded before building, so a build that stops partway carries on from where it got to.
+        marker.write_text(json.dumps(current))
         # The vendored crates carry the SDK's libc in place of crates.io's; see vendor().
         run(command, env=dict(os.environ, DESKTOP_CARGO_VENDORED_LIBC="1"))
-        marker.write_text(json.dumps(current))
         return self.build / self.sdk.description["triple"] / "release"
 
     def gn(self, targets: list[str], args: dict[str, object] | None = None, labels: list[str] | None = None) -> Path:
@@ -695,8 +698,10 @@ class Port:
         if not arguments.is_file() or arguments.read_text() != text or not (self.build / "build.ninja").is_file():
             arguments.write_text(text)
             run(command, cwd=self.source, env=environment)
-        run([self.source / "third_party" / "ninja" / "ninja", "-C", self.build, *targets], env=environment)
+        # Recorded before building, so a build that stops partway carries on from where it got to rather than
+        # being cleaned again.
         marker.write_text(json.dumps(current))
+        run([self.source / "third_party" / "ninja" / "ninja", "-C", self.build, *targets], env=environment)
         return self.build
 
     def split(self, program: str) -> str:
