@@ -203,7 +203,9 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [v8](v8/port.p
   checkout itself, as commits on a `desktopos` branch of each repository they change, starting
   from the revision gclient checked out, which is tagged `ports-upstream`. They are applied again
   only when a patch changes, and never over uncommitted changes or commits that have not been
-  saved.
+  saved. The commits are made from git's objects with a scratch index, as `git am` would make
+  them, and the repository then moves from its commits to the new ones, so git rewrites only the
+  files whose contents differ and the build recompiles only what changed.
 - **Editing.** The checkout is where a gclient port is edited, since its build is the one to test
   with:
 
@@ -223,7 +225,13 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [v8](v8/port.p
   a group of them in the build directory and points `gn gen --root-target` at it. It writes
   `args.gn` with `target_os = "desktopos"`, the SDK, the SDK's toolchain, and the toolchain's
   Rust, bindgen and libclang, then the recipe's own arguments, and runs `gn gen` when they change
-  and the checkout's own Ninja. A new SDK export runs `gn clean` first. The `desktopos` toolchain
+  and the checkout's own Ninja. A new SDK export runs `gn clean` first, recording the SDK before
+  the build runs, so a build that stops partway carries on from where it got to. With ccache
+  installed, every compile goes through it (`cc_wrapper`), with the cache in `build/ccache`,
+  shared by every gclient port, build directory and architecture. Builds that start over, as
+  for a new SDK, then compile only what changed. Clang modules, which ccache cannot cache, are off
+  for the build machine's tools then, as are precompiled headers, which Chromium turns off itself.
+  The `desktopos` toolchain
   the patches add to Chromium's `build/` compiles and links with the SDK's clang against the SDK
   as sysroot, while the host tools, such as V8's snapshot generator, build with the checkout's own
   clang as in any Mac build, and so need Xcode itself, not only its Command Line Tools: `gn gen`

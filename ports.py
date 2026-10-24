@@ -30,6 +30,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from types import ModuleType
 
@@ -47,6 +48,8 @@ DEPOT_TOOLS_REVISION = "472f417d5fd8729a823254281151537d3730e8c6"
 # What a patched repository of a gclient checkout is reset to: the revision gclient checked out.
 GCLIENT_UPSTREAM = "ports-upstream"
 GCLIENT_BRANCH = "desktopos"
+# The compiler cache GN builds use when ccache is installed, shared by every port and architecture.
+CCACHE = ROOT / "build" / "ccache"
 
 
 def fail(message: str) -> None:
@@ -188,6 +191,46 @@ def gclient_digest(name: str) -> str:
 
 def git_output(repository: Path, *arguments: str) -> str:
     return run(["git", "-C", repository, *arguments], capture_output=True, text=True).stdout.strip()
+
+
+def commit_patches(repository: Path, base: str, patches: list[Path], environment: dict[str, str]) -> str:
+    """Commits `patches` on `base` as git am would, and returns the last commit, without a working tree: each is
+    applied to a scratch index, so the files of the checkout are left alone until it moves to the result, when git
+    rewrites only those that differ. Applying them in the checkout itself returned every patched file to upstream
+    and back, which made a build start nearly over whenever one patch changed. The committer is fixed and the
+    committer date is the author's, so applying the same patches again makes the same commits."""
+    with tempfile.TemporaryDirectory() as scratch:
+        index = dict(environment, GIT_INDEX_FILE=os.path.join(scratch, "index"))
+        run(["git", "-C", repository, "read-tree", base], env=index)
+        parent = git_output(repository, "rev-parse", base)
+        for patch in patches:
+            message, diff = os.path.join(scratch, "message"), os.path.join(scratch, "diff")
+            with open(patch, "rb") as source:
+                header = run(
+                    ["git", "-C", repository, "mailinfo", message, diff], stdin=source, capture_output=True, text=True
+                ).stdout
+            fields = dict(line.split(": ", 1) for line in header.splitlines() if ": " in line)
+            run(["git", "-C", repository, "apply", "--cached", diff], env=index)
+            tree = run(["git", "-C", repository, "write-tree"], env=index, capture_output=True, text=True).stdout
+            body = Path(message).read_text()
+            text = fields.get("Subject", "") + ("\n\n" + body if body.strip() else "\n")
+            identity = dict(
+                environment,
+                GIT_AUTHOR_NAME=fields.get("Author", ""),
+                GIT_AUTHOR_EMAIL=fields.get("Email", ""),
+                GIT_AUTHOR_DATE=fields.get("Date", ""),
+                GIT_COMMITTER_NAME="ports.py",
+                GIT_COMMITTER_EMAIL="ports@localhost",
+                GIT_COMMITTER_DATE=fields.get("Date", ""),
+            )
+            parent = run(
+                ["git", "-C", repository, "commit-tree", tree.strip(), "-p", parent],
+                input=text,
+                env=identity,
+                capture_output=True,
+                text=True,
+            ).stdout.strip()
+    return parent
 
 
 def gclient_trimmed(path: Path, spec: dict) -> tuple[str, list[str]]:
@@ -350,19 +393,9 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
                     fail(f"{path.relative_to(ROOT)} is on a branch, not at gclient's revision")
                 run(["git", "-C", path, "tag", GCLIENT_UPSTREAM])
             if repository in found:
-                run(["git", "-C", path, "checkout", "--quiet", "-B", GCLIENT_BRANCH, GCLIENT_UPSTREAM])
-                # Committer details are fixed so a patch applied again makes the same commits.
-                identity = dict(
-                    environment,
-                    GIT_COMMITTER_NAME="ports.py",
-                    GIT_COMMITTER_EMAIL="ports@localhost",
-                    GIT_COMMITTER_DATE="2000-01-01T00:00:00Z",
-                )
-                run(
-                    ["git", "-C", path, "am", "--quiet", "--committer-date-is-author-date", *found[repository]],
-                    env=identity,
-                )
-                applied[repository] = git_output(path, "rev-parse", "HEAD")
+                result = commit_patches(path, GCLIENT_UPSTREAM, found[repository], environment)
+                run(["git", "-C", path, "checkout", "--quiet", "-B", GCLIENT_BRANCH, result])
+                applied[repository] = result
             else:
                 run(["git", "-C", path, "checkout", "--quiet", "--detach", GCLIENT_UPSTREAM])
                 run(["git", "-C", path, "branch", "--quiet", "-D", GCLIENT_BRANCH])
@@ -655,6 +688,13 @@ class Port:
             "use_siso": False,
             **(args or {}),
         }
+        # Every compile through ccache when it is installed, which also turns off precompiled headers. A build that
+        # starts over, as one does for a new SDK, then recompiles only what changed. ccache cannot cache a compile
+        # that uses Clang modules, which the build machine's tools use with Chromium's libc++, so those are off.
+        ccache = shutil.which("ccache") or shutil.which("ccache", path="/opt/homebrew/bin:/usr/local/bin")
+        if ccache:
+            values["cc_wrapper"] = ccache
+            values["use_clang_modules"] = False
 
         def literal(value: object) -> str:
             if isinstance(value, bool):
@@ -672,6 +712,17 @@ class Port:
         environment = depot_tools()
         # Chromium's Rust rules pass -Z options, which a release compiler takes only with this set.
         environment["RUSTC_BOOTSTRAP"] = "1"
+        if ccache:
+            # Paths under the checkout hash as relative ones, and the build directory not at all, since the
+            # objects name it only as "."; so the build directories of one checkout share their objects. A
+            # recently written header is cacheable, as one is after patches are applied.
+            environment.update(
+                CCACHE_DIR=str(CCACHE),
+                CCACHE_BASEDIR=str(self.source),
+                CCACHE_NOHASHDIR="1",
+                CCACHE_MAXSIZE="80G",
+                CCACHE_SLOPPINESS="include_file_ctime,include_file_mtime,time_macros",
+            )
         marker = self.build / "ports-sdk.json"
         try:
             previous = json.loads(marker.read_text())
