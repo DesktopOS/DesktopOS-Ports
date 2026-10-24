@@ -1,8 +1,9 @@
 # v8
 
-This port builds V8's `d8` shell as the `d8` bundle for x86_64, the first step of the
-[Chromium port](../chromium/README.md). The Chromium steps build for x86_64 alone for now
-(`ARCHITECTURES` in [port.py](port.py)).
+This port builds V8's `d8` shell as the `d8` bundle, the first step of the
+[Chromium port](../chromium/README.md). It builds for aarch64 and x86_64; `d8` has been built and
+run on x86_64 alone, though the aarch64 V8 runs in the [content_shell](../content_shell/README.md)
+port.
 
 V8 is 15.6.75.19, the revision Chromium 156.0.8078.47 pins (`392e44423f46d75904da712fadea4c7d5d97967f`),
 built for `target_os = "desktopos"` from the chromium port's gclient checkout
@@ -42,7 +43,7 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
 
 - **Chromium's build, `build`.** A `desktopos` OS (`is_desktopos`, `BUILDFLAG(IS_DESKTOPOS)`)
   and toolchain, `//build/toolchain/desktopos`, which compiles and links with the SDK's clang,
-  its triple and `-march=x86-64-v3`, against the SDK as sysroot. Host tools keep the checkout's
+  its triple (and `-march=x86-64-v3` on x86_64), against the SDK as sysroot. Host tools keep the checkout's
   clang: GN declares every toolchain in the default toolchain's context, so `clang_base_path`
   stays Chromium's and `current_clang_base_path` names the SDK's toolchain where a config needs the
   compiler of the OS being built. `build/config/desktopos:compiler` defines `_GNU_SOURCE`, which
@@ -66,7 +67,8 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
   left to the Loader's crash report, as Fuchsia's are to its crash logger. WebAssembly's trap
   handler is V8's POSIX one, as on Linux, since the C library delivers faults to `sigaction`
   handlers with Linux's `siginfo_t` and `ucontext_t` and resumes the context they leave; it is
-  enabled for x86_64, the architecture built so far. Metagen's
+  enabled for x86_64. On aarch64, V8 enables it only on Linux, Windows and macOS, so WebAssembly
+  checks its bounds in code there. Metagen's
   instance-type harvest is off, since it parses headers with a libclang that does not know the
   target, and off in the host toolchains too, so `mksnapshot` agrees with the target; Torque's
   output is used instead.

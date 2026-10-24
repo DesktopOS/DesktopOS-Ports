@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The web: a globe of blue sea and green land, with a line of latitude and one of longitude,
+       outlined in dark blue. -->
+  <circle cx="8" cy="8" r="7" fill="#2060c0" stroke="#002060" stroke-width="1"/>
+  <path d="M3.4 5.2 C4.6 3.6 6.6 3.4 7.6 4.6 C7.8 5.8 6.4 6.2 5.8 7.2 C5.2 8.4 4 8.4 3.4 7.4 Z" fill="#40a040"/>
+  <path d="M8.8 7.6 C10.2 6.8 12.4 7.2 12.9 8.8 C12.8 10.8 11.2 12.4 10 12.2 C9.2 11.2 9.8 10.2 8.8 9.2 Z" fill="#40a040"/>
+  <ellipse cx="8" cy="8" rx="3" ry="6.5" fill="none" stroke="#80b0ff" stroke-width="0.5"/>
+  <path d="M1.5 8 H14.5" stroke="#80b0ff" stroke-width="0.5"/>
+</svg>

@@ -5,18 +5,20 @@ Subject: [PATCH 27/27] Run content_shell on DesktopOS
 
 The shell keeps its data in the program's state directory,
 /User/State/ContentShell, and has no crash reporter, since Crashpad has
-no DesktopOS backend. The compositor sizes the window, so the shell's
-contents follow every resize rather than keeping the size the shell
-asked for; the page's title is the window's caption; and the page
-takes key focus once its main frame exists, as the Views shell does on
-Linux.
+no DesktopOS backend. Viz draws in software into windows only the
+browser process's compositor connection reaches, so the browser turns
+on --in-process-gpu and --disable-gpu for itself. The compositor sizes
+the window, so the shell's contents follow every resize rather than
+keeping the size the shell asked for; the page's title is the window's
+caption; and the page takes key focus once its main frame exists, as
+the Views shell does on Linux.
 ---
  content/shell/BUILD.gn                        |  7 ++++--
- content/shell/app/shell_main_delegate.cc      |  9 ++++----
+ content/shell/app/shell_main_delegate.cc      | 18 +++++++++++----
  .../shell/browser/shell_platform_data_aura.cc |  6 ++++-
  .../browser/shell_platform_delegate_aura.cc   | 23 +++++++++++++++++--
  content/shell/common/shell_paths.cc           |  6 +++++
- 5 files changed, 42 insertions(+), 9 deletions(-)
+ 5 files changed, 51 insertions(+), 9 deletions(-)
 
 diff --git a/content/shell/BUILD.gn b/content/shell/BUILD.gn
 index b469f34869..83fadd1b99 100644
@@ -44,7 +46,7 @@ index b469f34869..83fadd1b99 100644
        "//components/crash/content/browser",
        "//components/crash/core/app",
 diff --git a/content/shell/app/shell_main_delegate.cc b/content/shell/app/shell_main_delegate.cc
-index b7c740fa45..16d783d0bb 100644
+index b7c740fa45..0c490eed68 100644
 --- a/content/shell/app/shell_main_delegate.cc
 +++ b/content/shell/app/shell_main_delegate.cc
 @@ -57,7 +57,7 @@
@@ -65,7 +67,23 @@ index b7c740fa45..16d783d0bb 100644
  content::ShellCrashReporterClient& GetShellCrashReporterClient() {
    static base::NoDestructor<content::ShellCrashReporterClient>
        shell_crash_client;
-@@ -295,7 +295,8 @@ void ShellMainDelegate::PreSandboxStartup() {
+@@ -241,6 +241,15 @@ std::optional<int> ShellMainDelegate::BasicStartupComplete() {
+   EnsureCorrectResolutionSettings();
+ #endif  // BUILDFLAG(IS_MAC)
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Viz draws in software, into windows only the browser process's connection
++  // to the compositor reaches, so it runs in that process.
++  if (command_line.GetSwitchValueASCII(switches::kProcessType).empty()) {
++    command_line.AppendSwitch(switches::kDisableGpu);
++    command_line.AppendSwitch(switches::kInProcessGPU);
++  }
++#endif
++
+   InitLogging(command_line);
+ 
+ #if !BUILDFLAG(IS_ANDROID)
+@@ -295,7 +304,8 @@ void ShellMainDelegate::PreSandboxStartup() {
  // Disable platform crash handling and initialize the crash reporter, if
  // requested.
  // TODO(crbug.com/40188745): Implement crash reporter integration for Fuchsia.
@@ -75,7 +93,7 @@ index b7c740fa45..16d783d0bb 100644
    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
            switches::kEnableCrashReporter)) {
      std::string process_type =
-@@ -311,7 +312,7 @@ void ShellMainDelegate::PreSandboxStartup() {
+@@ -311,7 +321,7 @@ void ShellMainDelegate::PreSandboxStartup() {
  #endif
      }
    }

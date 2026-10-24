@@ -1,11 +1,12 @@
 # chromium
 
 Chromium for DesktopOS: what this port builds today, and the plan for the rest. The port builds
-Chromium's `base_unittests` and `mojo_unittests` for x86_64, the third milestone of the
+Chromium's `base_unittests` and `mojo_unittests`, the third milestone of the
 [plan](#proposed-milestones): base and Mojo running on DesktopOS, with Mojo's multi-process tests
 launching children and passing them channels. The [v8](../v8/README.md) port builds `d8`, the
-first, from the same checkout. The Chromium steps build for x86_64 alone for now
-(`ARCHITECTURES` in [port.py](port.py)).
+first, and the [content_shell](../content_shell/README.md) port the fourth, from the same
+checkout. Each builds for aarch64 and x86_64; aarch64 is the one tested first, since QEMU runs it
+on the Apple silicon Mac's own processor.
 
 Chromium is 156.0.8078.47 (`chromium/src` at `1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775`),
 checked out with gclient as a [gclient port](../README.md#gclient-ports). From
@@ -24,19 +25,20 @@ the same port, adding Node.js and its main-process APIs; it is covered
 `build/gclient/chromium` holds the whole `chromium/src` tree without history and every
 dependency its DEPS pins, less what `exclude` in [port.py](port.py) leaves out: the Rust and
 Swift toolchains (the SDK's Rust replaces Chromium's), prebuilt Google programs, and benchmark
-suites and their data. Of the hooks only `lastchange` runs. On 2026-10-22 that came to about
+suites and their data. Of the hooks only `lastchange` and the three that write the GPU lists',
+Skia's and Dawn's version headers run (`hooks` in [port.py](port.py)). On 2026-10-22 that came to about
 23 GB, 1.4 GB of it the `src` repository's history-free objects.
 
 ## Building and installing
 
 ```sh
 ../DesktopOS/tools/toolchain.py bindgen     # once, in the OS checkout: bindgen and libclang
-./ports.py build chromium --arch x86_64
+./ports.py build chromium --arch aarch64     # or x86_64
 ```
 
 GN loads only the two tests and what they depend on (`labels` in [port.py](port.py)), not the
 whole tree, much of which does not build for DesktopOS yet. The build is in
-`build/gclient/chromium/src/out/chromium-x86_64`. It stages `out/x86_64/base_unittests`:
+`build/gclient/chromium/src/out/chromium-<arch>`. It stages `out/<arch>/base_unittests`:
 
 ```
 base_unittests/base_unittests      the program, stripped
@@ -52,7 +54,7 @@ The staging follows GN's `.runtime_deps` for each test, less the Python runners.
 test's source and generated data roots are the directory it runs from, as a Fuchsia test's are
 its package.
 
-For a QEMU run, with the machine stopped, `./ports.py install chromium --arch x86_64` puts the
+For a QEMU run, with the machine stopped, `./ports.py install chromium --arch <arch>` puts the
 bundle in the production build's data volume as `/User/Apps/base_unittests`, growing the volume to
 fit. In Terminal:
 
@@ -63,17 +65,26 @@ fit. In Terminal:
 
 ## Results
 
-Built against the x86_64 SDK of DesktopOS `9dcf16a4` and run in its production images on
-2026-10-23. QEMU had 2 GB and 4 processors, with the build's `qemu-command.txt` and x86_64
-emulated on the Apple silicon Mac. `./ports.py install chromium --arch x86_64` installed the
-bundle, and a script run from Terminal ran each test program in full with
-`--test-launcher-jobs=2`. The test launcher runs every batch of tests in a child process, and
-Mojo's multi-process tests start further children with channels passed at launch.
+Each run installed the bundle with `./ports.py install chromium`, and a script run from Terminal
+ran each test program in full with `--test-launcher-jobs=2`. The test launcher runs every batch
+of tests in a child process, and Mojo's multi-process tests start further children with channels
+passed at launch. QEMU ran the build's `qemu-command.txt` with 4 processors on the Apple silicon
+Mac:
 
-| Program | Tests | Passed | Failed | Timed out | Crashed | Time |
-|---|---|---|---|---|---|---|
-| `base_unittests` | 8,426 | 8,402 | 21 | 1 | 2 | 347 s |
-| `mojo_unittests` | 1,502 | 1,501 | 0 | 1 | 0 | 162 s |
+- **x86_64**, on 2026-10-23: built against the SDK of DesktopOS `9dcf16a4`, emulated, with 2 GB.
+- **aarch64**, on 2026-10-24: built against the SDK of DesktopOS `8a60aae5` (staging recorded
+  `9e6b63e0-dirty`, its parent with those changes), under Hypervisor.framework, with 4 GB.
+  `base_unittests` ran before that commit let programs read the counter, which abseil's cycle
+  clock in Mojo's children needs.
+
+| Program | Architecture | Tests | Passed | Failed | Timed out | Crashed | Time |
+|---|---|---|---|---|---|---|---|
+| `base_unittests` | x86_64 | 8,426 | 8,402 | 21 | 1 | 2 | 347 s |
+| `base_unittests` | aarch64 | 8,410 | 8,386 | 21 | 1 | 2 | 187 s |
+| `mojo_unittests` | x86_64 | 1,502 | 1,501 | 0 | 1 | 0 | 162 s |
+| `mojo_unittests` | aarch64 | 1,502 | 1,502 | 0 | 0 | 0 | not recorded |
+
+The same base tests fail on both architectures.
 
 Not run: 80 of base's tests and 8 of Mojo's, which upstream disables or the port disables
 because they test what DesktopOS does not have: permission bits and ACLs, named pipes, `/proc`
@@ -81,8 +92,8 @@ and access times (`0015` in [patches/src](patches/src)).
 
 What fails, by cause:
 
-- **Mojo's largest handle-passing case.** `PlatformHandlePassing/4` passes 512 files in one
-  message and times out. The smaller cases pass, but take longer per file as the count grows:
+- **Mojo's largest handle-passing case, on x86_64.** `PlatformHandlePassing/4` passes 512 files
+  in one message and times out there; it passes on aarch64. The smaller cases pass, but take longer per file as the count grows:
   64 files took 2.4 s, 128 took 8.2 s and 255 took 28.7 s. Passing itself is not where the time
   goes: a program passing 512 files over a socket pair, 64 to a message, took 150 ms, and
   creating them in `/tmp` 1 s (the same run). Where it does go is not yet investigated.
@@ -119,8 +130,8 @@ What fails, by cause:
 
 The patches in [patches/src](patches/src) add a `desktopos` target to Chromium's `build/`
 (`is_desktopos`, `BUILDFLAG(IS_DESKTOPOS)`) that is otherwise POSIX (`is_posix`), and give base
-DesktopOS files where POSIX's assume Linux. V8's are in [patches/src/v8](patches/src/v8), and
-Perfetto's in [patches/src/third_party/perfetto](patches/src/third_party/perfetto). For base and
+DesktopOS files where POSIX's assume Linux. V8's are in [patches/src/v8](patches/src/v8), and the
+other repositories' under [patches/src/third_party](patches/src/third_party). For base and
 Mojo the port keeps Chromium's POSIX paths wherever the OS's C library gives them the behavior
 they expect, rather than following Fuchsia's handle-based backends, which the
 [plan](#fuchsia-as-the-template) proposed:
@@ -166,11 +177,29 @@ handle. The tests' source and generated data roots are the directory the program
 (`base_paths_posix.cc`). The vendored `small_ctor` crate runs its constructors on DesktopOS as
 on Linux, which is how the Rust tests in `base_unittests` register with gtest.
 
+Three choices shape the whole checkout:
+
+- **The SDK's libc++** keeps its default, stable ABI, where Chromium's uses version 2. Code that
+  takes `std::string_view`'s iterators for `std::string`'s, or a `std::vector<bool>`'s elements
+  for `bool`s, is patched (`0018`).
+- **The SDK's Rust** has no Crubit. Chromium 156 calls Rust from C++ through Crubit's generated
+  bindings in CBOR, Web Bundles and Blink's font checks, which need Chromium's own Rust toolchain
+  and a standard library built from source. The patches add `ENABLE_CPP_API_FROM_RUST`
+  (`//build/rust:cpp_api_from_rust_buildflags`), false with any other toolchain, and C++ paths
+  for those callers (`0017`); [content_shell](../content_shell/README.md#limitations) lists what
+  that leaves out. Rust's `libc` crate is built from the SDK's release of it, which has DesktopOS's
+  module, rather than Chromium's vendored copy (`0024`).
+- **aarch64's extension checks** in zlib, BoringSSL, libvpx and libaom read the auxiliary vector
+  as on Linux, since the kernel gives `AT_HWCAP` and `AT_HWCAP2` in Linux's encoding.
+
+The content layer and the native Ozone platform are described with the
+[content_shell](../content_shell/README.md#how-it-is-ported) port.
+
 ## Target and approach
 
-Start with a source port for x86_64 in QEMU; the Chromium steps build for x86_64 alone until
-that changes, and aarch64 follows. Keep the shared OS contracts portable and run their existing
-tests on both architectures. Linux Chromium binaries would not be
+A source port, built for aarch64 and x86_64 and tested in QEMU, aarch64 first since it runs on
+the Mac's own processor. Keep the shared OS contracts portable and run their existing tests on
+both architectures. Linux Chromium binaries would not be
 compatible just because DesktopOS uses ELF and provides some POSIX APIs.
 
 Three levels of compatibility keep the scope explicit:
@@ -366,8 +395,8 @@ Linux's implementation.
 | Files and profiles | Writable desktopfs, cached mappings, shared/private mmap and explicit flushes; files removed while open, byte-range locks, atomic rename between directories and directory watching. [File contracts](../../DesktopOS/services/files.md), [durability](../../DesktopOS/services/storage.md). | Add the metadata and path operations Chromium requires. Validate database journals, WAL/shared-memory coordination, sync ordering and crash recovery before persistent profiles. |
 | Runtime loading | ELF dependency graphs, eager relocations, TLS and constructors support startup and runtime loading. [Loader](../../DesktopOS/library/loader.md). | Prefer a static browser build at first. A component build loads hundreds of shared libraries; validate it against the Loader contract, including late initial-exec TLS. |
 | Networking | TCP and UDP [sockets](../../DesktopOS/services/network.md#sockets) over IPv4 and IPv6 through the lwIP-based network service, a [resolver](../../DesktopOS/services/network.md#name-resolution) for address lookups, and TLS through [OpenSSL](../../DesktopOS/ports/openssl/README.md), on virtio, the laptop's Ethernet and Intel Wi-Fi. [Networking](../../DesktopOS/services/network.md), [drivers](../../DesktopOS/drivers/README.md). | Validate against Chromium's use of nonblocking readiness, loopback, configuration and routing changes, connection lifecycle, IPv6, and TLS trust policy. Later cover proxies, network changes and network policy finer than [reach](../../DesktopOS/services/network.md#reach). |
-| Windows, input and software graphics | The Compositor accepts shared CPU-rendered and [GPU-drawn](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu) buffers, translucent windows, damage, configuration and input, with popups, cursors and a [clipboard](../../DesktopOS/services/windows.md#clipboard) holding several MIME formats; one output. [Window contracts](../../DesktopOS/services/windows.md). | Implement Ozone window, screen, surface and input backends. Map Viz software output into compositor buffers with correct stride, format, resize and release behavior. Extend window state and control, child windows, focus and text input: dead keys and input methods are [not implemented](../../DesktopOS/services/windows.md#keyboard-text). Add drag and drop. Stage multi-display support. |
-| Fonts and internationalization | Skia's text stack over FreeType, HarfBuzz and ICU, with installed-font discovery and fallback. [Text](../../DesktopOS/library/text.md). | Provide Chromium's font manager with family/style discovery and fallback over the installed fonts, and install suitable fonts; ICU's internationalization library and Chromium's own locale data are installed ([locales](../../DesktopOS/library/locale.md)). Add keyboard layout and composed-text support. The existing font drawing API does not need to become Chromium's text renderer. |
+| Windows, input and software graphics | The Compositor accepts shared CPU-rendered and [GPU-drawn](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu) buffers, translucent windows, damage, configuration and input, with popups, cursors and a [clipboard](../../DesktopOS/services/windows.md#clipboard) holding several MIME formats; one output. [Window contracts](../../DesktopOS/services/windows.md). | The [native Ozone platform](../content_shell/README.md#how-it-is-ported) has windows, a screen that follows the window, software surfaces and key and pointer input. Viz's surface reaches the window only through the browser process's connection, so Viz runs there; a GPU process needs a window connection of its own. Map the clipboard, cursors the Cursors icon set lacks, and the output's size. Extend window state and control, child windows, focus and text input: dead keys and input methods are [not implemented](../../DesktopOS/services/windows.md#keyboard-text). Add drag and drop. Stage multi-display support. |
+| Fonts and internationalization | Skia's text stack over FreeType, HarfBuzz and ICU, with installed-font discovery and fallback. [Text](../../DesktopOS/library/text.md). | Chromium's font manager is Skia's over `/Desktop/Fonts`; it does not read `/User/Fonts`, and the generic families are not mapped onto the installed fonts. Install suitable fonts; ICU's internationalization library and Chromium's own locale data are installed ([locales](../../DesktopOS/library/locale.md)). Add keyboard layout and composed-text support. The existing font drawing API does not need to become Chromium's text renderer. |
 | Security and authority | Kernel handle rights can be reduced on duplication; drivers receive selected grants. A program reaches only the services its manifest declares ([declared use](../../DesktopOS/library/loader.md#declared-use)), and makes executable memory only with `jit`. A [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) gives one process less, the baseline included, from its first instruction, and bounds whatever that process launches, which the suite checks through the Loader. VFS supplies a common root. [Handle rights](../../DesktopOS/kernel/syscall/handle.cpp), [VFS](../../DesktopOS/services/files.md). | Write the renderer, GPU and utility-process policies as restrictions. Add restricted filesystem access, since a restriction can only keep or drop `vfs` as a whole, and brokers for allowed operations. Audit shared-memory permissions, executable mappings and resource abuse. Test that a compromised renderer cannot reacquire broad authority through the registry or device services, or through a service that opens others for it. |
 | Desktop and devices | Native [application menus](../../DesktopOS/services/windows.md#window-menus), [file dialogs](../../DesktopOS/library/ui/files.md#dialogs), application bundles with launcher entries, and an [audio service](../../DesktopOS/services/audio.md) for playback over HD audio. [Services](../../DesktopOS/services), [drivers](../../DesktopOS/drivers/README.md). | Map Chromium's select-file dialogs onto the native ones; add notifications, URL and file launching, secret storage, accessibility and power/session reporting. Audio needs a Chromium backend over the audio service; capture needs recording, input devices and permission controls. Crash reporting has capture ([exceptions](../../DesktopOS/kernel/exceptions.md)); dumps and symbolization are still needed. Printing and device APIs can follow. |
 
@@ -447,12 +476,12 @@ defined; they need not wait for the complete renderer.
 
 | Milestone | Exit evidence |
 |---|---|
-| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. The toolchain and `d8` are done for x86_64; the inventory is not. |
+| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. The toolchain and `d8` are done for x86_64, and the toolchain for aarch64, which `content_shell` uses; the inventory is not. |
 | 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#2-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
-| 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. Both run on x86_64, launching their tests in child processes; see [results](#results). |
-| 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. |
+| 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. Both run on aarch64 and x86_64, launching their tests in child processes; see [results](#results). |
+| 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. On aarch64 it renders a local page headless and in a window, with input, resize and several processes ([results](../content_shell/README.md#results)); buffer release, crash cleanup and x86_64 are still to do. |
 | 5. A usable browser | Add HTTPS and persistent storage, complete renderer confinement, and supply window and desktop integration. Prove profile restart and recovery, and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. |
-| 6. Expand and maintain | Media, acceleration, accessibility and other integrations, x86_64, [Electron](#electron-on-top), release packaging, updates, regression tests and repeatable upstream rebases. |
+| 6. Expand and maintain | Media, acceleration, accessibility and other integrations, [Electron](#electron-on-top), release packaging, updates, regression tests and repeatable upstream rebases. |
 
 OS changes use `tools/run.py test aarch64 --headless` and the x86_64 equivalent, with both
 default and `--hardware` device sets. Add focused upstream tests and end-to-end browser fixtures
