@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 13:02:53 -0400
-Subject: [PATCH 06/30] Support DesktopOS in PartitionAlloc
+Subject: [PATCH 06/34] Support DesktopOS in PartitionAlloc
 
 PA_BUILDFLAG(IS_DESKTOPOS), counted as POSIX, with its POSIX pages, the
 Linux stack trace and Fuchsia's test thread helpers. The allocator shim

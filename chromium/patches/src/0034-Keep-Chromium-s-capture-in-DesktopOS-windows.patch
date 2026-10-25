@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 25 Oct 2026 10:10:57 -0400
+Subject: [PATCH 34/34] Keep Chromium's capture in DesktopOS windows
+
+A Views widget takes capture on a press and releases it on the release
+only while its platform window reports having it, which a DesktopOS
+window never did. So after a click on a Views control, such as
+content_shell's Back button, Aura kept its capture on the toolbar's
+window, and no later click reached the page. A window now holds
+capture until it releases it, another window takes it, or it stops
+being active; the compositor already sends a press's motion and
+release to the window it began in.
+---
+ .../platform/desktopos/desktopos_window.cc    | 32 +++++++++++++++++--
+ 1 file changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index ad46a8c442..232ee8bd4a 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -246,6 +246,12 @@ gfx::AcceleratedWidget NextWidget() {
+   return next++;
+ }
+ 
++// The window that has Chromium's capture, on the UI thread. The compositor
++// sends a press's motion and release to the window it began in, so capture
++// needs nothing from it; Aura releases its own capture only while the
++// platform window reports having it.
++DesktopOSWindow* g_capture = nullptr;
++
+ // Every window, by widget, on the UI thread.
+ std::map<gfx::AcceleratedWidget, DesktopOSWindow*>& Windows() {
+   static base::NoDestructor<std::map<gfx::AcceleratedWidget, DesktopOSWindow*>>
+@@ -297,6 +303,9 @@ DesktopOSWindow::~DesktopOSWindow() {
+   if (!closed_) {
+     CloseConnection();
+   }
++  if (g_capture == this) {
++    g_capture = nullptr;
++  }
+   Windows().erase(widget_);
+ }
+ 
+@@ -400,6 +409,10 @@ void DesktopOSWindow::UpdateActivation() {
+   if (!active) {
+     auto weak = weak_factory_.GetWeakPtr();
+     ReleaseHeld();
++    if (weak && HasCapture()) {
++      ReleaseCapture();
++      delegate_->OnLostCapture();
++    }
+     if (!weak) {
+       return;
+     }
+@@ -768,12 +781,25 @@ void DesktopOSWindow::SetTitle(const std::u16string& title) {
+   });
+ }
+ 
+-void DesktopOSWindow::SetCapture() {}
++void DesktopOSWindow::SetCapture() {
++  if (g_capture == this) {
++    return;
++  }
++  DesktopOSWindow* previous = g_capture;
++  g_capture = this;
++  if (previous) {
++    previous->delegate_->OnLostCapture();
++  }
++}
+ 
+-void DesktopOSWindow::ReleaseCapture() {}
++void DesktopOSWindow::ReleaseCapture() {
++  if (g_capture == this) {
++    g_capture = nullptr;
++  }
++}
+ 
+ bool DesktopOSWindow::HasCapture() const {
+-  return false;
++  return g_capture == this;
+ }
+ 
+ void DesktopOSWindow::SetFullscreen(bool fullscreen,

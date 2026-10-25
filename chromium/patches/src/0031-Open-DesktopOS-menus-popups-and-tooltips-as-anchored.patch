@@ -1,0 +1,834 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 25 Oct 2026 09:06:38 -0400
+Subject: [PATCH 31/34] Open DesktopOS menus, popups and tooltips as anchored
+ popups
+
+A platform window that is not a top-level window, such as a menu, a
+<select> list, a bubble or a tooltip, becomes an anchored popup of the
+tiled window that owns it, opened while it is shown and at its bounds
+relative to that window, below the rectangle it was opened from when
+Chromium gives one. The compositor cannot move or resize a live popup,
+so a popup given new bounds opens again, and what the closed one still
+sends is ignored. A popup's keys go to its owner, where a page forwards
+them to its popup and menus watch for them, and its owner stays active
+while it has the focus. A press that dismisses a popup is dropped with
+its release, so it does not open the popup again. Drag images, and
+popups of popups, which the compositor has no way to show, stay hidden.
+
+Windows Chromium asks to be translucent are, and the screen reports
+where the pointer last was over one of the process's windows.
+---
+ .../desktopos/desktopos_connection.cc         |  45 ++-
+ .../platform/desktopos/desktopos_connection.h |  29 +-
+ .../platform/desktopos/desktopos_screen.cc    |   8 +-
+ .../platform/desktopos/desktopos_screen.h     |   4 +
+ .../desktopos/desktopos_surface_factory.cc    |   5 +-
+ .../platform/desktopos/desktopos_window.cc    | 284 +++++++++++++++---
+ .../platform/desktopos/desktopos_window.h     |  85 +++++-
+ .../desktopos/ozone_platform_desktopos.cc     |   9 +-
+ 8 files changed, 404 insertions(+), 65 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 8253ff05d3..1368be1dd6 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -67,21 +67,29 @@ DesktopOSWindowConnection* DesktopOSConnection::Find(
+ // static
+ void DesktopOSWindowConnection::Open(
+     gfx::AcceleratedWidget widget,
++    uint32_t serial,
++    std::optional<PopupRequest> popup,
++    bool translucent,
+     scoped_refptr<base::SequencedTaskRunner> ui_runner,
+     base::WeakPtr<DesktopOSWindow> window) {
+   auto& connection = DesktopOSConnection::Get();
+   CHECK(!connection.Find(widget));
+-  auto* self =
+-      new DesktopOSWindowConnection(widget, std::move(ui_runner), window);
++  auto* self = new DesktopOSWindowConnection(
++      widget, serial, std::move(popup), std::move(ui_runner), window);
++  self->window_.setTranslucent(translucent);
+   connection.windows_[widget] = self;
+   connection.executor().spawn(self->Start());
+ }
+ 
+ DesktopOSWindowConnection::DesktopOSWindowConnection(
+     gfx::AcceleratedWidget widget,
++    uint32_t serial,
++    std::optional<PopupRequest> popup,
+     scoped_refptr<base::SequencedTaskRunner> ui_runner,
+     base::WeakPtr<DesktopOSWindow> window)
+     : widget_(widget),
++      serial_(serial),
++      popup_(std::move(popup)),
+       ui_runner_(std::move(ui_runner)),
+       ui_window_(std::move(window)),
+       window_(DesktopOSConnection::Get().executor()) {}
+@@ -171,10 +179,26 @@ void DesktopOSWindowConnection::Present(Presentation presentation) {
+ 
+ desktop::base::Task DesktopOSWindowConnection::Start() {
+   ++running_;
+-  bool opened = co_await window_.open(title_.c_str());
++  bool opened = false;
++  if (!popup_) {
++    opened = co_await window_.open(title_.c_str());
++  } else if (DesktopOSWindowConnection* owner =
++                 DesktopOSConnection::Get().Find(popup_->owner);
++             owner && owner->open_) {
++    // The owner finishes closing only once the call has returned.
++    ++owner->running_;
++    opened = co_await owner->window_.openPopup(window_, popup_->anchor,
++                                               popup_->width, popup_->height,
++                                               &granted_, popup_->tooltip);
++    --owner->running_;
++  }
+   if (!stopping_) {
+     if (!opened) {
+-      LOG(ERROR) << "The compositor refused a window.";
++      // The compositor refuses a popup whose owner is not focused, which is
++      // usual enough not to log: the popup simply closes.
++      if (!popup_) {
++        LOG(ERROR) << "The compositor refused a window.";
++      }
+       Lost();
+     } else {
+       open_ = true;
+@@ -200,7 +224,7 @@ desktop::base::Task DesktopOSWindowConnection::ReadInput() {
+     if (!events.empty() && !stopping_) {
+       ui_runner_->PostTask(FROM_HERE,
+                            base::BindOnce(&DesktopOSWindow::OnInput, ui_window_,
+-                                          std::move(events)));
++                                          serial_, std::move(events)));
+     }
+   }
+   --running_;
+@@ -297,14 +321,15 @@ desktop::base::Task DesktopOSWindowConnection::Commit(
+ }
+ 
+ void DesktopOSWindowConnection::Configured() {
+-  ui_runner_->PostTask(FROM_HERE,
+-                       base::BindOnce(&DesktopOSWindow::OnConfigured,
+-                                      ui_window_, window_.configuration()));
++  const gfx::Point origin(granted_.x, granted_.y);
++  ui_runner_->PostTask(
++      FROM_HERE, base::BindOnce(&DesktopOSWindow::OnConfigured, ui_window_,
++                                serial_, window_.configuration(), origin));
+ }
+ 
+ void DesktopOSWindowConnection::Lost() {
+-  ui_runner_->PostTask(FROM_HERE,
+-                       base::BindOnce(&DesktopOSWindow::OnLost, ui_window_));
++  ui_runner_->PostTask(FROM_HERE, base::BindOnce(&DesktopOSWindow::OnLost,
++                                                 ui_window_, serial_));
+ }
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 94e23cb66e..93d64fbeb6 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -13,6 +13,7 @@
+ #include <functional>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -66,8 +67,22 @@ class DesktopOSConnection {
+ // the UI thread's behalf and gets its configuration and input back on that
+ // thread; the software canvas presents Viz's frames through it from the Viz
+ // thread. Lives from Open until Close has drained its coroutines.
++//
++// What it posts to the UI thread carries the serial it was opened with, so a
++// window that has reopened its popup ignores what the closed one sent late.
+ class DesktopOSWindowConnection {
+  public:
++  // An anchored popup of another window: where it goes and how big it is, in
++  // the owner's logical units.
++  struct PopupRequest {
++    gfx::AcceleratedWidget owner = gfx::kNullAcceleratedWidget;
++    desktop::window::PopupArea anchor;
++    uint32_t width = 0;
++    uint32_t height = 0;
++    // Passive: no focus or pointer input.
++    bool tooltip = false;
++  };
++
+   // A frame Viz drew: its pixels, which the canvas does not touch again until
+   // `done` runs, and the pixels Viz changed since the frame before.
+   struct Presentation {
+@@ -78,9 +93,13 @@ class DesktopOSWindowConnection {
+     base::OnceCallback<void(bool)> done;
+   };
+ 
+-  // Opens a tiled window. Its configuration, input and closing reach `window`
+-  // on `ui_runner`.
++  // Opens a tiled window, or with `popup` an anchored popup, translucent or
++  // opaque. Its configuration, input and closing reach `window` on
++  // `ui_runner`.
+   static void Open(gfx::AcceleratedWidget widget,
++                   uint32_t serial,
++                   std::optional<PopupRequest> popup,
++                   bool translucent,
+                    scoped_refptr<base::SequencedTaskRunner> ui_runner,
+                    base::WeakPtr<DesktopOSWindow> window);
+ 
+@@ -110,6 +129,8 @@ class DesktopOSWindowConnection {
+ 
+  private:
+   DesktopOSWindowConnection(gfx::AcceleratedWidget widget,
++                            uint32_t serial,
++                            std::optional<PopupRequest> popup,
+                             scoped_refptr<base::SequencedTaskRunner> ui_runner,
+                             base::WeakPtr<DesktopOSWindow> window);
+   ~DesktopOSWindowConnection();
+@@ -126,6 +147,10 @@ class DesktopOSWindowConnection {
+   void Lost();
+ 
+   const gfx::AcceleratedWidget widget_;
++  const uint32_t serial_;
++  const std::optional<PopupRequest> popup_;
++  // Where the compositor put a popup, in its owner's logical units.
++  desktop::window::PopupArea granted_;
+   const scoped_refptr<base::SequencedTaskRunner> ui_runner_;
+   const base::WeakPtr<DesktopOSWindow> ui_window_;
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.cc b/ui/ozone/platform/desktopos/desktopos_screen.cc
+index 2cd61f290e..5b98100106 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.cc
++++ b/ui/ozone/platform/desktopos/desktopos_screen.cc
+@@ -67,8 +67,14 @@ display::Display DesktopOSScreen::GetDisplayForAcceleratedWidget(
+   return GetPrimaryDisplay();
+ }
+ 
++void DesktopOSScreen::SetCursorScreenPoint(const gfx::Point& point) {
++  cursor_ = point;
++}
++
+ gfx::Point DesktopOSScreen::GetCursorScreenPoint() const {
+-  return gfx::Point();
++  // Where the pointer was last over one of this process's windows: the
++  // compositor tells a window of the pointer only while it is over it.
++  return cursor_;
+ }
+ 
+ gfx::AcceleratedWidget DesktopOSScreen::GetAcceleratedWidgetAtScreenPoint(
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.h b/ui/ozone/platform/desktopos/desktopos_screen.h
+index 0b310e16aa..eae846421c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.h
++++ b/ui/ozone/platform/desktopos/desktopos_screen.h
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "ui/display/display_list.h"
++#include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/ozone/public/platform_screen.h"
+ 
+@@ -32,6 +33,8 @@ class DesktopOSScreen : public PlatformScreen {
+   // A window was configured at `size` logical units and `scale` pixels per
+   // unit.
+   void OnWindowConfigured(const gfx::Size& size, float scale);
++  // The pointer moved over a window, to `point` in DIPs.
++  void SetCursorScreenPoint(const gfx::Point& point);
+ 
+   // PlatformScreen:
+   const std::vector<display::Display>& GetAllDisplays() const override;
+@@ -50,6 +53,7 @@ class DesktopOSScreen : public PlatformScreen {
+ 
+  private:
+   display::DisplayList display_list_;
++  gfx::Point cursor_;
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index ba8dc740d3..ed5fec812d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -45,9 +45,10 @@ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+ 
+   void ResizeCanvas(const gfx::Size& viewport_size, float scale) override {
+     // A new bitmap rather than the old one resized, since the last frame's
+-    // may still be on its way into the window.
++    // may still be on its way into the window. It keeps alpha, premultiplied
++    // as a translucent window takes it; an opaque window ignores it.
+     bitmap_.allocN32Pixels(viewport_size.width(), viewport_size.height(),
+-                           /*isOpaque=*/true);
++                           /*isOpaque=*/false);
+     SkSurfaceProps props = skia::LegacyDisplayGlobals::GetSkSurfaceProps();
+     surface_ = SkSurfaces::WrapPixels(bitmap_.pixmap(), &props);
+   }
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 8149a6685e..ad46a8c442 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -6,20 +6,27 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <map>
++#include <optional>
+ #include <utility>
+ 
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
+ #include "base/strings/utf_string_conversion_utils.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
++#include "ui/base/owned_window_anchor.h"
+ #include "ui/display/types/display_constants.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/dom/dom_key.h"
+ #include "ui/events/keycodes/keyboard_code_conversion.h"
++#include "ui/gfx/geometry/point_conversions.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/ozone/common/bitmap_cursor.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+@@ -239,25 +246,58 @@ gfx::AcceleratedWidget NextWidget() {
+   return next++;
+ }
+ 
++// Every window, by widget, on the UI thread.
++std::map<gfx::AcceleratedWidget, DesktopOSWindow*>& Windows() {
++  static base::NoDestructor<std::map<gfx::AcceleratedWidget, DesktopOSWindow*>>
++      windows;
++  return *windows;
++}
++
+ }  // namespace
+ 
++// static
++DesktopOSWindow* DesktopOSWindow::ForWidget(gfx::AcceleratedWidget widget) {
++  auto found = Windows().find(widget);
++  return found == Windows().end() ? nullptr : found->second;
++}
++
+ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+-                                 const gfx::Rect& bounds)
+-    : delegate_(delegate), widget_(NextWidget()), bounds_(bounds.size()) {
++                                 const PlatformWindowInitProperties& properties)
++    : delegate_(delegate), widget_(NextWidget()) {
++  Windows()[widget_] = this;
++  if (properties.type == PlatformWindowType::kWindow) {
++    kind_ = Kind::kTiled;
++    bounds_ = gfx::Rect(properties.bounds.size());
++  } else {
++    DesktopOSWindow* owner = ForWidget(properties.parent_widget);
++    if (!owner || owner->kind_ != Kind::kTiled ||
++        properties.type == PlatformWindowType::kDrag) {
++      kind_ = Kind::kHidden;
++    } else if (properties.type == PlatformWindowType::kTooltip) {
++      kind_ = Kind::kTooltip;
++    } else {
++      kind_ = Kind::kPopup;
++    }
++    owner_ = properties.parent_widget;
++    keys_to_owner_ = properties.type == PlatformWindowType::kMenu ||
++                     properties.type == PlatformWindowType::kPopup;
++    translucent_ =
++        properties.opacity == PlatformWindowOpacity::kTranslucentWindow;
++    // The initial bounds are in DIPs, the owner's logical units.
++    bounds_ = owner ? gfx::ScaleToEnclosingRect(properties.bounds, owner->scale_)
++                    : properties.bounds;
++  }
+   delegate_->OnAcceleratedWidgetAvailable(widget_);
+-  DesktopOSConnection::Get().Post(
+-      [widget = widget_, runner = base::SequencedTaskRunner::GetCurrentDefault(),
+-       window = weak_factory_.GetWeakPtr()] {
+-        DesktopOSWindowConnection::Open(widget, runner, window);
+-      });
++  if (kind_ == Kind::kTiled) {
++    OpenConnection();
++  }
+ }
+ 
+ DesktopOSWindow::~DesktopOSWindow() {
+   if (!closed_) {
+-    WithConnection([](DesktopOSWindowConnection& connection) {
+-      connection.Close();
+-    });
++    CloseConnection();
+   }
++  Windows().erase(widget_);
+ }
+ 
+ void DesktopOSWindow::WithConnection(
+@@ -269,44 +309,169 @@ void DesktopOSWindow::WithConnection(
+   });
+ }
+ 
+-void DesktopOSWindow::OnConfigured(
+-    const desktop::window::Configuration& configuration) {
++void DesktopOSWindow::OpenConnection() {
++  if (open_ || kind_ == Kind::kHidden) {
++    return;
++  }
++  std::optional<DesktopOSWindowConnection::PopupRequest> popup;
++  if (kind_ != Kind::kTiled) {
++    DesktopOSWindow* owner = ForWidget(owner_);
++    if (!owner) {
++      return;
++    }
++    // In the owner's logical units. A popup's anchor is the rectangle it was
++    // opened from, such as a <select> element, or else a strip along its top
++    // edge, since the compositor puts a popup below its anchor if it fits.
++    const float scale = owner->scale_;
++    requested_ = bounds_;
++    const gfx::Rect logical = gfx::ScaleToEnclosingRect(bounds_, 1.0f / scale);
++    gfx::Rect anchor(logical.x(), std::max(logical.y() - 1, 0),
++                     logical.width(), 1);
++    if (kind_ == Kind::kPopup) {
++      if (auto owned = delegate_->GetOwnedWindowAnchorAndRectInDIP()) {
++        anchor = gfx::ScaleToEnclosingRect(
++            delegate_->ConvertRectToPixels(owned->anchor_rect), 1.0f / scale);
++      }
++    }
++    popup = DesktopOSWindowConnection::PopupRequest{
++        .owner = owner_,
++        .anchor = {.x = anchor.x(),
++                   .y = anchor.y(),
++                   .width = static_cast<uint32_t>(std::max(anchor.width(), 1)),
++                   .height =
++                       static_cast<uint32_t>(std::max(anchor.height(), 1))},
++        .width = static_cast<uint32_t>(std::max(logical.width(), 1)),
++        .height = static_cast<uint32_t>(std::max(logical.height(), 1)),
++        .tooltip = kind_ == Kind::kTooltip,
++    };
++    if (kind_ == Kind::kPopup) {
++      holds_owner_ = true;
++      owner->PopupOpened();
++    }
++  }
++  open_ = true;
++  DesktopOSConnection::Get().Post(
++      [widget = widget_, serial = ++serial_, popup, translucent = translucent_,
++       runner = base::SequencedTaskRunner::GetCurrentDefault(),
++       window = weak_factory_.GetWeakPtr()] {
++        DesktopOSWindowConnection::Open(widget, serial, popup, translucent,
++                                        runner, window);
++      });
++}
++
++void DesktopOSWindow::CloseConnection() {
++  if (!open_) {
++    return;
++  }
++  open_ = false;
++  configured_ = false;
++  // What the closed window sends from now on is ignored.
++  ++serial_;
++  WithConnection(
++      [](DesktopOSWindowConnection& connection) { connection.Close(); });
++  if (holds_owner_) {
++    holds_owner_ = false;
++    if (DesktopOSWindow* owner = ForWidget(owner_)) {
++      owner->PopupClosed();
++    }
++  }
++}
++
++void DesktopOSWindow::PopupOpened() {
++  ++popups_;
++}
++
++void DesktopOSWindow::PopupClosed() {
++  --popups_;
++  // Later, since the popup closing may be in the middle of dispatching.
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&DesktopOSWindow::UpdateActivation,
++                                weak_factory_.GetWeakPtr()));
++}
++
++void DesktopOSWindow::UpdateActivation() {
+   if (closed_) {
+     return;
+   }
++  const bool active = focused_ || popups_ > 0;
++  if (active == active_) {
++    return;
++  }
++  if (!active) {
++    auto weak = weak_factory_.GetWeakPtr();
++    ReleaseHeld();
++    if (!weak) {
++      return;
++    }
++  }
++  active_ = active;
++  delegate_->OnActivationChanged(active);
++}
++
++void DesktopOSWindow::OnConfigured(
++    uint32_t serial,
++    const desktop::window::Configuration& configuration,
++    const gfx::Point& origin) {
++  if (closed_ || serial != serial_) {
++    return;
++  }
+   configured_ = true;
+   scale_ = static_cast<float>(configuration.scale) /
+            static_cast<float>(desktop::window::kUnitScale);
+-  // The display's scale first, which Aura reads to take the bounds to DIPs.
+-  if (auto* screen = DesktopOSScreen::Get()) {
+-    screen->OnWindowConfigured(
+-        gfx::Size(configuration.width, configuration.height), scale_);
++  if (kind_ == Kind::kTiled) {
++    // The display's scale first, which Aura reads to take the bounds to DIPs.
++    if (auto* screen = DesktopOSScreen::Get()) {
++      screen->OnWindowConfigured(
++          gfx::Size(configuration.width, configuration.height), scale_);
++    }
++    bounds_ =
++        gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
++    delegate_->OnBoundsChanged({/*origin changed=*/false});
++    return;
+   }
+-  bounds_ = gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
+-  delegate_->OnBoundsChanged({/*origin changed=*/false});
++  origin_ = origin;
++  DesktopOSWindow* owner = ForWidget(owner_);
++  const float owner_scale = owner ? owner->scale_ : scale_;
++  bounds_ = gfx::Rect(gfx::ToRoundedPoint(gfx::ScalePoint(
++                          gfx::PointF(origin), owner_scale)),
++                      gfx::Size(configuration.pixelWidth(),
++                                configuration.pixelHeight()));
++  delegate_->OnBoundsChanged({/*origin changed=*/true});
++  // A frame Viz drew before the popup opened went nowhere.
++  delegate_->OnDamageRect(gfx::Rect(bounds_.size()));
+ }
+ 
+-void DesktopOSWindow::OnLost() {
+-  if (closed_) {
++void DesktopOSWindow::OnLost(uint32_t serial) {
++  if (closed_ || serial != serial_) {
++    return;
++  }
++  if (kind_ != Kind::kTiled) {
++    // A popup refused or withdrawn is a popup dismissed.
++    CloseConnection();
++    delegate_->OnCloseRequest();
+     return;
+   }
+   // The compositor window is gone, so the Chromium window goes too.
+   closed_ = true;
+-  WithConnection(
+-      [](DesktopOSWindowConnection& connection) { connection.Close(); });
++  CloseConnection();
+   delegate_->OnClosed();
+ }
+ 
+-void DesktopOSWindow::OnInput(std::vector<desktop::window::Event> events) {
++void DesktopOSWindow::OnInput(uint32_t serial,
++                              std::vector<desktop::window::Event> events) {
+   auto weak = weak_factory_.GetWeakPtr();
+   for (const auto& event : events) {
+     // A dispatched event can close and destroy this window.
+-    if (!weak || closed_) {
++    if (!weak || closed_ || serial != serial_) {
+       return;
+     }
+     switch (event.kind) {
+       case desktop::window::Input::kKey:
+-        DispatchKey(event);
++        if (!keys_to_owner_) {
++          DispatchKey(event);
++        } else if (DesktopOSWindow* owner = ForWidget(owner_)) {
++          owner->DispatchKey(event);
++        }
+         break;
+       case desktop::window::Input::kMotion:
+       case desktop::window::Input::kButton:
+@@ -316,14 +481,19 @@ void DesktopOSWindow::OnInput(std::vector<desktop::window::Event> events) {
+         DispatchPointer(event);
+         break;
+       case desktop::window::Input::kFocused:
+-        active_ = true;
+-        delegate_->OnActivationChanged(true);
++        if (kind_ == Kind::kTiled) {
++          focused_ = true;
++          UpdateActivation();
++        }
+         break;
+       case desktop::window::Input::kUnfocused:
+-        ReleaseHeld();
+-        if (weak) {
+-          active_ = false;
+-          delegate_->OnActivationChanged(false);
++        if (kind_ == Kind::kTiled) {
++          // Focus may have gone to this window's popup, which keeps it active
++          // until the popup closes.
++          focused_ = false;
++          UpdateActivation();
++        } else {
++          ReleaseHeld();
+         }
+         break;
+       case desktop::window::Input::kReset:
+@@ -400,6 +570,13 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+   const base::TimeTicks now = base::TimeTicks::Now();
+   if (event.kind != desktop::window::Input::kLeave) {
+     pointer_ = ToPixels(event.x, event.y);
++    // In DIPs, which are the owner's logical units.
++    if (auto* screen = DesktopOSScreen::Get()) {
++      screen->SetCursorScreenPoint(
++          kind_ == Kind::kTiled
++              ? gfx::Point(event.x, event.y)
++              : gfx::Point(origin_.x() + event.x, origin_.y() + event.y));
++    }
+   }
+ 
+   switch (event.kind) {
+@@ -428,6 +605,17 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+         return;
+       }
+       const bool pressed = event.buttonAction == kPress;
++      // The press that closed this window's popup only closes it, as a click
++      // outside a menu does on other platforms, so that it does not open the
++      // popup again from what opened it.
++      if (pressed && event.dismissedPopup) {
++        swallowed_ |= button;
++        return;
++      }
++      if (!pressed && (swallowed_ & button)) {
++        swallowed_ &= ~button;
++        return;
++      }
+       if (pressed == ((buttons_ & button) != 0)) {
+         return;
+       }
+@@ -496,10 +684,16 @@ gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
+ 
+ void DesktopOSWindow::Show(bool inactive) {
+   visible_ = true;
++  if (kind_ != Kind::kTiled) {
++    OpenConnection();
++  }
+ }
+ 
+ void DesktopOSWindow::Hide() {
+   visible_ = false;
++  if (kind_ != Kind::kTiled) {
++    CloseConnection();
++  }
+ }
+ 
+ void DesktopOSWindow::Close() {
+@@ -507,8 +701,7 @@ void DesktopOSWindow::Close() {
+     return;
+   }
+   closed_ = true;
+-  WithConnection(
+-      [](DesktopOSWindowConnection& connection) { connection.Close(); });
++  CloseConnection();
+   delegate_->OnClosed();
+ }
+ 
+@@ -519,11 +712,26 @@ bool DesktopOSWindow::IsVisible() const {
+ void DesktopOSWindow::PrepareForShutdown() {}
+ 
+ void DesktopOSWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
+-  // The compositor sizes and places tiled windows. Until it has, the window
+-  // keeps the size asked for.
+-  if (!configured_ && bounds.size() != bounds_.size()) {
+-    bounds_ = gfx::Rect(bounds.size());
+-    delegate_->OnBoundsChanged({/*origin changed=*/false});
++  if (kind_ == Kind::kTiled) {
++    // The compositor sizes and places tiled windows. Until it has, the window
++    // keeps the size asked for.
++    if (!configured_ && bounds.size() != bounds_.size()) {
++      bounds_ = gfx::Rect(bounds.size());
++      delegate_->OnBoundsChanged({/*origin changed=*/false});
++    }
++    return;
++  }
++  // Where the compositor put the popup, or where it was asked to.
++  if (bounds == bounds_ || (open_ && bounds == requested_)) {
++    return;
++  }
++  // A popup cannot be moved or resized, so it opens again.
++  const bool reopen = open_;
++  CloseConnection();
++  bounds_ = bounds;
++  delegate_->OnBoundsChanged({/*origin changed=*/true});
++  if (reopen) {
++    OpenConnection();
+   }
+ }
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 5ecd22392d..aa7379e8ae 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -12,34 +12,44 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/platform_window/platform_window.h"
+ #include "ui/platform_window/platform_window_delegate.h"
++#include "ui/platform_window/platform_window_init_properties.h"
+ 
+ namespace ui {
+ 
+ class DesktopOSWindowConnection;
+ 
+-// A Chromium window as a tiled DesktopOS window. The compositor places it,
+-// sizes it and draws its frame, so its bounds are its content's size at the
+-// origin, and Chromium draws no frame of its own. Lives on the UI thread; its
+-// compositor window lives on the connection's thread (DesktopOSConnection).
++// A Chromium window as a DesktopOS window. A top-level window is tiled: the
++// compositor places it, sizes it and draws its frame, so its bounds are its
++// content's size at the origin, and Chromium draws no frame of its own. A
++// menu, popup, bubble or tooltip of a top-level window is an anchored popup of
++// that window, open while it is shown, at bounds relative to the window's
++// origin, since the screen is the window's (DesktopOSScreen). Lives on the UI
++// thread; its compositor window lives on the connection's thread
++// (DesktopOSConnection).
+ class DesktopOSWindow : public PlatformWindow {
+  public:
+-  DesktopOSWindow(PlatformWindowDelegate* delegate, const gfx::Rect& bounds);
++  DesktopOSWindow(PlatformWindowDelegate* delegate,
++                  const PlatformWindowInitProperties& properties);
+ 
+   DesktopOSWindow(const DesktopOSWindow&) = delete;
+   DesktopOSWindow& operator=(const DesktopOSWindow&) = delete;
+ 
+   ~DesktopOSWindow() override;
+ 
+-  // From the window's connection.
+-  void OnConfigured(const desktop::window::Configuration& configuration);
+-  void OnInput(std::vector<desktop::window::Event> events);
++  // From the window's connection, opened with `serial`. `origin` is where a
++  // popup went, in its owner's logical units.
++  void OnConfigured(uint32_t serial,
++                    const desktop::window::Configuration& configuration,
++                    const gfx::Point& origin);
++  void OnInput(uint32_t serial, std::vector<desktop::window::Event> events);
+   // The compositor window failed or went away.
+-  void OnLost();
++  void OnLost(uint32_t serial);
+ 
+   // PlatformWindow:
+   void Show(bool inactive) override;
+@@ -74,6 +84,30 @@ class DesktopOSWindow : public PlatformWindow {
+   void SizeConstraintsChanged() override;
+ 
+  private:
++  enum class Kind {
++    kTiled,
++    // Takes focus, and closes when it loses it.
++    kPopup,
++    // Takes no input.
++    kTooltip,
++    // Never shown: a drag image, or a popup of something other than a tiled
++    // window, since the compositor has no nested popups.
++    kHidden,
++  };
++
++  // The window `widget` names, on the UI thread.
++  static DesktopOSWindow* ForWidget(gfx::AcceleratedWidget widget);
++
++  // Opens the compositor window: at once for a tiled window, and for a popup
++  // each time it is shown, since a popup cannot be moved or resized.
++  void OpenConnection();
++  void CloseConnection();
++  // An interactive popup this window owns opened or closed. While one is
++  // open, the window stays active, since the popup has its focus.
++  void PopupOpened();
++  void PopupClosed();
++  void UpdateActivation();
++
+   void DispatchKey(const desktop::window::Event& event);
+   void DispatchPointer(const desktop::window::Event& event);
+   // Releases held keys and buttons, as after lost input or focus.
+@@ -85,20 +119,49 @@ class DesktopOSWindow : public PlatformWindow {
+ 
+   const raw_ptr<PlatformWindowDelegate> delegate_;
+   const gfx::AcceleratedWidget widget_;
+-
+-  // The content's size in pixels, at the origin.
++  Kind kind_ = Kind::kTiled;
++  // A popup's owner, a tiled window.
++  gfx::AcceleratedWidget owner_ = gfx::kNullAcceleratedWidget;
++  // A menu's or a web popup's keys go to its owner, where Chromium looks for
++  // them: a page forwards them to its popup, and menus watch every window's.
++  bool keys_to_owner_ = false;
++  // Whether what is beneath shows through where Chromium draws nothing, as
++  // around a menu's rounded corners.
++  bool translucent_ = false;
++
++  // A tiled window's content size in pixels at the origin, or a popup's
++  // bounds in pixels relative to its owner.
+   gfx::Rect bounds_;
++  // The bounds a popup was last opened with, which the compositor may have
++  // moved or shrunk.
++  gfx::Rect requested_;
++  // Where the compositor put a popup, in its owner's logical units.
++  gfx::Point origin_;
+   // Pixels per logical unit.
+   float scale_ = 1.0f;
+   bool configured_ = false;
+   bool visible_ = false;
++  // Whether Chromium was told the window is active, and whether it has the
++  // compositor's focus.
+   bool active_ = false;
++  bool focused_ = false;
+   bool closed_ = false;
++  // Whether a compositor window is open or opening, and the serial of the
++  // latest one.
++  bool open_ = false;
++  uint32_t serial_ = 0;
++  // Whether this popup counts in its owner's popups_.
++  bool holds_owner_ = false;
++  // Interactive popups of this window that are open.
++  int popups_ = 0;
+   std::string title_;
+ 
+   // Modifier keys and mouse buttons held, as event flags.
+   int modifiers_ = 0;
+   int buttons_ = 0;
++  // Buttons whose press closed this window's popup, whose release is dropped
++  // with the press.
++  int swallowed_ = 0;
+   // Keys pressed and not yet released, by the compositor's key ordinal.
+   std::vector<uint16_t> pressed_;
+   gfx::PointF pointer_;
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index 304b50e677..04599c1474 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <memory>
+ 
++#include "base/no_destructor.h"
+ #include "ui/base/cursor/cursor_factory.h"
+ #include "ui/base/ime/input_method_minimal.h"
+ #include "ui/display/types/native_display_delegate.h"
+@@ -61,7 +62,13 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+   std::unique_ptr<PlatformWindow> CreatePlatformWindow(
+       PlatformWindowDelegate* delegate,
+       PlatformWindowInitProperties properties) override {
+-    return std::make_unique<DesktopOSWindow>(delegate, properties.bounds);
++    return std::make_unique<DesktopOSWindow>(delegate, properties);
++  }
++  const PlatformProperties& GetPlatformProperties() override {
++    static base::NoDestructor<PlatformProperties> properties;
++    // A menu or popup is an anchored popup of the window it belongs to.
++    properties->set_parent_for_non_top_level_windows = true;
++    return *properties;
+   }
+   // The compositor blends translucent windows over what is beneath.
+   bool IsWindowCompositingSupported() const override { return true; }

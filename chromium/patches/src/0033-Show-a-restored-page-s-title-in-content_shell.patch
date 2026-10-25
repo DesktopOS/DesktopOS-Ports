@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 25 Oct 2026 09:21:51 -0400
+Subject: [PATCH 33/34] Show a restored page's title in content_shell
+
+A page restored from the back/forward cache sets no title, so the shell
+kept the title of the page it left. The title follows the web contents'
+title changes as the address field follows its URL.
+---
+ content/shell/browser/shell.cc | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/content/shell/browser/shell.cc b/content/shell/browser/shell.cc
+index 1e451c2cf3..2ab6ed41eb 100644
+--- a/content/shell/browser/shell.cc
++++ b/content/shell/browser/shell.cc
+@@ -640,6 +640,10 @@ void Shell::NavigationStateChanged(WebContents* source,
+                                    InvalidateTypes changed_flags) {
+   if (changed_flags & INVALIDATE_TYPE_URL)
+     g_platform->SetAddressBarURL(this, source->GetVisibleURL());
++  // A page restored from the back/forward cache sets no title, but changes
++  // the one to show.
++  if (changed_flags & INVALIDATE_TYPE_TITLE)
++    g_platform->SetTitle(this, source->GetTitle());
+ }
+ 
+ JavaScriptDialogManager* Shell::GetJavaScriptDialogManager(

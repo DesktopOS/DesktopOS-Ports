@@ -1,0 +1,244 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 25 Oct 2026 09:21:49 -0400
+Subject: [PATCH 32/34] Build Views for DesktopOS, and content_shell's Views
+ shell with it
+
+toolkit_views is on for DesktopOS, which builds Views over desktop Aura
+and DesktopWindowTreeHostPlatform as on Fuchsia, with Fuchsia's menu
+configuration and the compositor's external begin-frame adapter.
+content_shell then builds its Views shell, with Back, Forward, Refresh
+and Stop and an address field above the page, in place of the bare Aura
+one, whose DesktopOS changes are no longer built and go back to
+upstream's.
+
+grit takes DesktopOS as its target platform, with is_desktopos in its
+conditions and DesktopOS counted as POSIX, rather than the build
+machine's: it took resources for macOS before. The Web UI font follows
+Linux's and Fuchsia's. DesktopOS has no selection clipboard, so a Views
+text field selecting text writes no selection buffer, which the
+clipboard does not have.
+---
+ build/config/ui.gni                           |  3 ++-
+ .../shell/browser/shell_platform_data_aura.cc |  6 +----
+ .../browser/shell_platform_delegate_aura.cc   | 23 ++-----------------
+ tools/grit/grit/node/base.py                  |  5 +++-
+ tools/grit/grit_args.gni                      |  7 ++++--
+ ui/base/clipboard/clipboard_non_backed.cc     |  3 ++-
+ ui/compositor/BUILD.gn                        |  4 ++--
+ ui/strings/app_locale_settings.grd            |  2 +-
+ ui/views/BUILD.gn                             |  4 ++--
+ ui/views/controls/webview/BUILD.gn            |  2 +-
+ 10 files changed, 22 insertions(+), 37 deletions(-)
+
+diff --git a/build/config/ui.gni b/build/config/ui.gni
+index 9a08b8d7e1..d29dd97dba 100644
+--- a/build/config/ui.gni
++++ b/build/config/ui.gni
+@@ -29,7 +29,8 @@ declare_args() {
+ 
+ declare_args() {
+   # True means the UI is built using the "views" framework.
+-  toolkit_views = is_mac || is_win || is_linux || is_chromeos || is_fuchsia
++  toolkit_views =
++      is_mac || is_win || is_linux || is_chromeos || is_fuchsia || is_desktopos
+ 
+   use_glib = is_linux && !is_castos &&
+              # Avoid the need for glib when Android is building things via
+diff --git a/content/shell/browser/shell_platform_data_aura.cc b/content/shell/browser/shell_platform_data_aura.cc
+index 0d1af38cb3..50450e5e2f 100644
+--- a/content/shell/browser/shell_platform_data_aura.cc
++++ b/content/shell/browser/shell_platform_data_aura.cc
+@@ -46,11 +46,7 @@ class FillLayout : public aura::LayoutManager {
+   // aura::LayoutManager:
+   void OnWindowResized() override {
+     // If window bounds were not set previously then resize all children to
+-    // match the size of the parent. DesktopOS's compositor sizes the window
+-    // itself, so there the children follow every resize.
+-#if BUILDFLAG(IS_DESKTOPOS)
+-    has_bounds_ = false;
+-#endif
++    // match the size of the parent.
+     if (!has_bounds_) {
+       has_bounds_ = true;
+       for (aura::Window* child : root_->children())
+diff --git a/content/shell/browser/shell_platform_delegate_aura.cc b/content/shell/browser/shell_platform_delegate_aura.cc
+index d8c2235839..907350d598 100644
+--- a/content/shell/browser/shell_platform_delegate_aura.cc
++++ b/content/shell/browser/shell_platform_delegate_aura.cc
+@@ -4,7 +4,6 @@
+ 
+ #include "content/shell/browser/shell_platform_delegate.h"
+ 
+-#include "build/build_config.h"
+ #include "content/public/browser/render_widget_host_view.h"
+ #include "content/public/browser/web_contents.h"
+ #include "content/shell/browser/shell.h"
+@@ -13,11 +12,6 @@
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_event_dispatcher.h"
+ 
+-#if BUILDFLAG(IS_DESKTOPOS)
+-#include "ui/aura/window_tree_host_platform.h"
+-#include "ui/platform_window/platform_window.h"
+-#endif
+-
+ namespace content {
+ 
+ struct ShellPlatformDelegate::ShellData {
+@@ -86,23 +80,10 @@ void ShellPlatformDelegate::SetAddressBarURL(Shell* shell, const GURL& url) {}
+ void ShellPlatformDelegate::SetIsLoading(Shell* shell, bool loading) {}
+ 
+ void ShellPlatformDelegate::SetTitle(Shell* shell,
+-                                     const std::u16string& title) {
+-#if BUILDFLAG(IS_DESKTOPOS)
+-  // The compositor draws the window's frame and shows the title in it.
+-  static_cast<aura::WindowTreeHostPlatform*>(platform_->aura->host())
+-      ->platform_window()
+-      ->SetTitle(title);
+-#endif
+-}
++                                     const std::u16string& title) {}
+ 
+ void ShellPlatformDelegate::MainFrameCreated(Shell* shell,
+-                                             RenderFrameHost* main_frame) {
+-#if BUILDFLAG(IS_DESKTOPOS)
+-  // Keys go to the page from the start, as the Views shell on Linux arranges.
+-  // Its view exists once its main frame does.
+-  shell->web_contents()->Focus();
+-#endif
+-}
++                                             RenderFrameHost* main_frame) {}
+ 
+ bool ShellPlatformDelegate::DestroyShell(Shell* shell) {
+   return false;  // Shell destroys itself.
+diff --git a/tools/grit/grit/node/base.py b/tools/grit/grit/node/base.py
+index ca272e73b1..13c28c1dc6 100644
+--- a/tools/grit/grit/node/base.py
++++ b/tools/grit/grit/node/base.py
+@@ -524,12 +524,15 @@ class Node:
+         value = target_platform == 'ios'
+       elif name == 'is_fuchsia':
+         value = target_platform == 'fuchsia'
++      elif name == 'is_desktopos':
++        value = target_platform == 'desktopos'
+       elif name == 'is_bsd':
+         value = 'bsd' in target_platform
+       elif name == 'is_posix':
+         value = (
+           target_platform
+-          in ('linux', 'darwin', 'sunos5', 'android', 'ios', 'chromeos')
++          in ('linux', 'darwin', 'sunos5', 'android', 'ios', 'chromeos',
++               'desktopos')
+           or 'bsd' in target_platform
+         )
+ 
+diff --git a/tools/grit/grit_args.gni b/tools/grit/grit_args.gni
+index cd2b6b9337..cd50cebcaf 100644
+--- a/tools/grit/grit_args.gni
++++ b/tools/grit/grit_args.gni
+@@ -13,8 +13,8 @@ devtools_grd_path_no_ext = get_path_info(devtools_grd_path, "dir") + "/" +
+ 
+ # Prefer using this (and excluding specific platforms) when a resource applies
+ # to (most) desktop platforms.
+-assert(toolkit_views ==
+-       (is_chromeos || is_fuchsia || is_linux || is_mac || is_win))
++assert(toolkit_views == (is_chromeos || is_fuchsia || is_linux || is_mac ||
++                         is_win || is_desktopos))
+ 
+ # Variables that are passed to grit with the -D flag.
+ 
+@@ -98,6 +98,9 @@ if (is_mac) {
+ if (is_win) {
+   _target_platform = "win32"
+ }
++if (is_desktopos) {
++  _target_platform = "desktopos"
++}
+ 
+ if (_target_platform != "") {
+   grit_args += [
+diff --git a/ui/base/clipboard/clipboard_non_backed.cc b/ui/base/clipboard/clipboard_non_backed.cc
+index 88f80571b0..fbce2fd4c1 100644
+--- a/ui/base/clipboard/clipboard_non_backed.cc
++++ b/ui/base/clipboard/clipboard_non_backed.cc
+@@ -952,7 +952,8 @@ void ClipboardNonBacked::ReadData(
+ 
+ #if BUILDFLAG(IS_OZONE)
+ bool ClipboardNonBacked::IsSelectionBufferAvailable() const {
+-#if BUILDFLAG(IS_CHROMEOS)
++  // DesktopOS has no selection clipboard.
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   return false;
+ #else
+   return true;
+diff --git a/ui/compositor/BUILD.gn b/ui/compositor/BUILD.gn
+index fd1a3dfec2..905437cee7 100644
+--- a/ui/compositor/BUILD.gn
++++ b/ui/compositor/BUILD.gn
+@@ -109,7 +109,7 @@ component("compositor") {
+     ]
+   }
+ 
+-  if (is_linux || is_fuchsia) {
++  if (is_linux || is_fuchsia || is_desktopos) {
+     sources += [
+       "external_begin_frame_adapter.cc",
+       "external_begin_frame_adapter.h",
+@@ -151,7 +151,7 @@ component("compositor") {
+     deps += [ "//ui/resources" ]
+   }
+ 
+-  if (is_linux || is_fuchsia) {
++  if (is_linux || is_fuchsia || is_desktopos) {
+     deps += [ "//ui/platform_window" ]
+   }
+ }
+diff --git a/ui/strings/app_locale_settings.grd b/ui/strings/app_locale_settings.grd
+index 7bd6a4ba3a..da0ed05c72 100644
+--- a/ui/strings/app_locale_settings.grd
++++ b/ui/strings/app_locale_settings.grd
+@@ -218,7 +218,7 @@
+           75%
+         </message>
+       </if>
+-      <if expr="is_linux or is_android or is_bsd or is_fuchsia">
++      <if expr="is_linux or is_android or is_bsd or is_fuchsia or is_desktopos">
+         <!-- The font used in Web UI (e.g. History). Note that these are only
+              backups. We try to use the system font if possible. -->
+         <message name="IDS_WEB_FONT_FAMILY" use_name_for_id="true">
+diff --git a/ui/views/BUILD.gn b/ui/views/BUILD.gn
+index 968bd702e6..bfb0f8cf40 100644
+--- a/ui/views/BUILD.gn
++++ b/ui/views/BUILD.gn
+@@ -978,7 +978,7 @@ component("views") {
+           "//ui/base:ozone_buildflags",
+         ]
+       }
+-      if (is_linux || is_fuchsia) {
++      if (is_linux || is_fuchsia || is_desktopos) {
+         public += [
+           "widget/desktop_aura/desktop_drag_drop_client_ozone.h",
+           "widget/desktop_aura/desktop_window_tree_host_platform.h",
+@@ -1035,7 +1035,7 @@ component("views") {
+     }
+   }
+ 
+-  if (is_fuchsia) {
++  if (is_fuchsia || is_desktopos) {
+     sources += [ "controls/menu/menu_config_fuchsia.cc" ]
+   }
+ 
+diff --git a/ui/views/controls/webview/BUILD.gn b/ui/views/controls/webview/BUILD.gn
+index bec4d5e3e5..b1eb851a3f 100644
+--- a/ui/views/controls/webview/BUILD.gn
++++ b/ui/views/controls/webview/BUILD.gn
+@@ -59,7 +59,7 @@ component("webview") {
+     "//ui/views",
+   ]
+ 
+-  if (is_linux || is_chromeos || is_fuchsia) {
++  if (is_linux || is_chromeos || is_fuchsia || is_desktopos) {
+     if (use_ozone) {
+       sources += [ "unhandled_keyboard_event_handler_ozone.cc" ]
+       deps += [ "//ui/ozone" ]

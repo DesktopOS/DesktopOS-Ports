@@ -2,7 +2,10 @@
 
 This port builds Chromium's `content_shell` as the `ContentShell` bundle: Blink, V8, Viz and the
 rest of the content layer, in a window of the OS's compositor, with a renderer and helper
-processes of their own. It is the fourth milestone of the [Chromium port](../chromium/README.md),
+processes of their own. The window is content_shell's Views shell, as on Linux: Back, Forward,
+Refresh and Stop buttons and an address field above the page. It is a test shell, not a browser:
+one page per window, with no tabs, history, bookmarks or settings. Chromium's own browser,
+`//chrome`, is a later step ([below](#toward-chromes-browser)). It is the fourth milestone of the [Chromium port](../chromium/README.md),
 built from that port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)). The
 port builds for aarch64 and x86_64; it has been run mostly on aarch64, and on x86_64 once
 ([results](#results)).
@@ -36,6 +39,9 @@ Content Shell. From Terminal, it takes a URL:
 /User/Apps/ContentShell/ContentShell file:///User/Home/page.html
 ```
 
+In the window, Enter in the address field loads what it holds, with `http://` added to text
+that names no scheme. F5 reloads.
+
 On DesktopOS the shell always runs Viz in the browser process and draws in software, as if given
 `--in-process-gpu --disable-gpu` ([how it is ported](#how-it-is-ported)). Other switches select
 other configurations:
@@ -63,6 +69,7 @@ that logged clicks and wheel events, with every event logged to the console.
 | From the launcher, and from Terminal | none | Content Shell started from the launcher with four processes. The local page rendered as above, and `https://example.com/` fully, with its Arabic and Cyrillic text; its Chinese line came out as missing-glyph boxes, since no installed font has those characters. |
 | Fonts, from Terminal | none | Against DesktopOS `19b00bd7`: a local page set in Times New Roman, Arial and Courier New, the generic families and Noto Sans at weights 300 to 900, drew in Tinos, Arimo, Cousine and Noto Sans with real bold and italic faces. 直 in spans marked `ja`, `zh-Hans`, `zh-Hant`, `zh-HK` and `ko` took the regional faces, and Japanese, Chinese, Korean, Hebrew, Arabic (joined), Devanagari, Thai, Tamil, Bengali, Armenian, Georgian and Ethiopic text, symbols, a color emoji and a MathML fraction all drew. |
 | x86_64, from Terminal | none | Against DesktopOS `19b00bd7`, under QEMU's TCG with the build's Haswell CPU and 4 GB: a local page with baseline, progressive and 4:4:4 JPEGs, decoded by libjpeg-turbo's x86 SIMD, drew all three correctly, and the window's caption and the bar showed Content Shell's icon. |
+| Views shell, from Terminal | none | aarch64, against DesktopOS `7d9ad18349a3`, on 2026-10-25: the toolbar and address field above the page, which showed the page's URL. A link and Back moved between two local pages, enabling and disabling Back and Forward, with the caption following each page's title, and the page took clicks again after Back. A `<select>` list opened below the element, and a click or the arrow keys and Enter picked from it. Right-clicking a text field in the page opened content_shell's context menu (Inspect Element), and right-clicking the address field the field's own menu (Undo, Cut, Copy, Paste, Delete, Select all), both closed by Escape. A URL typed into the address field, after Ctrl+A, loaded with Enter. |
 | Media, and Google, from Terminal | none | Against DesktopOS `32ed4a07`, with the system's libraries: a WebP image (libwebp), an animated AVIF (dav1d, through CrabbyAvif), an AV1 WebM video playing (dav1d), its frame drawn into a canvas and read back, and an Opus WebM decoded by WebAudio (opus; two channels, 2.73 s). `https://www.google.com/` rendered whole. Chromium offered `gzip, deflate, br, zstd` and Google answered with gzip, so brotli and zstd were not exercised over the network. |
 
 The first three runs passed `--disable-gpu`, `--in-process-gpu` and `--no-sandbox` by hand. The
@@ -86,10 +93,19 @@ DesktopOS is like it and Linux where it is a Unix:
 
 - **Windows.** The Ozone platform opens a compositor window for each platform window. One thread
   per process runs the OS's coroutine executor, which owns those windows; Chromium's threads post
-  work to it, and it posts configuration, input and closing back to the UI thread. Windows open
-  tiled. The window's logical size and scale give its bounds in pixels, and the screen is the
-  window's, since the window protocol cannot be asked about the output. The page's title is the
-  window's caption.
+  work to it, and it posts configuration, input and closing back to the UI thread. A top-level
+  window opens tiled. The window's logical size and scale give its bounds in pixels, and the
+  screen is the window's, since the window protocol cannot be asked about the output. The page's
+  title is the window's caption.
+- **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the tiled
+  window that owns it, open while Chromium shows it, at its bounds relative to that window and
+  below the rectangle it was opened from when Chromium gives one; the compositor may move it to
+  fit. A popup cannot be moved or resized, so one given new bounds opens again. A menu's or a
+  `<select>` list's keys go to its owner, where Chromium looks for them, and the owner stays
+  active while its popup has the focus. A press that dismisses a popup is dropped with its
+  release. A window Chromium asks to be translucent, such as a menu with rounded corners, is.
+- **The shell** is content_shell's Views shell, as on Linux, Windows and Fuchsia, so the toolbar
+  and its menus are Views controls in the same window as the page.
 - **Drawing** is in software. The platform's canvas keeps Viz's frame in a bitmap and copies what
   changed into the window's buffer, redrawing what a reused buffer lacks from its age and a history
   of damage. One frame is in flight at a time, acknowledged once the compositor has it. Only the
@@ -139,9 +155,36 @@ DesktopOS is like it and Linux where it is a Unix:
   Skia's emboldened outline.
 - **Desktop integration.** No clipboard shared with other programs, no drag and drop, no file
   dialogs, no dead keys or input methods, and no hand cursor, which the Cursors icon set lacks.
+- **Popups.** The compositor has no nested popups, so a popup opened from a popup, such as a
+  submenu or a tooltip over a menu, is not shown, and a window has one popup at a time. Menus
+  have no outline, so a white menu over a white page shows only its items. Tooltips have not been
+  tried: no control in the shell has one.
 - **Audio** plays to nothing, and capture is silence: there is no Chromium backend over the
   OS's audio service.
 - **Crash reports.** Crashpad has no DesktopOS backend, so the shell has no crash reporter.
 
 The log carries two known complaints: Chromium's in-memory LevelDB is given a directory it
 cannot use, and WebRTC has no way to count processors.
+
+## Toward Chrome's browser
+
+This section is a proposal. Chromium's browser, `//chrome:chrome`, is what has tabs, the omnibox,
+history, bookmarks, downloads, profiles and settings. Its interface is Views, which this port
+now builds and runs, with the Ozone platform's popups for its menus and bubbles. The rest of it
+is not ported:
+
+- **Platform conditions.** `chrome/` and `components/` choose platform code in about 650
+  `is_linux` conditions in their GN files and 2,000 `BUILDFLAG(IS_LINUX)` ones in their C++,
+  outside tests (counted in the pinned checkout on 2026-10-25). Each is a choice between desktop
+  behavior DesktopOS shares, such as the browser's window and tab strip, and Linux integration it
+  does not have, such as D-Bus, GTK and Qt themes, the Linux sandbox and NSS. `gn gen` for
+  `//chrome:chrome` stops at the first of them, `assert(enable_supervised_users)` in
+  `chrome/renderer/BUILD.gn`.
+- **Services with no DesktopOS backend:** the key store for saved passwords and cookies
+  (`OSCrypt`, which uses the Secret Service or KWallet on Linux), the process singleton that hands
+  a second launch to the running browser, file dialogs over the OS's Open service, notifications,
+  a shared clipboard, crash reports and the renderer sandbox.
+
+A proposed order: generate the build with the optional features off; start the browser process
+and show a window with a tab and the omnibox; keep a profile across restarts; then add the
+integrations above one at a time.
