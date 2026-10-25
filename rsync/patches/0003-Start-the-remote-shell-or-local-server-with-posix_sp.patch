@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 21:26:21 -0400
+Subject: [PATCH 3/7] Start the remote shell or local server with posix_spawn
+ on DesktopOS
+
+DesktopOS has no fork(2), so the child is started with posix_spawn(3).
+It is given two pipes as its standard input and output rather than one
+end of a socket pair: a child gets a pipe's end itself, while a socket
+would be served to it from this process, and could not tell it when
+there was something to read. Programs there are not found through PATH,
+so a local server is this program, by the path in AT_EXECFN, unless
+--rsync-path names another.
+---
+ main.c | 118 +++++++++++++++++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 114 insertions(+), 4 deletions(-)
+
+diff --git a/main.c b/main.c
+index 76f866e..ce6db92 100644
+--- a/main.c
++++ b/main.c
+@@ -37,6 +37,12 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <unistd.h>
++#ifdef __desktopos__
++# include <errno.h>
++# include <fcntl.h>
++# include <spawn.h>
++# include <sys/auxv.h>
++#endif
+ #if HAVE_SCAN_SCALED
+ # include <util.h> /* scan_scaled */
+ #endif
+@@ -1181,12 +1187,84 @@ rsync_getopt(int argc, char *argv[], rsync_option_filter *filter,
+ 	return &opts;
+ }
+ 
++#ifdef __desktopos__
++extern char **environ;
++
++/*
++ * DesktopOS has no fork(2), so the remote shell, or for a local transfer
++ * the server, is started with posix_spawn(3), reading its standard input
++ * from fdin and writing its standard output to fdout.  A local server is
++ * this program, by the path it was started by, unless --rsync-path names
++ * another.  Returns the child's process ID.
++ */
++static pid_t
++spawn_server(const struct fargs *fargs, int fdin, int fdout)
++{
++	struct sess			 sess;
++	posix_spawn_file_actions_t	 actions;
++	const char			*self;
++	char				**args;
++	char				*msg, *ptr = NULL;
++	pid_t				 pid;
++	int				 i, rc;
++
++	memset(&sess, 0, sizeof(struct sess));
++	sess.opts = &opts;
++
++	args = fargs_cmdline(&sess, fargs, NULL);
++
++	self = (const char *)getauxval(AT_EXECFN);
++	if (fargs->host == NULL && opts.rsync_path == NULL &&
++	    self != NULL && self[0] == '/') {
++		free(args[0]);
++		if ((args[0] = strdup(self)) == NULL)
++			err(ERR_NOMEM, NULL);
++	}
++
++	if (verbose > 1) {
++		msg = strdup("opening connection using:");
++		for (i = 0; args[i] != NULL && msg != NULL; i++) {
++			if (asprintf(&ptr, "%s %s", msg, args[i]) < 0)
++				break;
++			free(msg);
++			msg = ptr;
++		}
++		LOG0("%s%s (%d args)", msg != NULL ? msg :
++		    args[0], ptr ? "" : " ...", i);
++		free(msg);
++	}
++
++	fflush(stdout);
++
++	if ((rc = posix_spawn_file_actions_init(&actions)) != 0 ||
++	    (rc = posix_spawn_file_actions_adddup2(&actions, fdin,
++	    STDIN_FILENO)) != 0 ||
++	    (rc = posix_spawn_file_actions_adddup2(&actions, fdout,
++	    STDOUT_FILENO)) != 0 ||
++	    (rc = posix_spawnp(&pid, args[0], &actions, NULL, args,
++	    environ)) != 0) {
++		errno = rc;
++		err(ERR_IPC, "exec on '%s'", args[0]);
++	}
++	posix_spawn_file_actions_destroy(&actions);
++
++	for (i = 0; args[i] != NULL; i++)
++		free(args[i]);
++	free(args);
++	return pid;
++}
++#endif
++
+ int
+ main(int argc, char *argv[])
+ {
+ 	char 		 *msg, *ptr = NULL; /* temporary */
+ 	pid_t		  child; /* return value of fork() */
+ 	int		  fds[2], /* 0 is for parent, 1 for child */
++			  pin, pout, /* parent's ends, to read and write */
++#ifdef __desktopos__
++			  ups[2], /* from the child, as fds is to it */
++#endif
+ 			  sd = -1, /* socket for daemon */
+ 			  c, /* temporary */
+ 			  i, /* temporary */
+@@ -1297,7 +1375,23 @@ main(int argc, char *argv[])
+ 
+ 	/* Create a bidirectional socket and start our child. */
+ 
+-#if HAVE_SOCK_NONBLOCK
++#ifdef __desktopos__
++	/*
++	 * Two pipes rather than a socket pair: a child is given a pipe's
++	 * end itself, while a socket is served to it from this process,
++	 * which cannot tell it when there is something to read.
++	 */
++	if (pipe(fds) == -1)
++		err(ERR_IPC, "pipe");
++	if (pipe(ups) == -1)
++		err(ERR_IPC, "pipe");
++	pin = ups[0];
++	pout = fds[1];
++	if (fcntl(pin, F_SETFL, fcntl(pin, F_GETFL, 0) | O_NONBLOCK) == -1)
++		err(ERR_IPC, "fcntl");
++	if (fcntl(pout, F_SETFL, fcntl(pout, F_GETFL, 0) | O_NONBLOCK) == -1)
++		err(ERR_IPC, "fcntl");
++#elif HAVE_SOCK_NONBLOCK
+ 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == -1)
+ 		err(ERR_IPC, "socketpair");
+ #else
+@@ -1308,10 +1402,18 @@ main(int argc, char *argv[])
+ 	if (fcntl(fds[1], F_SETFL, fcntl(fds[1], F_GETFL, 0) | O_NONBLOCK) == -1)
+ 		err(ERR_IPC, "fcntl");
+ #endif
++#ifndef __desktopos__
++	pin = pout = fds[0];
++#endif
+ 
++#ifdef __desktopos__
++	switch ((child = spawn_server(fargs, fds[0], ups[1]))) {
++#else
+ 	switch ((child = fork())) {
++#endif
+ 	case -1:
+ 		err(ERR_IPC, "fork");
++#ifndef __desktopos__
+ 	case 0:
+ 		close(fds[0]);
+ 		if (pledge("stdio exec", NULL) == -1)
+@@ -1347,6 +1449,7 @@ main(int argc, char *argv[])
+ 		ERR("exec on '%s'", args[0]);
+ 		_exit(ERR_IPC);
+ 		/* NOTREACHED */
++#endif
+ 	default:
+ 		if (fargs->sink == NULL) {
+ 			assert(fargs->mode == FARGS_RECEIVER);
+@@ -1355,18 +1458,25 @@ main(int argc, char *argv[])
+ 				errx(ERR_NOMEM, NULL);
+ 		}
+ 
++#ifdef __desktopos__
++		close(fds[0]);
++		close(ups[1]);
++#else
+ 		close(fds[1]);
++#endif
+ 		if (!fargs->remote)
+-			rc = rsync_client(&opts, fds[0], fds[0], fargs);
++			rc = rsync_client(&opts, pin, pout, fargs);
+ 		else
+-			rc = rsync_socket(&opts, fds[0], fds[0], fargs);
++			rc = rsync_socket(&opts, pin, pout, fargs);
+ 		break;
+ 	}
+ 
+ 	/* Reached only in parent process. */
+ 
+ 	assert(child > 0);
+-	close(fds[0]);
++	close(pin);
++	if (pout != pin)
++		close(pout);
+ 
+ 	if (waitpid(child, &st, 0) == -1)
+ 		err(ERR_WAITPID, "waitpid");

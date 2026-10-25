@@ -16,6 +16,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
+| [rsync](rsync/README.md) | `rsync` | [openrsync](external/openrsync) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 

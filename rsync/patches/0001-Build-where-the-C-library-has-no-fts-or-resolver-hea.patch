@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 21:23:57 -0400
+Subject: [PATCH 1/7] Build where the C library has no fts or resolver headers
+
+configure's fts(3) replacement is in config.h, so <fts.h> is included
+only where configure found it, and strmode.c includes config.h first, as
+every other file does, since extern.h needs the replacement's FTSENT.
+Neither b64_ntop's replacement nor socket.c uses <arpa/nameser.h> or
+<resolv.h>, which DesktopOS's C library does not have.
+---
+ compats.c  | 4 ++++
+ extern.h   | 2 ++
+ flist.c    | 2 ++
+ socket.c   | 2 ++
+ strmode.c  | 2 ++
+ uploader.c | 2 ++
+ 6 files changed, 14 insertions(+)
+
+diff --git a/compats.c b/compats.c
+index 2e7f4ad..dade2c7 100644
+--- a/compats.c
++++ b/compats.c
+@@ -1852,10 +1852,14 @@ warnx(const char *fmt, ...)
+ #include <sys/socket.h>
+ #include <netinet/in.h>
+ #include <arpa/inet.h>
++#ifndef __desktopos__
+ #include <arpa/nameser.h>
++#endif
+ 
+ #include <ctype.h>
++#ifndef __desktopos__
+ #include <resolv.h>
++#endif
+ #include <stdio.h>
+ 
+ #include <stdlib.h>
+diff --git a/extern.h b/extern.h
+index e586f3f..eddadca 100644
+--- a/extern.h
++++ b/extern.h
+@@ -18,7 +18,9 @@
+ #define EXTERN_H
+ 
+ #include "md4.h"
++#if HAVE_FTS
+ #include <fts.h> /* FTSENT */
++#endif
+ #include <stdbool.h>
+ #include <stdio.h> /* FILE */
+ #include <time.h> /* struct timespec, gettimeofday(), etc. */
+diff --git a/flist.c b/flist.c
+index f72504f..f84efa9 100644
+--- a/flist.c
++++ b/flist.c
+@@ -28,7 +28,9 @@
+ #include <assert.h>
+ #include <errno.h>
+ #include <fcntl.h>
++#if HAVE_FTS
+ #include <fts.h>
++#endif
+ #include <limits.h> /* PATH_MAX */
+ #include <inttypes.h>
+ #include <search.h>
+diff --git a/socket.c b/socket.c
+index 29b3496..20c3045 100644
+--- a/socket.c
++++ b/socket.c
+@@ -28,7 +28,9 @@
+ #include <inttypes.h>
+ #include <netdb.h>
+ #include <poll.h>
++#ifndef __desktopos__
+ #include <resolv.h>
++#endif
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+diff --git a/strmode.c b/strmode.c
+index 6722343..5552d14 100644
+--- a/strmode.c
++++ b/strmode.c
+@@ -29,6 +29,8 @@
+  * SUCH DAMAGE.
+  */
+ 
++#include "config.h"
++
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <string.h>
+diff --git a/uploader.c b/uploader.c
+index 0cc42e7..51df5b2 100644
+--- a/uploader.c
++++ b/uploader.c
+@@ -27,7 +27,9 @@
+ #endif
+ #include <errno.h>
+ #include <fcntl.h>
++#if HAVE_FTS
+ #include <fts.h>
++#endif
+ #include <inttypes.h>
+ #include <limits.h>
+ #include <math.h>

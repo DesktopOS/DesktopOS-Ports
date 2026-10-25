@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 23:05:14 -0400
+Subject: [PATCH 7/7] Send modes with the umask applied on DesktopOS
+
+DesktopOS has no permissions, so stat reports what anyone may do, 0777
+for a writable file or directory. Sent as they are, rsync -a from there
+made everything it wrote world-writable on the other side. The sender
+applies its umask to the modes it reports, as a file made there would
+be.
+---
+ flist.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/flist.c b/flist.c
+index a5c056e..5bdb337 100644
+--- a/flist.c
++++ b/flist.c
+@@ -287,7 +287,24 @@ flist_fts_check(struct sess *sess, FTSENT *ent, enum fmode fmode)
+ static void
+ flist_copy_stat(struct flist *f, const struct stat *st)
+ {
++#ifdef __desktopos__
++	static mode_t	 mask = (mode_t)-1;
++
++	/*
++	 * DesktopOS has no permissions, so a mode says what anyone may
++	 * do: 0777 for anything writable.  Send it with the umask applied,
++	 * as a file made here would be, so a receiver preserving modes does
++	 * not make what it writes writable by everyone.
++	 */
++
++	if (mask == (mode_t)-1) {
++		mask = umask(0);
++		umask(mask);
++	}
++	f->st.mode = st->st_mode & ~(mask & 0777);
++#else
+ 	f->st.mode = st->st_mode;
++#endif
+ 	f->st.uid = st->st_uid;
+ 	f->st.gid = st->st_gid;
+ 	f->st.size = st->st_size;

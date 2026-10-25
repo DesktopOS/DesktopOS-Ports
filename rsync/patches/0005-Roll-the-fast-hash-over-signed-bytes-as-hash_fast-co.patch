@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 22:30:18 -0400
+Subject: [PATCH 5/7] Roll the fast hash over signed bytes, as hash_fast()
+ computes it
+
+hash_fast() sums the block's bytes as signed char, as rsync does, but
+blk_find() rolled the sums forward over plain char, which is unsigned on
+AArch64 and other targets. There every rolled hash was wrong, so a block
+was found only at its original offset, and everything after the first
+change in a file was sent as literal data.
+---
+ blocks.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/blocks.c b/blocks.c
+index 152e24c..cc6f246 100644
+--- a/blocks.c
++++ b/blocks.c
+@@ -156,7 +156,7 @@ blk_find(struct sess *sess, struct blkstat *st,
+ 	unsigned char		 md[MD4_DIGEST_LENGTH];
+ 	off_t			 remain, osz;
+ 	uint32_t		 fhash;
+-	const char		*map;
++	const signed char	*map; /* as hash_fast() reads it */
+ 	const struct blkhashq	*q;
+ 	const struct blkhash	*ent;
+ 	bool			 have_md = false;

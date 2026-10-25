@@ -16,3 +16,6 @@
 [submodule "external/eza"]
 	path = external/eza
 	url = https://github.com/eza-community/eza.git
+[submodule "external/openrsync"]
+	path = external/openrsync
+	url = https://github.com/kristapsdz/openrsync.git
