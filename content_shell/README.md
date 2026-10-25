@@ -4,7 +4,7 @@ This port builds Chromium's `content_shell` as the `ContentShell` bundle: Blink,
 rest of the content layer, in a window of the OS's compositor, with a renderer and helper
 processes of their own. It is the fourth milestone of the [Chromium port](../chromium/README.md),
 built from that port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)). The
-port builds for aarch64 and x86_64; it has been built and run on aarch64 alone so far
+port builds for aarch64 and x86_64; it has been run mostly on aarch64, and on x86_64 once
 ([results](#results)).
 
 ## Building and installing
@@ -62,6 +62,7 @@ that logged clicks and wheel events, with every event logged to the console.
 | Native window, several processes | `--in-process-gpu --disable-gpu --no-sandbox` | Five `ContentShell` processes: the browser, a renderer and three helpers. The page took typing from the start ("Typed at once." in the autofocused field), and clicks and wheel steps. Super+Enter made the window full screen, and the page logged a resize to 1280×960 and back to 1274×905 when it returned. |
 | From the launcher, and from Terminal | none | Content Shell started from the launcher with four processes. The local page rendered as above, and `https://example.com/` fully, with its Arabic and Cyrillic text; its Chinese line came out as missing-glyph boxes, since no installed font has those characters. |
 | Fonts, from Terminal | none | Against DesktopOS `19b00bd7`: a local page set in Times New Roman, Arial and Courier New, the generic families and Noto Sans at weights 300 to 900, drew in Tinos, Arimo, Cousine and Noto Sans with real bold and italic faces. 直 in spans marked `ja`, `zh-Hans`, `zh-Hant`, `zh-HK` and `ko` took the regional faces, and Japanese, Chinese, Korean, Hebrew, Arabic (joined), Devanagari, Thai, Tamil, Bengali, Armenian, Georgian and Ethiopic text, symbols, a color emoji and a MathML fraction all drew. |
+| x86_64, from Terminal | none | Against DesktopOS `19b00bd7`, under QEMU's TCG with the build's Haswell CPU and 4 GB: a local page with baseline, progressive and 4:4:4 JPEGs, decoded by libjpeg-turbo's x86 SIMD, drew all three correctly, and the window's caption and the bar showed Content Shell's icon. |
 | Media, and Google, from Terminal | none | Against DesktopOS `32ed4a07`, with the system's libraries: a WebP image (libwebp), an animated AVIF (dav1d, through CrabbyAvif), an AV1 WebM video playing (dav1d), its frame drawn into a canvas and read back, and an Opus WebM decoded by WebAudio (opus; two channels, 2.73 s). `https://www.google.com/` rendered whole. Chromium offered `gzip, deflate, br, zstd` and Google answered with gzip, so brotli and zstd were not exercised over the network. |
 
 The first three runs passed `--disable-gpu`, `--in-process-gpu` and `--no-sandbox` by hand. The
@@ -73,13 +74,13 @@ stopped the renderer, which showed as a blank page, until V8 lent its sandbox to
 ([how it is ported](#how-it-is-ported)).
 
 Not yet demonstrated, of the milestone: release of shared buffers when a frame or a renderer
-goes away, cleanup after a child crashes, and the x86_64 build.
+goes away, and cleanup after a child crashes. On x86_64 only JPEG decoding has been looked at.
 
 ## How it is ported
 
 The patches are in the chromium port ([how it is ported](../chromium/README.md#how-it-is-ported)
 covers base and Mojo); those after `0015` in [patches/src](../chromium/patches/src), and one in each
-of ANGLE, BoringSSL, Dawn, FFmpeg, libaom, libvpx and WebRTC, are for content. The window system is
+of ANGLE, BoringSSL, Dawn, FFmpeg, libaom, libjpeg-turbo, libvpx and WebRTC, are for content. The window system is
 a native Ozone platform, `ui/ozone/platform/desktopos`, and the rest follows Fuchsia where
 DesktopOS is like it and Linux where it is a Unix:
 

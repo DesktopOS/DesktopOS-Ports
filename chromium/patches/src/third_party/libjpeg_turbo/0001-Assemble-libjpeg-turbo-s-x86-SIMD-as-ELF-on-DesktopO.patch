@@ -1,0 +1,26 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 24 Oct 2026 19:55:21 -0400
+Subject: [PATCH] Assemble libjpeg-turbo's x86 SIMD as ELF on DesktopOS
+
+Without ELF, jsimdext.inc takes its a.out branch and prefixes every
+symbol with an underscore, so the C side's jsimd_* calls and the
+jconst_* tables went unresolved at link.
+---
+ BUILD.gn | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index b423384..bb53b81 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -162,7 +162,8 @@ if (current_cpu == "x86" || current_cpu == "x64") {
+       }
+     } else if (is_mac || is_ios) {
+       defines += [ "MACHO" ]
+-    } else if (is_linux || is_android || is_fuchsia || is_chromeos) {
++    } else if (is_linux || is_android || is_fuchsia || is_chromeos ||
++               is_desktopos) {
+       defines += [ "ELF" ]
+     }
+   }
