@@ -1,0 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 26 Oct 2026 02:26:35 -0400
+Subject: [PATCH 34/36] Translate DesktopOS's target OS in gnrt
+
+The known target triples include DesktopOS's, so gnrt's generated
+RustTargetOs has a variant for it, which needs its GN condition,
+is_desktopos.
+---
+ tools/crates/gnrt/lib/condition.rs | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/tools/crates/gnrt/lib/condition.rs b/tools/crates/gnrt/lib/condition.rs
+index 60641c0b7d..128c1c3e09 100644
+--- a/tools/crates/gnrt/lib/condition.rs
++++ b/tools/crates/gnrt/lib/condition.rs
+@@ -262,6 +262,7 @@ mod format_as_gn_expr {
+         let rust_os = (*rust_triple).into();
+         match rust_os {
+             RustTargetOs::Android => "is_android",
++            RustTargetOs::Desktopos => "is_desktopos",
+             RustTargetOs::Fuchsia => "is_fuchsia",
+             RustTargetOs::Linux => "(is_linux || is_chromeos)",
+             RustTargetOs::Macos => "is_mac",

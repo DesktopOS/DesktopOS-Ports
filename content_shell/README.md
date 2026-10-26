@@ -86,7 +86,7 @@ goes away, and cleanup after a child crashes. On x86_64 only JPEG decoding has b
 ## How it is ported
 
 The patches are in the chromium port ([how it is ported](../chromium/README.md#how-it-is-ported)
-covers base and Mojo); those after `0015` in [patches/src](../chromium/patches/src), and one in each
+covers base and Mojo); those from `0016` to `0033` in [patches/src](../chromium/patches/src), and one in each
 of ANGLE, BoringSSL, Dawn, FFmpeg, libaom, libjpeg-turbo, libvpx and WebRTC, are for content. The window system is
 a native Ozone platform, `ui/ozone/platform/desktopos`, and the rest follows Fuchsia where
 DesktopOS is like it and Linux where it is a Unix:
@@ -136,9 +136,10 @@ DesktopOS is like it and Linux where it is a Unix:
   PartitionAlloc commits and frees with `mprotect`, `madvise` and `mmap`; V8 lends each reservation
   it makes to the C library, through a handle without `kExecute` for the sandbox, so those calls
   reach it ([lent reservations](../../DesktopOS/library/README.md#the-c-library)).
-- **Rust.** Chromium calls some Rust code through Crubit, which needs Chromium's own Rust
-  toolchain, where the port builds with the SDK's. Those callers take C++ paths
-  ([below](#limitations)).
+- **Rust.** Chromium calls Rust through Crubit's bindings, which the port builds with the SDK's
+  Rust ([Rust](../chromium/README.md#rust)). On 2026-10-26, on aarch64 built against the SDK of
+  DesktopOS `8f2aa3c6`, a page that loaded fonts through `FontFace`, which Blink checks in Rust,
+  loaded Arimo and rejected a copy with all but its first 200 bytes randomized.
 
 ## Limitations
 
@@ -147,9 +148,6 @@ DesktopOS is like it and Linux where it is a Unix:
   nothing asks for yet.
 - **No GPU.** Viz draws in software in the browser process; there is no GPU process, and WebGL and
   WebGPU are unavailable.
-- **No Crubit.** Web Bundles fail to parse, fonts with Incremental Font Transfer patch maps are
-  not patched, and CBOR is parsed in C++. Building with Chromium's Rust toolchain, with a standard
-  library built from source, would bring these back; the port has not tried it.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.

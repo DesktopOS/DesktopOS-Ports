@@ -50,10 +50,12 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
   clang predefines for C++ on Linux and mlibc needs for its extensions, and asks for an 8 MiB
   main-thread stack with `-z stack-size`, as Fuchsia's config does. DesktopOS programs use the SDK's
   libc++ with Chromium's extensive hardening, its compiler-rt, and no Chromium clang plugins.
-  Rust takes the SDK's rustc and prebuilt standard library through `rust_sysroot_absolute`, which
-  needed: the DesktopOS triples among the known ones, no `profiler_builtins`, no `rustfmt` for
-  bindgen's output, no check against Chromium's pinned Rust, and no function merging in the
-  allocator shim, whose empty weak functions Mach-O would otherwise make local. The clang-24
+  Rust takes the SDK's rustc through `rust_sysroot_absolute` and compiles the standard library
+  from its source, as Chromium does ([Rust](../chromium/README.md#rust)), which needed: the
+  DesktopOS triples among the known ones, no `profiler_builtins`, no `rustfmt` for bindgen's
+  output, no check against Chromium's pinned Rust, and no function merging in the allocator shim,
+  whose empty weak functions Mach-O would otherwise make local. On 2026-10-26, on aarch64, `d8`
+  built that way printed a `Temporal.PlainDate` sum, which V8 computes in Rust. The clang-24
   warning `-Wno-stringop-overread` is left out.
 - **V8, `v8`.** `V8_OS_DESKTOPOS` in `v8config.h` and `src/base/platform/platform-desktopos.cc`,
   modeled on `platform-fuchsia.cc`: memory is placed in reservations with `vmarReserve`,

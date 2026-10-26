@@ -675,7 +675,10 @@ class Port:
         """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/<port>-<arch>, and returns
         that directory. The desktopos toolchain the port's patches add to Chromium's build/ compiles with the SDK's
         clang against the SDK as sysroot. Host tools build with the checkout's own clang, as for any Mac build,
-        and Rust everywhere with the SDK's rustc and its prebuilt standard library. `args` are the recipe's own
+        and Rust everywhere with the SDK's rustc. Where the checkout has Crubit, the standard library is compiled
+        from the SDK's source for everything but the host's build tools, which take the prebuilt one, and Chromium
+        calls Rust through Crubit, which this builds first (crubit()); elsewhere, the prebuilt standard library is
+        used throughout. `args` are the recipe's own
         GN arguments. `labels`, when given, are the only targets GN defines, with what they depend on, in place of
         everything the tree's root BUILD.gn names, much of which does not build for DesktopOS yet."""
         description = self.sdk.description
@@ -701,8 +704,10 @@ class Port:
             # Every header a compile reads in its depfile, the sysroot's too, so that Ninja recompiles what reads an
             # SDK header a new export changed, and only that.
             "system_headers_in_deps": True,
-            **(args or {}),
         }
+        if (self.source / CRUBIT_SOURCE).is_dir():
+            values.update(rust_std_from_source=True, crubit_root=str(self.crubit()))
+        values.update(args or {})
         # Every compile through ccache when it is installed, which also turns off precompiled headers. ccache cannot
         # cache a compile that uses Clang modules, which the build machine's tools use with Chromium's libc++, so
         # those are off.

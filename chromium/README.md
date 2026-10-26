@@ -183,24 +183,16 @@ Four choices shape the whole checkout:
 
 - **The SDK's libc++** keeps its default, stable ABI, where Chromium's uses version 2. Code that
   takes `std::string_view`'s iterators for `std::string`'s, or a `std::vector<bool>`'s elements
-  for `bool`s, is patched (`0018`).
-- **The SDK's Rust** compiles Chromium's Rust, but the build does not use Crubit yet. Chromium 156
-  calls Rust from C++ through Crubit's generated bindings in CBOR, Web Bundles and Blink's font
-  checks. Crubit's `cc_bindings_from_rs` links rustc's own libraries, so it has to be built with
-  the compiler that compiles the crates: `ports.py` builds it from the checkout's copy with the
-  SDK's rustc and its `rustc-dev` into `build/crubit` (`Port.crubit`), with a fix for Rust
-  releases in [patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit).
-  Chromium's build calls Crubit only with its own Rust toolchain and a standard library it
-  compiles itself, so the patches add `ENABLE_CPP_API_FROM_RUST`
-  (`//build/rust:cpp_api_from_rust_buildflags`), false with any other toolchain, and C++ paths
-  for those callers (`0017`); [content_shell](../content_shell/README.md#limitations) lists what
-  that leaves out. Rust's `libc` crate is built from the SDK's release of it, which has DesktopOS's
-  module, rather than Chromium's vendored copy (`0024`).
+  for `bool`s, is patched (`0017`).
+- **The SDK's Rust** compiles all of Chromium's Rust, which C++ calls through Crubit's generated
+  bindings in CBOR, Web Bundles and Blink's font checks (see [Rust](#rust)). Rust's `libc` crate
+  is built from the SDK's release of it, which has DesktopOS's module, rather than Chromium's
+  vendored copy (`0023`).
 - **aarch64's extension checks** in zlib, BoringSSL, libvpx and libaom read the auxiliary vector
   as on Linux, since the kernel gives `AT_HWCAP` and `AT_HWCAP2` in Linux's encoding.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are DesktopOS system libraries,
   which the SDK exports with their upstream pkg-config packages, so Chromium links those rather
-  than building its own copies, as Linux distributions build it (`0028`). `use_system_zstd` and
+  than building its own copies, as Linux distributions build it (`0027`). `use_system_zstd` and
   its four siblings, true for the DesktopOS target, make each library's `BUILD.gn` define the
   targets `//build/linux/unbundle` has for it, over the SDK's package, which `pkg_config` finds
   through the SDK's `desktop-pkg-config`. Host tools keep Chromium's copies. The versions are the
@@ -209,6 +201,42 @@ Four choices shape the whole checkout:
 
 The content layer and the native Ozone platform are described with the
 [content_shell](../content_shell/README.md#how-it-is-ported) port.
+
+### Rust
+
+Chromium builds its Rust with the SDK's toolchain (`rust_sysroot_absolute`), as it would with
+its own, apart from these:
+
+- **Crubit.** C++ calls Rust through bindings Crubit's `cc_bindings_from_rs` generates. It links
+  rustc's own libraries, so it is built with the compiler that compiles the crates: `ports.py`
+  builds it with the SDK's rustc and its `rustc-dev`
+  ([For Chromium](../../DesktopOS/toolchain/README.md#for-chromium)) from the checkout's copy,
+  `third_party/rust-toolchain-intermediate/crubit` at the revision Chromium builds it from, into
+  `build/crubit` (`Port.crubit`), again whenever the SDK's Rust or Crubit changes. Crubit picks
+  between rustc's API versions by the compiler's commit date, and a release reports the date it
+  was released rather than the date its code is from, so one import is chosen by whether the trait
+  is there instead ([patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit)).
+  The build finds it through `crubit_root`, which `ports.py` sets, and runs no rustfmt over its
+  output, since the SDK has none (`0036`).
+- **The standard library** is compiled from the SDK's source with `//build/rust/std/rules`, for
+  everything but the build machine's build tools, which take the SDK's prebuilt one, as with
+  Chromium's toolchain (`rust_std_from_source`, `0035`). Crubit needs this, since it generates
+  bindings to `core`, `alloc` and `std` themselves. The rules are generated from the SDK's
+  library, with its libc crate, by [std_rules.py](std_rules.py), which runs Chromium's gnrt as
+  `tools/rust/gnrt_stdlib.py` does and names the files under `$rust_sysroot`. Run it after moving
+  the SDK's Rust, with the checkout on its `desktopos` branch, and commit what it writes into
+  `0035`. It needs gnrt to know DesktopOS (`0034`), and a download of the release's own `rustc`,
+  since gnrt asks rustc about every target Chromium knows and the SDK's has LLVM's AArch64 and x86
+  backends only.
+
+On 2026-10-26, on aarch64 built against the SDK of DesktopOS `8f2aa3c6`, the 117 tests
+`base_unittests '--gtest_filter=*Rust*:*rust*:JSONReaderTest*:*JsonReader*:*JSONParser*'` runs
+passed, base's Rust tests and its test of Crubit's bindings (`RustCcBindingsFromRs`) among them.
+
+Every Rust port of this checkout builds this way, V8's `d8` among them, though only Chromium's
+code calls Crubit. Updating Chromium means updating Crubit with it (the revision in
+`tools/rust/update_rust.py`, in [port.py](port.py)), and Chromium may use Rust features newer
+than the SDK's release has.
 
 ## Target and approach
 
@@ -300,9 +328,9 @@ Settled on 2026-10-21. The checks behind them were run on the 10-core, 16 GB App
   this machine, which had 12 to 31 GB free of 460 GB during the checks: enough for V8, not for
   Chromium.
 - **Compilers: the tree's clang and Rust**, through `clang_base_path` and
-  `rust_sysroot_absolute`, with `clang_use_chrome_plugins = false`, so Rust's standard library
-  is the toolchain's prebuilt one rather than one Chromium builds. Checked with LLVM 23.1.3 and
-  Rust 1.99.0:
+  `rust_sysroot_absolute`, with `clang_use_chrome_plugins = false` ([Rust](#rust) is how the
+  build uses the SDK's Rust now). Checked with LLVM 23.1.3 and Rust 1.99.0, with the toolchain's
+  prebuilt standard library:
   - Clang built the same `d8` in 23 min 57 s. The only incompatibility was one warning flag
     clang 23 does not know, `-Wno-stringop-overread` (in `build/config/compiler/BUILD.gn` and
     V8's `BUILD.gn`), fatal under `-Werror`. Chromium beyond V8 may pass more.

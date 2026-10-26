@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:47:52 -0400
-Subject: [PATCH 21/34] Port Blink's fonts and theme to DesktopOS
+Subject: [PATCH 20/36] Port Blink's fonts and theme to DesktopOS
 
 Skia finds fonts with the OS's own font manager, compiled against this
 Skia from the source the SDK exports in share/skia: the person's fonts
@@ -118,10 +118,10 @@ index 7220f56eec..78a138d50d 100644
  }
  
 diff --git a/third_party/blink/renderer/platform/BUILD.gn b/third_party/blink/renderer/platform/BUILD.gn
-index b8484d6cd9..952095412d 100644
+index 6101076273..1fd941fb00 100644
 --- a/third_party/blink/renderer/platform/BUILD.gn
 +++ b/third_party/blink/renderer/platform/BUILD.gn
-@@ -1970,7 +1970,8 @@ component("platform") {
+@@ -1962,7 +1962,8 @@ component("platform") {
      deps += [ "//third_party/blink/renderer/platform/widget/compositing/android_webview" ]
    }
  
@@ -131,7 +131,7 @@ index b8484d6cd9..952095412d 100644
      sources += [ "fonts/fuchsia/font_cache_fuchsia.cc" ]
    }
  
-@@ -2101,8 +2102,9 @@ static_library("test_support") {
+@@ -2093,8 +2094,9 @@ static_library("test_support") {
      "widget/compositing/test/stub_widget_base_client.h",
    ]
  
