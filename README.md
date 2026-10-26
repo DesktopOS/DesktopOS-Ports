@@ -226,11 +226,14 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [v8](v8/port.p
   a group of them in the build directory and points `gn gen --root-target` at it. It writes
   `args.gn` with `target_os = "desktopos"`, the SDK, the SDK's toolchain, and the toolchain's
   Rust, bindgen and libclang, then the recipe's own arguments, and runs `gn gen` when they change
-  and the checkout's own Ninja. A new SDK export runs `gn clean` first, recording the SDK before
-  the build runs, so a build that stops partway carries on from where it got to. With ccache
+  and the checkout's own Ninja, with one compile per 2 GiB of memory past 4 GiB (no more than
+  there are processors). Depfiles name the sysroot's headers too (`system_headers_in_deps`), so
+  a new SDK export recompiles only what reads a header it changed; nothing names the SDK's
+  libraries, so the export also removes what the `desktopos` toolchain linked, for Ninja to link
+  again. The SDK is recorded before the build runs, so a build that stops partway carries on
+  from where it got to. With ccache
   installed, every compile goes through it (`cc_wrapper`), with the cache in `build/ccache`,
-  shared by every gclient port, build directory and architecture. Builds that start over, as
-  for a new SDK, then compile only what changed. Clang modules, which ccache cannot cache, are off
+  shared by every gclient port, build directory and architecture. Clang modules, which ccache cannot cache, are off
   for the build machine's tools then, as are precompiled headers, which Chromium turns off itself.
   The `desktopos` toolchain
   the patches add to Chromium's `build/` compiles and links with the SDK's clang against the SDK

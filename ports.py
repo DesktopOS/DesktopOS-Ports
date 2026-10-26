@@ -694,11 +694,14 @@ class Port:
             "removed_rust_stdlib_libs": ["profiler_builtins"],
             "use_remoteexec": False,
             "use_siso": False,
+            # Every header a compile reads in its depfile, the sysroot's too, so that Ninja recompiles what reads an
+            # SDK header a new export changed, and only that.
+            "system_headers_in_deps": True,
             **(args or {}),
         }
-        # Every compile through ccache when it is installed, which also turns off precompiled headers. A build that
-        # starts over, as one does for a new SDK, then recompiles only what changed. ccache cannot cache a compile
-        # that uses Clang modules, which the build machine's tools use with Chromium's libc++, so those are off.
+        # Every compile through ccache when it is installed, which also turns off precompiled headers. ccache cannot
+        # cache a compile that uses Clang modules, which the build machine's tools use with Chromium's libc++, so
+        # those are off.
         ccache = shutil.which("ccache") or shutil.which("ccache", path="/opt/homebrew/bin:/usr/local/bin")
         if ccache:
             values["cc_wrapper"] = ccache
@@ -737,14 +740,12 @@ class Port:
         except (OSError, ValueError):
             previous = {}
         current = {"sdk": str(self.sdk.path), "fingerprint": self.sdk.fingerprint()}
-        # A new export starts the build over: nothing in GN's graph tracks the base libraries every link takes.
-        if previous != current and (self.build / "build.ninja").is_file():
-            run(["gn", "clean", self.build], cwd=self.source, env=environment)
+        built = (self.build / "build.ninja").is_file()
         self.build.mkdir(parents=True, exist_ok=True)
         command = ["gn", "gen", self.build]
         if labels:
             # The root GN starts from: a group of the labels, in a build file the build directory holds. Written
-            # before every build, since gn clean removes it and Ninja runs GN again from it.
+            # before every build, since Ninja runs GN again from it.
             root = self.build / "ports-root"
             root.mkdir(exist_ok=True)
             deps = "".join(f"    {json.dumps(label)},\n" for label in labels)
@@ -757,10 +758,17 @@ class Port:
         if not arguments.is_file() or arguments.read_text() != text or not (self.build / "build.ninja").is_file():
             arguments.write_text(text)
             run(command, cwd=self.source, env=environment)
-        # Recorded before building, so a build that stops partway carries on from where it got to rather than
-        # being cleaned again.
-        marker.write_text(json.dumps(current))
         ninja = [self.source / "third_party" / "ninja" / "ninja", "-C", self.build, "-j", str(compile_jobs())]
+        # Nothing in GN's graph names the SDK's libraries, which every DesktopOS link takes, so a new export removes
+        # what the DesktopOS toolchain links, for Ninja to link again. The build machine's tools take nothing from
+        # the SDK, and their rules carry their toolchain's name.
+        if built and previous != current:
+            for rule in ("link", "solink", "solink_module", "rust_bin", "rust_cdylib", "rust_dylib"):
+                listing = run([*ninja, "-t", "targets", "rule", rule], capture_output=True, text=True).stdout
+                for output in listing.split():
+                    (self.build / output).unlink(missing_ok=True)
+        # Recorded before building, so a build that stops partway carries on from where it got to.
+        marker.write_text(json.dumps(current))
         run([*ninja, *targets], env=environment)
         return self.build
 
