@@ -146,6 +146,14 @@ def patched(name: str, module: ModuleType) -> Path:
     return copy
 
 
+def compile_jobs() -> int:
+    """How many compiles a GN build runs at once: one per 2 GiB of memory past 4 GiB kept for everything else,
+    and no more than there are processors. Chromium's largest compiles take 1-2 GiB each, and Ninja's default of
+    a few more jobs than processors left a 16 GiB Mac compressing and swapping memory for most of a build."""
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    return max(1, min(os.cpu_count() or 1, (memory - (4 << 30)) // (2 << 30)))
+
+
 def depot_tools() -> dict[str, str]:
     """The environment gclient, GN and the Chromium build scripts run in: depot_tools first on PATH, at
     DEPOT_TOOLS_REVISION, cloned without history the first time, with updates and metrics off."""
@@ -752,7 +760,8 @@ class Port:
         # Recorded before building, so a build that stops partway carries on from where it got to rather than
         # being cleaned again.
         marker.write_text(json.dumps(current))
-        run([self.source / "third_party" / "ninja" / "ninja", "-C", self.build, *targets], env=environment)
+        ninja = [self.source / "third_party" / "ninja" / "ninja", "-C", self.build, "-j", str(compile_jobs())]
+        run([*ninja, *targets], env=environment)
         return self.build
 
     def split(self, program: str) -> str:
