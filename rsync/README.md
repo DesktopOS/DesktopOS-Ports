@@ -31,33 +31,30 @@ the SDK's compiler, and `_GNU_SOURCE`, which `config.h` asks for on Linux, whose
 resemble. zlib comes from the SDK. For a QEMU run, with the machine stopped, `./ports.py install
 rsync` puts the bundle in the production build's data volume as `/User/Apps/rsync`.
 
-Seven [patches](patches) change openrsync:
+Six [patches](patches) change openrsync:
 
 - [Headers](patches/0001-Build-where-the-C-library-has-no-fts-or-resolver-hea.patch): `<fts.h>`
   only where configure found it, since its replacement is in `config.h`, and no `<resolv.h>` or
   `<arpa/nameser.h>`, which the C library does not have and nothing uses.
-- [A descriptor for each direction](patches/0002-Talk-to-the-server-through-a-descriptor-for-each-dir.patch):
-  `rsync_client()` and `rsync_socket()` read from the server and write to it on separate
-  descriptors, as the sender and receiver already do.
-- [Starting the other side](patches/0003-Start-the-remote-shell-or-local-server-with-posix_sp.patch):
+- [Starting the other side](patches/0002-Start-the-remote-shell-or-local-server-with-posix_sp.patch):
   on DesktopOS, `main()` starts the remote shell, or for a local transfer the server, with
-  `posix_spawnp`, and gives it two pipes as its standard input and output. A socket pair, as
-  upstream uses, would be served to the child from this process, which cannot tell it when there
-  is something to read ([spawn](../../DesktopOS/library/README.md#the-c-library)), and the
-  transfer stalls. The local server is this program, by the path in `AT_EXECFN`, unless
-  `--rsync-path` names another; a remote one is `rsync` on the remote host's `PATH`.
-- [`--checksum` when sending a directory](patches/0004-Treat-a-hashed-file-as-hashed-when-sending-a-directo.patch),
+  `posix_spawnp`, giving it its end of upstream's socket pair as its standard input and output,
+  which the child then reads, writes and polls itself
+  ([spawn.h](../../DesktopOS/user-include/base/spawn.h)). The local server is this program, by the
+  path in `AT_EXECFN`, unless `--rsync-path` names another; a remote one is `rsync` on the remote
+  host's `PATH`.
+- [`--checksum` when sending a directory](patches/0003-Treat-a-hashed-file-as-hashed-when-sending-a-directo.patch),
   an upstream bug: a file hashed successfully was taken for one that failed, so every file failed
   with `hash_file_by_path: Success`.
-- [The rolling checksum](patches/0005-Roll-the-fast-hash-over-signed-bytes-as-hash_fast-co.patch),
+- [The rolling checksum](patches/0004-Roll-the-fast-hash-over-signed-bytes-as-hash_fast-co.patch),
   an upstream bug: it rolled over plain `char`, which is unsigned on aarch64, while the block sums
   it is compared with are taken over `signed char`. On aarch64 no block was found away from its
   old offset, so everything after the first change in a file was sent whole.
-- [Acknowledgements](patches/0006-Acknowledge-received-files-only-where-writes-are-mul.patch), an
+- [Acknowledgements](patches/0005-Acknowledge-received-files-only-where-writes-are-mul.patch), an
   upstream bug: a client receiving files sent each file's success as a tagged message on writes
   that are not multiplexed, so every pull through a remote shell ended in an assertion (exit 134)
   after writing the files.
-- [Modes](patches/0007-Send-modes-with-the-umask-applied-on-DesktopOS.patch): on DesktopOS the
+- [Modes](patches/0006-Send-modes-with-the-umask-applied-on-DesktopOS.patch): on DesktopOS the
   sender applies its umask (022) to the modes it sends, since `stat` reports 0777 for anything
   writable.
 
@@ -97,8 +94,21 @@ command run without arguments from the launcher would only print its usage.
 
 ## Testing
 
-On 2026-10-24, against SDKs and production builds of OS commit `7d9ad183`: `./ports.py test rsync
---arch all` passed. It builds the port; there are no host checks, since upstream's tests are shell
+On 2026-10-26, against SDKs and the aarch64 production build of OS commit `68ba2a1c`: `./ports.py
+test rsync --arch all` passed. In QEMU on macOS, aarch64 under HVF, started from `qemu-command.txt`
+with `-display none` and driven over QMP, a zsh script (not committed) was run from Terminal, and
+all of these exited 0 with the copies comparing equal to the source with `toybox cmp`:
+
+- A local `-av` copy of a tree holding an 8 MiB file, then `-aI --no-whole-file --stats` after
+  64 KiB of that file was rewritten: 66,792 bytes unmatched, the rest matched.
+- A push and a `-c` pull through a stand-in remote shell (`-e "zsh script"`, the script running
+  the command it is given, with `--rsync-path` naming the bundle).
+- A push and a pull over real ssh to the Mac, through an sshd for the run on its loopback (as
+  `tools/run.py` provides for the suite's `useSsh`), with the Mac's `/usr/bin/rsync` as the server.
+
+On 2026-10-24, against SDKs and production builds of OS commit `7d9ad183`, with the other side
+started on two pipes rather than the socket pair: `./ports.py test rsync --arch all` passed. It
+builds the port; there are no host checks, since upstream's tests are shell
 scripts that run a reference rsync. In QEMU 11.1.2 on macOS 27.0.1, started from
 `qemu-command.txt` with `-display none` and driven over QMP, a zsh script in `/Home` (not
 committed) was run from Terminal with its output in a file, read back from `Data.img` with

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 21:23:57 -0400
-Subject: [PATCH 1/7] Build where the C library has no fts or resolver headers
+Subject: [PATCH 1/6] Build where the C library has no fts or resolver headers
 
 configure's fts(3) replacement is in config.h, so <fts.h> is included
 only where configure found it, and strmode.c includes config.h first, as

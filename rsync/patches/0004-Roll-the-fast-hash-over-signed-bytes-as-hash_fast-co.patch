@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 22:30:18 -0400
-Subject: [PATCH 5/7] Roll the fast hash over signed bytes, as hash_fast()
+Subject: [PATCH 4/6] Roll the fast hash over signed bytes, as hash_fast()
  computes it
 
 hash_fast() sums the block's bytes as signed char, as rsync does, but

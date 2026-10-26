@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 23:05:14 -0400
-Subject: [PATCH 7/7] Send modes with the umask applied on DesktopOS
+Subject: [PATCH 6/6] Send modes with the umask applied on DesktopOS
 
 DesktopOS has no permissions, so stat reports what anyone may do, 0777
 for a writable file or directory. Sent as they are, rsync -a from there
