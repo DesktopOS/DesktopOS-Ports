@@ -50,6 +50,10 @@ GCLIENT_UPSTREAM = "ports-upstream"
 GCLIENT_BRANCH = "desktopos"
 # The compiler cache GN builds use when ccache is installed, shared by every port and architecture.
 CCACHE = ROOT / "build" / "ccache"
+# Crubit, which generates the C++ bindings to Rust that Chromium calls Rust through, where a Chromium checkout has it
+# when its recipe adds it, and build/crubit, where it is built for the build machine with the SDK's Rust.
+CRUBIT_SOURCE = Path("third_party") / "rust-toolchain-intermediate" / "crubit"
+CRUBIT = ROOT / "build" / "crubit"
 
 
 def fail(message: str) -> None:
@@ -771,6 +775,89 @@ class Port:
         marker.write_text(json.dumps(current))
         run([*ninja, *targets], env=environment)
         return self.build
+
+    def crubit(self) -> Path:
+        """Builds Crubit's cc_bindings_from_rs from the checkout's copy, for the build machine, and returns
+        build/crubit, which is laid out as Chromium's Rust toolchain package holds Crubit: the program in bin/ and
+        the support library its bindings include in lib/third_party/crubit. The program is a compiler driver: it
+        links the SDK's rustc libraries (rustc-dev), so it is built with the SDK's rustc and runs the SDK's
+        librustc_driver, and it is built again whenever the SDK's Rust or Crubit's source changes. Its crates.io
+        dependencies are vendored from Crubit's Cargo.lock into build/crates/crubit, and the build is offline."""
+        source = self.source / CRUBIT_SOURCE
+        rust = self.sdk.description["rust"]
+        sysroot = Path(rust["rustc"]).parent.parent
+        current = {"rust": rust["identity"], "crubit": git_output(source, "rev-parse", "HEAD")}
+        marker = CRUBIT / "ports-crubit.json"
+        program = CRUBIT / "bin" / "cc_bindings_from_rs"
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if previous == current and program.is_file():
+            return CRUBIT
+
+        crates = ROOT / "build" / "crates" / "crubit"
+        shutil.rmtree(crates, ignore_errors=True)
+        run(
+            [
+                rust["cargo"],
+                "vendor",
+                "--locked",
+                "--versioned-dirs",
+                "--quiet",
+                "--manifest-path",
+                source / "Cargo.toml",
+                crates,
+            ],
+            stdout=subprocess.DEVNULL,
+        )
+        target = CRUBIT / "target"
+        if previous != current:
+            # Cargo knows the compiler only by its version, which a rebuilt rustc keeps.
+            shutil.rmtree(target, ignore_errors=True)
+        environment = dict(
+            os.environ,
+            RUSTC=rust["rustc"],
+            # Crubit uses rustc's unstable internals and features, which a release compiler gives only with this.
+            RUSTC_BOOTSTRAP="1",
+            # The program finds librustc_driver in the SDK's Rust, which it is not installed beside.
+            RUSTFLAGS=f"-Zosx-rpath-install-name -Clink-args=-Wl,-rpath,{sysroot / 'lib'}",
+        )
+        run(
+            [
+                rust["cargo"],
+                "build",
+                "--release",
+                "--locked",
+                "--offline",
+                "--package",
+                "cc_bindings_from_rs",
+                "--bin",
+                "cc_bindings_from_rs",
+                "--manifest-path",
+                source / "Cargo.toml",
+                "--target-dir",
+                target,
+                "--config",
+                'source.crates-io.replace-with = "ports"',
+                "--config",
+                f"source.ports.directory = {json.dumps(str(crates))}",
+            ],
+            env=environment,
+        )
+        program.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target / "release" / program.name, program)
+        # Where Chromium's bindings include the support library from, as third_party/crubit/support/...
+        support = CRUBIT / "lib" / "third_party" / "crubit"
+        shutil.rmtree(support, ignore_errors=True)
+        support.mkdir(parents=True)
+        for item in ("BUILD.gn", "LICENSE", "crubit.gni", "support"):
+            if (source / item).is_dir():
+                shutil.copytree(source / item, support / item)
+            else:
+                shutil.copy2(source / item, support / item)
+        marker.write_text(json.dumps(current))
+        return CRUBIT
 
     def split(self, program: str) -> str:
         """Copies `program`, a file in the build directory that its own build linked, to split/ in the build

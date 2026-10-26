@@ -24,6 +24,15 @@ GCLIENT = {
         "src/third_party/webpagereplay",
         "src/tools/perf/*",
     ],
+    # Crubit, which Chromium's own Rust toolchain package carries built and DEPS does not name, at the revision
+    # Chromium builds it from (CRUBIT_REVISION in tools/rust/update_rust.py). ports.py builds it with the SDK's
+    # Rust (Port.crubit).
+    "custom_deps": {
+        "src/third_party/rust-toolchain-intermediate/crubit": (
+            "https://chromium.googlesource.com/external/github.com/google/crubit"
+            "@a355b02da81bc9f350925c73ec0322ce4d5140f1"
+        ),
+    },
     # The DEPS hooks that run; every other one is left out. The last three write the version headers the GPU
     # lists, Skia and Dawn include.
     "hooks": ["lastchange", "gpu_lists_version", "lastchange_skia", "lastchange_dawn"],

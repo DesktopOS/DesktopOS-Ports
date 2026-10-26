@@ -25,7 +25,9 @@ the same port, adding Node.js and its main-process APIs; it is covered
 `build/gclient/chromium` holds the whole `chromium/src` tree without history and every
 dependency its DEPS pins, less what `exclude` in [port.py](port.py) leaves out: the Rust and
 Swift toolchains (the SDK's Rust replaces Chromium's), prebuilt Google programs, and benchmark
-suites and their data. Of the hooks only `lastchange` and the three that write the GPU lists',
+suites and their data. It adds Crubit, which Chromium's Rust toolchain carries built, at the
+revision Chromium builds it from, in `third_party/rust-toolchain-intermediate/crubit`. Of the
+hooks only `lastchange` and the three that write the GPU lists',
 Skia's and Dawn's version headers run (`hooks` in [port.py](port.py)). On 2026-10-22 that came to about
 23 GB, 1.4 GB of it the `src` repository's history-free objects.
 
@@ -182,9 +184,14 @@ Four choices shape the whole checkout:
 - **The SDK's libc++** keeps its default, stable ABI, where Chromium's uses version 2. Code that
   takes `std::string_view`'s iterators for `std::string`'s, or a `std::vector<bool>`'s elements
   for `bool`s, is patched (`0018`).
-- **The SDK's Rust** has no Crubit. Chromium 156 calls Rust from C++ through Crubit's generated
-  bindings in CBOR, Web Bundles and Blink's font checks, which need Chromium's own Rust toolchain
-  and a standard library built from source. The patches add `ENABLE_CPP_API_FROM_RUST`
+- **The SDK's Rust** compiles Chromium's Rust, but the build does not use Crubit yet. Chromium 156
+  calls Rust from C++ through Crubit's generated bindings in CBOR, Web Bundles and Blink's font
+  checks. Crubit's `cc_bindings_from_rs` links rustc's own libraries, so it has to be built with
+  the compiler that compiles the crates: `ports.py` builds it from the checkout's copy with the
+  SDK's rustc and its `rustc-dev` into `build/crubit` (`Port.crubit`), with a fix for Rust
+  releases in [patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit).
+  Chromium's build calls Crubit only with its own Rust toolchain and a standard library it
+  compiles itself, so the patches add `ENABLE_CPP_API_FROM_RUST`
   (`//build/rust:cpp_api_from_rust_buildflags`), false with any other toolchain, and C++ paths
   for those callers (`0017`); [content_shell](../content_shell/README.md#limitations) lists what
   that leaves out. Rust's `libc` crate is built from the SDK's release of it, which has DesktopOS's
