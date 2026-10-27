@@ -10,8 +10,9 @@ BUNDLE = "ContentShell"
 # V8 compiles JavaScript and WebAssembly to machine code.
 JIT = True
 
-# Pages from the network, and a window to show them in.
-USES = ["windows", "network:local", "network:internet"]
+# Pages from the network, a window to show them in, and the statistics service, which statvfs asks
+# for a volume's free space.
+USES = ["windows", "network:local", "network:internet", "stats"]
 
 APPLICATION = {
     "launch": [{"name": "Content Shell", "keywords": ["browser", "web", "chromium"], "icon": "contentshell"}],

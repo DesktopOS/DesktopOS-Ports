@@ -27,7 +27,7 @@ ContentShell/content_shell.pak                   its resources, every pack it bu
 ContentShell/icudtl.dat                          ICU's data
 ContentShell/snapshot_blob.bin                   V8's snapshot
 ContentShell/Libraries/libtest_trace_processor.so  linked by content_shell's web test support
-ContentShell/Manifest.json                       windows, local and internet networks, jit
+ContentShell/Manifest.json                       windows, local and internet networks, stats, jit
 ContentShell/Licenses/Chromium.txt               Chromium's LICENSE
 ```
 
@@ -71,6 +71,7 @@ that logged clicks and wheel events, with every event logged to the console.
 | x86_64, from Terminal | none | Against DesktopOS `19b00bd7`, under QEMU's TCG with the build's Haswell CPU and 4 GB: a local page with baseline, progressive and 4:4:4 JPEGs, decoded by libjpeg-turbo's x86 SIMD, drew all three correctly, and the window's caption and the bar showed Content Shell's icon. |
 | Views shell, from Terminal | none | aarch64, against DesktopOS `7d9ad18349a3`, on 2026-10-25: the toolbar and address field above the page, which showed the page's URL. A link and Back moved between two local pages, enabling and disabling Back and Forward, with the caption following each page's title, and the page took clicks again after Back. A `<select>` list opened below the element, and a click or the arrow keys and Enter picked from it. Right-clicking a text field in the page opened content_shell's context menu (Inspect Element), and right-clicking the address field the field's own menu (Undo, Cut, Copy, Paste, Delete, Select all), both closed by Escape. A URL typed into the address field, after Ctrl+A, loaded with Enter. |
 | Media, and Google, from Terminal | none | Against DesktopOS `32ed4a07`, with the system's libraries: a WebP image (libwebp), an animated AVIF (dav1d, through CrabbyAvif), an AV1 WebM video playing (dav1d), its frame drawn into a canvas and read back, and an Opus WebM decoded by WebAudio (opus; two channels, 2.73 s). `https://www.google.com/` rendered whole. Chromium offered `gzip, deflate, br, zstd` and Google answered with gzip, so brotli and zstd were not exercised over the network. |
+| Statistics, from Terminal | none | aarch64, built against the SDK of DesktopOS `ea509f64` and run in the production images of `f1f9248f` on 2026-10-26: Google rendered, and the Loader started the statistics service for the shell's `statvfs` without refusing it. |
 
 The first three runs passed `--disable-gpu`, `--in-process-gpu` and `--no-sandbox` by hand. The
 last two ran the shell as the launcher does, which sets the first two itself. Without
