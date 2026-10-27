@@ -1,16 +1,16 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 25 Oct 2026 10:10:57 -0400
-Subject: [PATCH 33/38] Keep Chromium's capture in DesktopOS windows
+Subject: [PATCH 31/36] Keep Chromium's capture in DesktopOS windows
 
 A Views widget takes capture on a press and releases it on the release
 only while its platform window reports having it, which a DesktopOS
-window never did. So after a click on a Views control, such as
-content_shell's Back button, Aura kept its capture on the toolbar's
-window, and no later click reached the page. A window now holds
-capture until it releases it, another window takes it, or it stops
-being active; the compositor already sends a press's motion and
-release to the window it began in.
+window never did. So after a click on a Views control, such as a
+toolbar button, Aura kept its capture on the toolbar's window, and no
+later click reached the page. A window now holds capture until it
+releases it, another window takes it, or it stops being active; the
+compositor already sends a press's motion and release to the window it
+began in.
 ---
  .../platform/desktopos/desktopos_window.cc    | 32 +++++++++++++++++--
  1 file changed, 29 insertions(+), 3 deletions(-)

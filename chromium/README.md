@@ -4,10 +4,9 @@ Chromium for DesktopOS: what this port builds today, and the plan for the rest. 
 Chromium's `base_unittests` and `mojo_unittests`, the third milestone of the
 [plan](#proposed-milestones): base and Mojo running on DesktopOS, with Mojo's multi-process tests
 launching children and passing them channels. The [v8](../v8/README.md) port builds `d8`, the
-first, the [content_shell](../content_shell/README.md) port the fourth, and the
-[chrome](../chrome/README.md) port starts on the fifth, all from the same checkout. Each builds for
-aarch64 and x86_64 except chrome, which has been built only for aarch64; aarch64 is the one tested
-first, since QEMU runs it on the Apple silicon Mac's own processor.
+first, and the [chrome](../chrome/README.md) port Chromium's browser, which carries the fourth and
+starts on the fifth, all from the same checkout. Each builds for aarch64 and x86_64; aarch64 is the
+one tested first, since QEMU runs it on the Apple silicon Mac's own processor.
 
 Chromium is 156.0.8078.47 (`chromium/src` at `1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775`),
 checked out with gclient as a [gclient port](../README.md#gclient-ports). From
@@ -193,7 +192,7 @@ Four choices shape the whole checkout:
   as on Linux, since the kernel gives `AT_HWCAP` and `AT_HWCAP2` in Linux's encoding.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are DesktopOS system libraries,
   which the SDK exports with their upstream pkg-config packages, so Chromium links those rather
-  than building its own copies, as Linux distributions build it (`0027`). `use_system_zstd` and
+  than building its own copies, as Linux distributions build it (`0026`). `use_system_zstd` and
   its four siblings, true for the DesktopOS target, make each library's `BUILD.gn` define the
   targets `//build/linux/unbundle` has for it, over the SDK's package, which `pkg_config` finds
   through the SDK's `desktop-pkg-config`. Host tools keep Chromium's copies. The versions are the
@@ -201,7 +200,7 @@ Four choices shape the whole checkout:
   Chromium through the system rather than through a Chromium update.
 
 The content layer and the native Ozone platform are described with the
-[content_shell](../content_shell/README.md#how-it-is-ported) port.
+[chrome](../chrome/README.md#how-it-is-ported) port.
 
 ### Rust
 
@@ -218,15 +217,15 @@ its own, apart from these:
   was released rather than the date its code is from, so one import is chosen by whether the trait
   is there instead ([patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit)).
   The build finds it through `crubit_root`, which `ports.py` sets, and runs no rustfmt over its
-  output, since the SDK has none (`0036`).
+  output, since the SDK has none (`0034`).
 - **The standard library** is compiled from the SDK's source with `//build/rust/std/rules`, for
   everything but the build machine's build tools, which take the SDK's prebuilt one, as with
-  Chromium's toolchain (`rust_std_from_source`, `0035`). Crubit needs this, since it generates
+  Chromium's toolchain (`rust_std_from_source`, `0033`). Crubit needs this, since it generates
   bindings to `core`, `alloc` and `std` themselves. The rules are generated from the SDK's
   library, with its libc crate, by [std_rules.py](std_rules.py), which runs Chromium's gnrt as
   `tools/rust/gnrt_stdlib.py` does and names the files under `$rust_sysroot`. Run it after moving
   the SDK's Rust, with the checkout on its `desktopos` branch, and commit what it writes into
-  `0035`. It needs gnrt to know DesktopOS (`0034`), and a download of the release's own `rustc`,
+  `0033`. It needs gnrt to know DesktopOS (`0032`), and a download of the release's own `rustc`,
   since gnrt asks rustc about every target Chromium knows and the SDK's has LLVM's AArch64 and x86
   backends only.
 
@@ -248,8 +247,8 @@ compatible just because DesktopOS uses ELF and provides some POSIX APIs.
 
 Three levels of compatibility keep the scope explicit:
 
-1. **Demonstration:** `content_shell` renders a local page in one software-rendered window, with
-   a separate renderer process. A trusted offline test can precede a finished sandbox.
+1. **Demonstration:** Chromium's content layer renders a local page in one software-rendered
+   window, with a separate renderer process. A trusted offline test can precede a finished sandbox.
 2. **Usable browser:** HTTPS, persistent profiles, clipboard and dialogs, multiple windows,
    reliable child processes, renderer isolation and an installation format.
 3. **Broader compatibility:** acceleration, media, accessibility, desktop integrations, Electron,
@@ -439,8 +438,8 @@ Linux's implementation.
 | Files and profiles | Writable desktopfs, cached mappings, shared/private mmap and explicit flushes; files removed while open, byte-range locks, atomic rename between directories and directory watching. [File contracts](../../DesktopOS/services/files.md), [durability](../../DesktopOS/services/storage.md). | Add the metadata and path operations Chromium requires. Validate database journals, WAL/shared-memory coordination, sync ordering and crash recovery before persistent profiles. |
 | Runtime loading | ELF dependency graphs, eager relocations, TLS and constructors support startup and runtime loading. [Loader](../../DesktopOS/library/loader.md). | Prefer a static browser build at first. A component build loads hundreds of shared libraries; validate it against the Loader contract, including late initial-exec TLS. |
 | Networking | TCP and UDP [sockets](../../DesktopOS/services/network.md#sockets) over IPv4 and IPv6 through the lwIP-based network service, a [resolver](../../DesktopOS/services/network.md#name-resolution) for address lookups, and TLS through [OpenSSL](../../DesktopOS/ports/openssl/README.md), on virtio, the laptop's Ethernet and Intel Wi-Fi. [Networking](../../DesktopOS/services/network.md), [drivers](../../DesktopOS/drivers/README.md). | Validate against Chromium's use of nonblocking readiness, loopback, configuration and routing changes, connection lifecycle, IPv6, and TLS trust policy. Later cover proxies, network changes and network policy finer than [reach](../../DesktopOS/services/network.md#reach). |
-| Windows, input and software graphics | The Compositor accepts shared CPU-rendered and [GPU-drawn](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu) buffers, translucent windows, damage, configuration and input, with popups, cursors and a [clipboard](../../DesktopOS/services/windows.md#clipboard) holding several MIME formats; one output. [Window contracts](../../DesktopOS/services/windows.md). | The [native Ozone platform](../content_shell/README.md#how-it-is-ported) has windows, anchored popups for menus, lists and tooltips, a screen that follows the window, software surfaces and key and pointer input. Viz's surface reaches the window only through the browser process's connection, so Viz runs there; a GPU process needs a window connection of its own. Map the clipboard, cursors the Cursors icon set lacks, and the output's size. Extend window state and control, child windows, nested popups, focus and text input: dead keys and input methods are [not implemented](../../DesktopOS/services/windows.md#keyboard-text). Add drag and drop. Stage multi-display support. |
-| Fonts and internationalization | Skia's text stack over FreeType, HarfBuzz and ICU, with installed-font discovery and fallback. [Text](../../DesktopOS/library/text.md). | Chromium's font manager is the OS's own, compiled from the SDK, over `/User/Fonts` and `/Desktop/Fonts`, with aliases for Chromium's default families and fallback by script and language ([content_shell](../content_shell/README.md#how-it-is-ported)). ICU's internationalization library and Chromium's own locale data are installed ([locales](../../DesktopOS/library/locale.md)). Add keyboard layout and composed-text support. The existing font drawing API does not need to become Chromium's text renderer. |
+| Windows, input and software graphics | The Compositor accepts shared CPU-rendered and [GPU-drawn](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu) buffers, translucent windows, damage, configuration and input, with popups, cursors and a [clipboard](../../DesktopOS/services/windows.md#clipboard) holding several MIME formats; one output. [Window contracts](../../DesktopOS/services/windows.md). | The [native Ozone platform](../chrome/README.md#how-it-is-ported) has windows, anchored popups for menus, lists and tooltips, a screen that follows the window, software surfaces and key and pointer input. Viz's surface reaches the window only through the browser process's connection, so Viz runs there; a GPU process needs a window connection of its own. Map the clipboard, cursors the Cursors icon set lacks, and the output's size. Extend window state and control, child windows, nested popups, focus and text input: dead keys and input methods are [not implemented](../../DesktopOS/services/windows.md#keyboard-text). Add drag and drop. Stage multi-display support. |
+| Fonts and internationalization | Skia's text stack over FreeType, HarfBuzz and ICU, with installed-font discovery and fallback. [Text](../../DesktopOS/library/text.md). | Chromium's font manager is the OS's own, compiled from the SDK, over `/User/Fonts` and `/Desktop/Fonts`, with aliases for Chromium's default families and fallback by script and language ([chrome](../chrome/README.md#how-it-is-ported)). ICU's internationalization library and Chromium's own locale data are installed ([locales](../../DesktopOS/library/locale.md)). Add keyboard layout and composed-text support. The existing font drawing API does not need to become Chromium's text renderer. |
 | Security and authority | Kernel handle rights can be reduced on duplication; drivers receive selected grants. A program reaches only the services its manifest declares ([declared use](../../DesktopOS/library/loader.md#declared-use)), and makes executable memory only with `jit`. A [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) gives one process less, the baseline included, from its first instruction, and bounds whatever that process launches, which the suite checks through the Loader. VFS supplies a common root. [Handle rights](../../DesktopOS/kernel/syscall/handle.cpp), [VFS](../../DesktopOS/services/files.md). | Write the renderer, GPU and utility-process policies as restrictions. Add restricted filesystem access, since a restriction can only keep or drop `vfs` as a whole, and brokers for allowed operations. Audit shared-memory permissions, executable mappings and resource abuse. Test that a compromised renderer cannot reacquire broad authority through the registry or device services, or through a service that opens others for it. |
 | Desktop and devices | Native [application menus](../../DesktopOS/services/windows.md#window-menus), [file dialogs](../../DesktopOS/library/ui/files.md#dialogs), application bundles with launcher entries, and an [audio service](../../DesktopOS/services/audio.md) for playback over HD audio. [Services](../../DesktopOS/services), [drivers](../../DesktopOS/drivers/README.md). | Map Chromium's select-file dialogs onto the native ones; add notifications, URL and file launching, secret storage, accessibility and power/session reporting. Audio needs a Chromium backend over the audio service; capture needs recording, input devices and permission controls. Crash reporting has capture ([exceptions](../../DesktopOS/kernel/exceptions.md)); dumps and symbolization are still needed. Printing and device APIs can follow. |
 
@@ -520,11 +519,11 @@ defined; they need not wait for the complete renderer.
 
 | Milestone | Exit evidence |
 |---|---|
-| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. The toolchain and `d8` are done for x86_64, and the toolchain for aarch64, which `content_shell` uses; the inventory is not. |
+| 1. Settle the build | With the [decisions](#decisions-before-the-first-build) made and the release pinned: generate its dependency and feature inventory, add the `desktopos` GN toolchain, and cross-build `d8` against the OS SDK. Record required runtime and compiler adjustments and disabled features. The toolchain and `d8` are done for x86_64, and the toolchain for aarch64, which the browser uses; the inventory is not. |
 | 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#2-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
 | 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. Both run on aarch64 and x86_64, launching their tests in child processes; see [results](#results). |
-| 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. On aarch64 it renders a local page headless and in a window, with input, resize and several processes, in content_shell's Views shell with its toolbar and address field; on x86_64 it has rendered a local page ([results](../content_shell/README.md#results)). Buffer release and crash cleanup are still to do. |
-| 5. A usable browser | Build Chromium's browser, `//chrome:chrome` ([next steps](../chrome/README.md#next-steps)). Add HTTPS and persistent storage, complete renderer confinement, and supply window and desktop integration. Prove profile restart and recovery, and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. On aarch64 it builds with the optional features off and opens a window with a tab strip, the omnibox and the new tab page, and has loaded a page from the internet ([results](../chrome/README.md#results)). |
+| 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. Chromium's browser carries the content layer: on aarch64 and x86_64 it renders pages in a window and takes typing, and on aarch64 runs as eight processes ([results](../chrome/README.md#results)). Buffer release and crash cleanup are still to do. |
+| 5. A usable browser | Build Chromium's browser, `//chrome:chrome` ([next steps](../chrome/README.md#next-steps)). Add HTTPS and persistent storage, complete renderer confinement, and supply window and desktop integration. Prove profile restart and recovery, and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. On aarch64 and x86_64 it builds with the optional features off, opens a window with a tab strip, the omnibox and the new tab page, and has loaded a page from the internet ([results](../chrome/README.md#results)). |
 | 6. Expand and maintain | Media, acceleration, accessibility and other integrations, [Electron](#electron-on-top), release packaging, updates, regression tests and repeatable upstream rebases. |
 
 OS changes use `tools/run.py test aarch64 --headless` and the x86_64 equivalent, with both

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Tue, 27 Oct 2026 13:47:10 -0400
-Subject: [PATCH 37/38] Build //chrome:chrome for DesktopOS
+Subject: [PATCH 35/36] Build //chrome:chrome for DesktopOS
 
 DesktopOS joins //chrome's lists of desktop platforms where it shares
 Linux's behavior: the browser window, the tab strip, profiles, sign-in,
@@ -178,7 +178,7 @@ that declare them, among them the message center's notifications.
  chrome/browser/ui/startup/BUILD.gn            |   4 +-
  .../startup/default_browser_prompt/BUILD.gn   |   2 +-
  chrome/browser/ui/tab_contents/BUILD.gn       |   5 +-
- chrome/browser/ui/tabs/BUILD.gn               |   5 +-
+ chrome/browser/ui/tabs/BUILD.gn               |   9 +-
  chrome/browser/ui/tabs/alert/BUILD.gn         |   3 +-
  .../browser/ui/tabs/saved_tab_groups/BUILD.gn |   2 +-
  chrome/browser/ui/tabs/tab_features.cc        |   2 +-
@@ -327,7 +327,7 @@ that declare them, among them the message center's notifications.
  ui/base/unowned_user_data/BUILD.gn            |   4 +-
  ui/webui/resources/mojo/BUILD.gn              |   2 +-
  ui/webui/webui_features.gni                   |   4 +-
- 308 files changed, 1757 insertions(+), 534 deletions(-)
+ 308 files changed, 1761 insertions(+), 534 deletions(-)
  create mode 100644 chrome/browser/extensions/api/image_writer_private/removable_storage_provider_desktopos.cc
  create mode 100644 chrome/browser/first_run/first_run_internal_desktopos.cc
  create mode 100644 chrome/browser/first_run/upgrade_util_desktopos.cc
@@ -3844,7 +3844,7 @@ index 606da0def2..b0a7fabb1f 100644
        "chrome_web_contents_menu_helper.cc",
        "chrome_web_contents_view_handle_drop.cc",
 diff --git a/chrome/browser/ui/tabs/BUILD.gn b/chrome/browser/ui/tabs/BUILD.gn
-index fa77a93937..0f8289b819 100644
+index fa77a93937..d0614a855d 100644
 --- a/chrome/browser/ui/tabs/BUILD.gn
 +++ b/chrome/browser/ui/tabs/BUILD.gn
 @@ -2,7 +2,8 @@
@@ -3866,6 +3866,17 @@ index fa77a93937..0f8289b819 100644
        sources += [ "inactive_window_mouse_event_controller.cc" ]
      }
  
+@@ -708,6 +709,10 @@ if (!is_android) {
+       ]
+     }
+ 
++    if (is_desktopos) {
++      deps += [ "//chrome/browser/wallet" ]
++    }
++
+     if (is_win) {
+       deps += [
+         "//chrome/browser:font_prewarmer_tab_helper",
 diff --git a/chrome/browser/ui/tabs/alert/BUILD.gn b/chrome/browser/ui/tabs/alert/BUILD.gn
 index 11709b87ed..642d00dc49 100644
 --- a/chrome/browser/ui/tabs/alert/BUILD.gn
@@ -4208,7 +4219,7 @@ index d1973034ee..4febf59491 100644
      public = [ "browser_native_widget_aura.h" ]
 diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc
 new file mode 100644
-index 0000000000..1a4c3733a5
+index 0000000000..d4352e9925
 --- /dev/null
 +++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc
 @@ -0,0 +1,41 @@
@@ -4221,9 +4232,9 @@ index 0000000000..1a4c3733a5
 +
 +namespace {
 +
-+// A browser window is an ordinary window of the Ozone platform, as
-+// content_shell's are. The OS's compositor draws its frame and shows its
-+// menus, so it has no system menu of its own.
++// A browser window is an ordinary window of the Ozone platform. The OS's
++// compositor draws its frame and shows its menus, so it has no system menu of
++// its own.
 +class BrowserDesktopWindowTreeHostDesktopOS
 +    : public BrowserDesktopWindowTreeHost,
 +      public views::DesktopWindowTreeHostPlatform {

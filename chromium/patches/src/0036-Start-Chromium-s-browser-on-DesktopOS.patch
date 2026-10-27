@@ -1,14 +1,14 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Tue, 27 Oct 2026 13:47:58 -0400
-Subject: [PATCH 38/38] Start Chromium's browser on DesktopOS
+Subject: [PATCH 36/36] Start Chromium's browser on DesktopOS
 
 What running //chrome:chrome in the OS found:
 
 - The process singleton's socket directory cannot be checked for mode
   700: DesktopOS has no owners or permission bits.
-- Viz runs in the browser process with the GPU off, as content_shell's
-  does, since only that process reaches the compositor's windows.
+- Viz runs in the browser process with the GPU off, since only that
+  process reaches the compositor's windows.
 - The enterprise shortcuts and enterprise sign-in prefs are registered,
   as on the other desktops whose code DesktopOS builds.
 - The default browser manager exists, so the startup prompt can ask it
@@ -16,28 +16,27 @@ What running //chrome:chrome in the OS found:
 - The compositor draws each window's frame, so the browser draws no
   caption buttons or frame edge of its own.
 ---
- chrome/app/chrome_main_delegate.cc                | 15 +++++++++++++++
- chrome/browser/global_features.cc                 | 13 ++++++++++---
- chrome/browser/global_features.h                  |  8 ++++++--
- chrome/browser/prefs/browser_prefs.cc             | 12 +++++++++---
- chrome/browser/process_singleton_posix.cc         |  3 +++
- chrome/browser/ui/views/chrome_views_delegate.h   |  4 +++-
- .../ui/views/chrome_views_delegate_desktopos.cc   |  6 ++++++
- .../frame/browser_frame_view_factory_views.cc     |  3 ++-
- 8 files changed, 54 insertions(+), 10 deletions(-)
+ chrome/app/chrome_main_delegate.cc                 | 14 ++++++++++++++
+ chrome/browser/global_features.cc                  | 13 ++++++++++---
+ chrome/browser/global_features.h                   |  8 ++++++--
+ chrome/browser/prefs/browser_prefs.cc              | 12 +++++++++---
+ chrome/browser/process_singleton_posix.cc          |  3 +++
+ chrome/browser/ui/views/chrome_views_delegate.h    |  4 +++-
+ .../ui/views/chrome_views_delegate_desktopos.cc    |  6 ++++++
+ .../frame/browser_frame_view_factory_views.cc      |  3 ++-
+ 8 files changed, 53 insertions(+), 10 deletions(-)
 
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
-index 0a6518f4da..759f0804a7 100644
+index 0a6518f4da..b33e8c63f6 100644
 --- a/chrome/app/chrome_main_delegate.cc
 +++ b/chrome/app/chrome_main_delegate.cc
-@@ -1180,6 +1180,21 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+@@ -1180,6 +1180,20 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
    ash::BootTimesRecorder::Get()->SaveChromeMainStats();
  #endif
  
 +#if BUILDFLAG(IS_DESKTOPOS)
 +  // Viz draws in software, into windows only the browser process's connection
-+  // to the compositor reaches, so it runs in that process, as content_shell's
-+  // does.
++  // to the compositor reaches, so it runs in that process.
 +  {
 +    base::CommandLine* browser_command_line =
 +        base::CommandLine::ForCurrentProcess();

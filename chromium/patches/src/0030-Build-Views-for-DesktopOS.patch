@@ -1,16 +1,11 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 25 Oct 2026 09:21:49 -0400
-Subject: [PATCH 31/38] Build Views for DesktopOS, and content_shell's Views
- shell with it
+Subject: [PATCH 30/36] Build Views for DesktopOS
 
 toolkit_views is on for DesktopOS, which builds Views over desktop Aura
 and DesktopWindowTreeHostPlatform as on Fuchsia, with Fuchsia's menu
 configuration and the compositor's external begin-frame adapter.
-content_shell then builds its Views shell, with Back, Forward, Refresh
-and Stop and an address field above the page, in place of the bare Aura
-one, whose DesktopOS changes are no longer built and go back to
-upstream's.
 
 grit takes DesktopOS as its target platform, with is_desktopos in its
 conditions and DesktopOS counted as POSIX, rather than the build
@@ -19,17 +14,15 @@ Linux's and Fuchsia's. DesktopOS has no selection clipboard, so a Views
 text field selecting text writes no selection buffer, which the
 clipboard does not have.
 ---
- build/config/ui.gni                           |  3 ++-
- .../shell/browser/shell_platform_data_aura.cc |  6 +----
- .../browser/shell_platform_delegate_aura.cc   | 23 ++-----------------
- tools/grit/grit/node/base.py                  |  5 +++-
- tools/grit/grit_args.gni                      |  7 ++++--
- ui/base/clipboard/clipboard_non_backed.cc     |  3 ++-
- ui/compositor/BUILD.gn                        |  4 ++--
- ui/strings/app_locale_settings.grd            |  2 +-
- ui/views/BUILD.gn                             |  4 ++--
- ui/views/controls/webview/BUILD.gn            |  2 +-
- 10 files changed, 22 insertions(+), 37 deletions(-)
+ build/config/ui.gni                       | 3 ++-
+ tools/grit/grit/node/base.py              | 5 ++++-
+ tools/grit/grit_args.gni                  | 7 +++++--
+ ui/base/clipboard/clipboard_non_backed.cc | 3 ++-
+ ui/compositor/BUILD.gn                    | 4 ++--
+ ui/strings/app_locale_settings.grd        | 2 +-
+ ui/views/BUILD.gn                         | 4 ++--
+ ui/views/controls/webview/BUILD.gn        | 2 +-
+ 8 files changed, 19 insertions(+), 11 deletions(-)
 
 diff --git a/build/config/ui.gni b/build/config/ui.gni
 index 9a08b8d7e1..d29dd97dba 100644
@@ -45,73 +38,6 @@ index 9a08b8d7e1..d29dd97dba 100644
  
    use_glib = is_linux && !is_castos &&
               # Avoid the need for glib when Android is building things via
-diff --git a/content/shell/browser/shell_platform_data_aura.cc b/content/shell/browser/shell_platform_data_aura.cc
-index 0d1af38cb3..50450e5e2f 100644
---- a/content/shell/browser/shell_platform_data_aura.cc
-+++ b/content/shell/browser/shell_platform_data_aura.cc
-@@ -46,11 +46,7 @@ class FillLayout : public aura::LayoutManager {
-   // aura::LayoutManager:
-   void OnWindowResized() override {
-     // If window bounds were not set previously then resize all children to
--    // match the size of the parent. DesktopOS's compositor sizes the window
--    // itself, so there the children follow every resize.
--#if BUILDFLAG(IS_DESKTOPOS)
--    has_bounds_ = false;
--#endif
-+    // match the size of the parent.
-     if (!has_bounds_) {
-       has_bounds_ = true;
-       for (aura::Window* child : root_->children())
-diff --git a/content/shell/browser/shell_platform_delegate_aura.cc b/content/shell/browser/shell_platform_delegate_aura.cc
-index d8c2235839..907350d598 100644
---- a/content/shell/browser/shell_platform_delegate_aura.cc
-+++ b/content/shell/browser/shell_platform_delegate_aura.cc
-@@ -4,7 +4,6 @@
- 
- #include "content/shell/browser/shell_platform_delegate.h"
- 
--#include "build/build_config.h"
- #include "content/public/browser/render_widget_host_view.h"
- #include "content/public/browser/web_contents.h"
- #include "content/shell/browser/shell.h"
-@@ -13,11 +12,6 @@
- #include "ui/aura/window.h"
- #include "ui/aura/window_event_dispatcher.h"
- 
--#if BUILDFLAG(IS_DESKTOPOS)
--#include "ui/aura/window_tree_host_platform.h"
--#include "ui/platform_window/platform_window.h"
--#endif
--
- namespace content {
- 
- struct ShellPlatformDelegate::ShellData {
-@@ -86,23 +80,10 @@ void ShellPlatformDelegate::SetAddressBarURL(Shell* shell, const GURL& url) {}
- void ShellPlatformDelegate::SetIsLoading(Shell* shell, bool loading) {}
- 
- void ShellPlatformDelegate::SetTitle(Shell* shell,
--                                     const std::u16string& title) {
--#if BUILDFLAG(IS_DESKTOPOS)
--  // The compositor draws the window's frame and shows the title in it.
--  static_cast<aura::WindowTreeHostPlatform*>(platform_->aura->host())
--      ->platform_window()
--      ->SetTitle(title);
--#endif
--}
-+                                     const std::u16string& title) {}
- 
- void ShellPlatformDelegate::MainFrameCreated(Shell* shell,
--                                             RenderFrameHost* main_frame) {
--#if BUILDFLAG(IS_DESKTOPOS)
--  // Keys go to the page from the start, as the Views shell on Linux arranges.
--  // Its view exists once its main frame does.
--  shell->web_contents()->Focus();
--#endif
--}
-+                                             RenderFrameHost* main_frame) {}
- 
- bool ShellPlatformDelegate::DestroyShell(Shell* shell) {
-   return false;  // Shell destroys itself.
 diff --git a/tools/grit/grit/node/base.py b/tools/grit/grit/node/base.py
 index ca272e73b1..13c28c1dc6 100644
 --- a/tools/grit/grit/node/base.py

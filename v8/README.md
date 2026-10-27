@@ -2,8 +2,8 @@
 
 This port builds V8's `d8` shell as the `d8` bundle, the first step of the
 [Chromium port](../chromium/README.md). It builds for aarch64 and x86_64; `d8` has been built and
-run on x86_64 alone, though the aarch64 V8 runs in the [content_shell](../content_shell/README.md)
-port.
+run on x86_64 alone, though the aarch64 V8 runs in the [chrome](../chrome/README.md) port's
+browser.
 
 V8 is 15.6.75.19, the revision Chromium 156.0.8078.47 pins (`392e44423f46d75904da712fadea4c7d5d97967f`),
 built for `target_os = "desktopos"` from the chromium port's gclient checkout
