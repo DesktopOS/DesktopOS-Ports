@@ -1,0 +1,222 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Tue, 27 Oct 2026 13:47:58 -0400
+Subject: [PATCH 38/38] Start Chromium's browser on DesktopOS
+
+What running //chrome:chrome in the OS found:
+
+- The process singleton's socket directory cannot be checked for mode
+  700: DesktopOS has no owners or permission bits.
+- Viz runs in the browser process with the GPU off, as content_shell's
+  does, since only that process reaches the compositor's windows.
+- The enterprise shortcuts and enterprise sign-in prefs are registered,
+  as on the other desktops whose code DesktopOS builds.
+- The default browser manager exists, so the startup prompt can ask it
+  whether the browser is the default.
+- The compositor draws each window's frame, so the browser draws no
+  caption buttons or frame edge of its own.
+---
+ chrome/app/chrome_main_delegate.cc                | 15 +++++++++++++++
+ chrome/browser/global_features.cc                 | 13 ++++++++++---
+ chrome/browser/global_features.h                  |  8 ++++++--
+ chrome/browser/prefs/browser_prefs.cc             | 12 +++++++++---
+ chrome/browser/process_singleton_posix.cc         |  3 +++
+ chrome/browser/ui/views/chrome_views_delegate.h   |  4 +++-
+ .../ui/views/chrome_views_delegate_desktopos.cc   |  6 ++++++
+ .../frame/browser_frame_view_factory_views.cc     |  3 ++-
+ 8 files changed, 54 insertions(+), 10 deletions(-)
+
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 0a6518f4da..759f0804a7 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1180,6 +1180,21 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Viz draws in software, into windows only the browser process's connection
++  // to the compositor reaches, so it runs in that process, as content_shell's
++  // does.
++  {
++    base::CommandLine* browser_command_line =
++        base::CommandLine::ForCurrentProcess();
++    if (browser_command_line->GetSwitchValueASCII(switches::kProcessType)
++            .empty()) {
++      browser_command_line->AppendSwitch(switches::kDisableGpu);
++      browser_command_line->AppendSwitch(switches::kInProcessGPU);
++    }
++  }
++#endif  // BUILDFLAG(IS_DESKTOPOS)
++
+ #if !defined(BUILDING_CHROME_RENDERER)
+   const base::CommandLine& command_line =
+       *base::CommandLine::ForCurrentProcess();
+diff --git a/chrome/browser/global_features.cc b/chrome/browser/global_features.cc
+index 4835b332bd..784dc96e95 100644
+--- a/chrome/browser/global_features.cc
++++ b/chrome/browser/global_features.cc
+@@ -49,11 +49,14 @@
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ // This causes a gn error on Android builds, because gn does not understand
+ // buildflags, so we include it only on platforms where it is used.
+-#include "chrome/browser/default_browser/default_browser_manager.h"
+-#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.h"
+ #include "chrome/browser/ui/webui/whats_new/whats_new_registrar.h"
+ #include "components/user_education/common/user_education_features.h"  // nogncheck
+ #endif
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/default_browser/default_browser_manager.h"
++#include "chrome/browser/ui/startup/default_browser_prompt/default_browser_prompt_manager.h"
++#endif
+ 
+ #if BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
+ #include "chrome/browser/metrics/chrome_metrics_service_accessor.h"
+@@ -223,7 +226,10 @@ void GlobalFeatures::PostBrowserProcessInitCore() {
+   // TODO(crbug.com/463742800): Migrate WhatsNewRegistry (and other non-core
+   // features) to Init().
+   whats_new_registry_ = CreateWhatsNewRegistry();
++#endif
+ 
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   default_browser_manager_ =
+       GetUserDataFactory()
+           .CreateInstance<default_browser::DefaultBrowserManager>(
+@@ -326,7 +332,8 @@ void GlobalFeatures::PostMainMessageLoopRun() {
+   chrome_companero_host_.reset();
+ #endif
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   DefaultBrowserPromptManager::GetInstance()->CloseAllPrompts(
+       DefaultBrowserPromptManager::CloseReason::kDismiss);
+ #endif
+diff --git a/chrome/browser/global_features.h b/chrome/browser/global_features.h
+index 54372d6a8c..75dc5e3dbe 100644
+--- a/chrome/browser/global_features.h
++++ b/chrome/browser/global_features.h
+@@ -30,7 +30,9 @@ class PlatformHandle;
+ namespace whats_new {
+ class WhatsNewRegistry;
+ }  // namespace whats_new
+-
++#endif
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ namespace default_browser {
+ class DefaultBrowserManager;
+ }  // namespace default_browser
+@@ -296,7 +298,9 @@ class GlobalFeatures {
+       system_permissions_platform_handle_;
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   std::unique_ptr<whats_new::WhatsNewRegistry> whats_new_registry_;
+-
++#endif
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   std::unique_ptr<default_browser::DefaultBrowserManager>
+       default_browser_manager_;
+ #endif
+diff --git a/chrome/browser/prefs/browser_prefs.cc b/chrome/browser/prefs/browser_prefs.cc
+index 35b02686a1..9ecbdc9811 100644
+--- a/chrome/browser/prefs/browser_prefs.cc
++++ b/chrome/browser/prefs/browser_prefs.cc
+@@ -533,9 +533,12 @@
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+ #include "chrome/browser/browser_switcher/browser_switcher_prefs.h"
+-#include "chrome/browser/enterprise/signin/enterprise_signin_prefs.h"
+ #include "chrome/browser/lifetime/scheduled_restart_manager.h"
+ #endif
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/enterprise/signin/enterprise_signin_prefs.h"
++#endif
+ 
+ #if BUILDFLAG(ENABLE_DICE_SUPPORT)
+ #include "chrome/browser/ui/startup/first_run_service.h"
+@@ -2259,13 +2262,16 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
+ #endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   ntp_tiles::EnterpriseShortcutsManagerImpl::RegisterProfilePrefs(registry);
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+-        // BUILDFLAG(IS_CHROMEOS)
++        // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+   browser_switcher::BrowserSwitcherPrefs::RegisterProfilePrefs(registry);
++#endif
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   enterprise_signin::RegisterProfilePrefs(registry);
+ #endif
+ 
+diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
+index 9a83a1d2d2..9b474be2d7 100644
+--- a/chrome/browser/process_singleton_posix.cc
++++ b/chrome/browser/process_singleton_posix.cc
+@@ -1047,11 +1047,14 @@ bool ProcessSingleton::Create() {
+     return false;
+   }
+ 
++#if !BUILDFLAG(IS_DESKTOPOS)
+   // Check that the directory was created with the correct permissions.
++  // DesktopOS has no owners or permission bits to check.
+   int dir_mode = 0;
+   CHECK(base::GetPosixFilePermissions(socket_dir_.GetPath(), &dir_mode) &&
+         dir_mode == base::FILE_PERMISSION_USER_MASK)
+       << "Temp directory mode is not 700: " << std::oct << dir_mode;
++#endif  // !BUILDFLAG(IS_DESKTOPOS)
+ 
+   // Try to create the socket before creating the symlink, as SetupSocket may
+   // fail on a CHECK if the |socket_target_path| is too long, and this avoids
+diff --git a/chrome/browser/ui/views/chrome_views_delegate.h b/chrome/browser/ui/views/chrome_views_delegate.h
+index c695c48d0c..6d22f6793c 100644
+--- a/chrome/browser/ui/views/chrome_views_delegate.h
++++ b/chrome/browser/ui/views/chrome_views_delegate.h
+@@ -52,8 +52,10 @@ class ChromeViewsDelegate : public views::ViewsDelegate {
+                              base::OnceClosure callback) override;
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+   bool WindowManagerProvidesTitleBar(bool maximized) override;
++#endif
++#if BUILDFLAG(IS_LINUX)
+   gfx::ImageSkia* GetDefaultWindowIcon() const override;
+ #endif
+ 
+diff --git a/chrome/browser/ui/views/chrome_views_delegate_desktopos.cc b/chrome/browser/ui/views/chrome_views_delegate_desktopos.cc
+index 07e6f6c872..7ed479f19a 100644
+--- a/chrome/browser/ui/views/chrome_views_delegate_desktopos.cc
++++ b/chrome/browser/ui/views/chrome_views_delegate_desktopos.cc
+@@ -53,3 +53,9 @@ views::NativeWidget* ChromeViewsDelegate::CreateNativeWidget(
+   return ::CreateNativeWidget(GetNativeWidgetTypeForInitParams(*params), params,
+                               delegate);
+ }
++
++// The OS's compositor draws every window's frame, with its title and buttons,
++// so the browser draws neither its own caption buttons nor a frame edge.
++bool ChromeViewsDelegate::WindowManagerProvidesTitleBar(bool maximized) {
++  return true;
++}
+diff --git a/chrome/browser/ui/views/frame/browser_frame_view_factory_views.cc b/chrome/browser/ui/views/frame/browser_frame_view_factory_views.cc
+index f932f1e74a..014af48764 100644
+--- a/chrome/browser/ui/views/frame/browser_frame_view_factory_views.cc
++++ b/chrome/browser/ui/views/frame/browser_frame_view_factory_views.cc
+@@ -117,7 +117,8 @@ std::unique_ptr<BrowserFrameView> CreateBrowserFrameViewWin(
+ 
+ #if BUILDFLAG(IS_DESKTOPOS)
+ // The OS's compositor draws the window's frame, and the browser draws the tab
+-// strip below it.
++// strip below it, with no caption buttons of its own
++// (ChromeViewsDelegate::WindowManagerProvidesTitleBar).
+ std::unique_ptr<BrowserFrameView> CreateBrowserFrameViewDesktopOS(
+     BrowserWidget* widget,
+     BrowserView* browser_view) {

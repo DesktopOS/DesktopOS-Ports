@@ -5,7 +5,7 @@ rest of the content layer, in a window of the OS's compositor, with a renderer a
 processes of their own. The window is content_shell's Views shell, as on Linux: Back, Forward,
 Refresh and Stop buttons and an address field above the page. It is a test shell, not a browser:
 one page per window, with no tabs, history, bookmarks or settings. Chromium's own browser,
-`//chrome`, is a later step ([below](#toward-chromes-browser)). It is the fourth milestone of the [Chromium port](../chromium/README.md),
+`//chrome`, is the [chrome port](../chrome/README.md). It is the fourth milestone of the [Chromium port](../chromium/README.md),
 built from that port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)). The
 port builds for aarch64 and x86_64; it has been run mostly on aarch64, and on x86_64 once
 ([results](#results)).
@@ -164,26 +164,3 @@ DesktopOS is like it and Linux where it is a Unix:
 
 The log carries two known complaints: Chromium's in-memory LevelDB is given a directory it
 cannot use, and WebRTC has no way to count processors.
-
-## Toward Chrome's browser
-
-This section is a proposal. Chromium's browser, `//chrome:chrome`, is what has tabs, the omnibox,
-history, bookmarks, downloads, profiles and settings. Its interface is Views, which this port
-now builds and runs, with the Ozone platform's popups for its menus and bubbles. The rest of it
-is not ported:
-
-- **Platform conditions.** `chrome/` and `components/` choose platform code in about 650
-  `is_linux` conditions in their GN files and 2,000 `BUILDFLAG(IS_LINUX)` ones in their C++,
-  outside tests (counted in the pinned checkout on 2026-10-25). Each is a choice between desktop
-  behavior DesktopOS shares, such as the browser's window and tab strip, and Linux integration it
-  does not have, such as D-Bus, GTK and Qt themes, the Linux sandbox and NSS. `gn gen` for
-  `//chrome:chrome` stops at the first of them, `assert(enable_supervised_users)` in
-  `chrome/renderer/BUILD.gn`.
-- **Services with no DesktopOS backend:** the key store for saved passwords and cookies
-  (`OSCrypt`, which uses the Secret Service or KWallet on Linux), the process singleton that hands
-  a second launch to the running browser, file dialogs over the OS's Open service, notifications,
-  a shared clipboard, crash reports and the renderer sandbox.
-
-A proposed order: generate the build with the optional features off; start the browser process
-and show a window with a tab and the omnibox; keep a profile across restarts; then add the
-integrations above one at a time.

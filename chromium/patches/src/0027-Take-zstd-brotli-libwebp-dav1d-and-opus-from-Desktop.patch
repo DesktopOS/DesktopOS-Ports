@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 08:21:22 -0400
-Subject: [PATCH 27/36] Take zstd, brotli, libwebp, dav1d and opus from
+Subject: [PATCH 27/38] Take zstd, brotli, libwebp, dav1d and opus from
  DesktopOS
 
 DesktopOS has these as system libraries, which its SDK exports with

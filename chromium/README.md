@@ -4,9 +4,10 @@ Chromium for DesktopOS: what this port builds today, and the plan for the rest. 
 Chromium's `base_unittests` and `mojo_unittests`, the third milestone of the
 [plan](#proposed-milestones): base and Mojo running on DesktopOS, with Mojo's multi-process tests
 launching children and passing them channels. The [v8](../v8/README.md) port builds `d8`, the
-first, and the [content_shell](../content_shell/README.md) port the fourth, from the same
-checkout. Each builds for aarch64 and x86_64; aarch64 is the one tested first, since QEMU runs it
-on the Apple silicon Mac's own processor.
+first, the [content_shell](../content_shell/README.md) port the fourth, and the
+[chrome](../chrome/README.md) port starts on the fifth, all from the same checkout. Each builds for
+aarch64 and x86_64 except chrome, which has been built only for aarch64; aarch64 is the one tested
+first, since QEMU runs it on the Apple silicon Mac's own processor.
 
 Chromium is 156.0.8078.47 (`chromium/src` at `1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775`),
 checked out with gclient as a [gclient port](../README.md#gclient-ports). From
@@ -523,7 +524,7 @@ defined; they need not wait for the complete renderer.
 | 2. Prove runtime primitives | Run V8's JavaScript, JIT and Wasm tests. Close the [C library gaps](#2-c-library-gaps). Exercise memory protection, aligned reservations, threads, timer wakeups, nonblocking streams, child exit and IPC transfer under failure. |
 | 3. Run Chromium's base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch. Both run on aarch64 and x86_64, launching their tests in child processes; see [results](#results). |
 | 4. Run Chromium content | Build `content_shell`, first single-process and headless, then multi-process through native Ozone. Render a local page with working input, resize and multiple processes. Demonstrate shared-buffer release and child-crash cleanup. On aarch64 it renders a local page headless and in a window, with input, resize and several processes, in content_shell's Views shell with its toolbar and address field; on x86_64 it has rendered a local page ([results](../content_shell/README.md#results)). Buffer release and crash cleanup are still to do. |
-| 5. A usable browser | Build Chromium's browser, `//chrome:chrome` ([proposed steps](../content_shell/README.md#toward-chromes-browser)). Add HTTPS and persistent storage, complete renderer confinement, and supply window and desktop integration. Prove profile restart and recovery, and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. |
+| 5. A usable browser | Build Chromium's browser, `//chrome:chrome` ([next steps](../chrome/README.md#next-steps)). Add HTTPS and persistent storage, complete renderer confinement, and supply window and desktop integration. Prove profile restart and recovery, and denied access from a compromised-child test. Any earlier network tests run as development fixtures; an unrestricted build is not the distributable result. On aarch64 it builds with the optional features off and opens a window with a tab strip, the omnibox and the new tab page, and has loaded a page from the internet ([results](../chrome/README.md#results)). |
 | 6. Expand and maintain | Media, acceleration, accessibility and other integrations, [Electron](#electron-on-top), release packaging, updates, regression tests and repeatable upstream rebases. |
 
 OS changes use `tools/run.py test aarch64 --headless` and the x86_64 equivalent, with both

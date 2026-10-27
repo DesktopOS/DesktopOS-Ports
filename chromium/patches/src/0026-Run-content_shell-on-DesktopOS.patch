@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:51:32 -0400
-Subject: [PATCH 26/36] Run content_shell on DesktopOS
+Subject: [PATCH 26/38] Run content_shell on DesktopOS
 
 The shell keeps its data in the program's state directory,
 /User/State/ContentShell, and has no crash reporter, since Crashpad has
