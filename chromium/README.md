@@ -357,10 +357,13 @@ service that opens others for it, such as the service registry, a device service
 service.
 
 The OS does not randomize where it places programs, libraries and memory, which would harden the
-same boundary. Randomized placement is in phase 4 of the
-[large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases),
-with measurements that wait on a running browser: contention for each address space's one region
-lock, a lazy `MADV_FREE` and large pages.
+same boundary. The [address randomization proposal](../../DesktopOS/library/address-randomization-proposal.md)
+gives each file one random base shared by every process that loads it, so Chromium's 11.5 MiB of
+RELRO would be relocated once and shared by all its processes rather than copied into each.
+Phase 4 of the
+[large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases)
+holds the measurements that wait on a running browser: contention for each address space's one
+region lock, a lazy `MADV_FREE` and large pages.
 
 ### 4. The GPU process and acceleration
 
