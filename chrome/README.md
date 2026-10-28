@@ -205,13 +205,5 @@ checked in a running browser.
 
 ## Next steps
 
-This section is a proposal, in order:
-
-1. Try the fundamentals by hand: tabs, menus and bubbles, settings, history, bookmarks and a
-   download.
-2. Supply the services the browser now goes without: file dialogs and opening files and links
-   over the OS's Open service, a key store for saved passwords and cookies, the clipboard, a
-   status icon in the shell's bar, and crash reports.
-3. Confine the renderers ([the plan](../chromium/README.md#proposed-milestones)).
-4. Show that shared buffers are released when a frame or a renderer goes away, and that a
-   crashed child is cleaned up after, which milestone 4 asks for.
+The browser's next steps are the Chromium port's ([next steps](../chromium/README.md#next-steps)):
+its fundamentals tried by hand, desktop integration, confined processes, and a GPU process.
