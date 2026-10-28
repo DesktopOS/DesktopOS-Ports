@@ -218,7 +218,7 @@ that declare them, among them the message center's notifications.
  .../status_icons/status_tray_desktopos.cc     |  11 ++
  chrome/browser/ui/views/toolbar/BUILD.gn      |   2 +-
  .../browser/ui/views/user_education/BUILD.gn  |   2 +-
- .../browser_user_education_service.cc         |   6 +-
+ .../browser_user_education_service.cc         |   8 +-
  chrome/browser/ui/views/web_apps/BUILD.gn     |   2 +-
  .../ui/web_applications/web_app_dialogs.h     |   2 +-
  .../web_app_ui_manager_impl.cc                |   4 +-
@@ -327,7 +327,7 @@ that declare them, among them the message center's notifications.
  ui/base/unowned_user_data/BUILD.gn            |   4 +-
  ui/webui/resources/mojo/BUILD.gn              |   2 +-
  ui/webui/webui_features.gni                   |   4 +-
- 308 files changed, 1761 insertions(+), 534 deletions(-)
+ 308 files changed, 1762 insertions(+), 535 deletions(-)
  create mode 100644 chrome/browser/extensions/api/image_writer_private/removable_storage_provider_desktopos.cc
  create mode 100644 chrome/browser/first_run/first_run_internal_desktopos.cc
  create mode 100644 chrome/browser/first_run/upgrade_util_desktopos.cc
@@ -4600,18 +4600,28 @@ index 3029a227ea..c339559cf9 100644
    }
  }
 diff --git a/chrome/browser/ui/views/user_education/browser_user_education_service.cc b/chrome/browser/ui/views/user_education/browser_user_education_service.cc
-index 6e1f856375..0d07bbf5a7 100644
+index 6e1f856375..5397861cc5 100644
 --- a/chrome/browser/ui/views/user_education/browser_user_education_service.cc
 +++ b/chrome/browser/ui/views/user_education/browser_user_education_service.cc
-@@ -173,7 +173,7 @@
+@@ -112,7 +112,6 @@
+ #include "components/feature_engagement/public/event_constants.h"
+ #include "components/feature_engagement/public/feature_constants.h"
+ #include "components/lens/lens_features.h"
+-#include "components/pdf/browser/pdf_document_helper.h"
+ #include "components/safe_browsing/core/common/safebrowsing_referral_methods.h"
+ #include "components/saved_tab_groups/public/features.h"
+ #include "components/send_tab_to_self/features.h"
+@@ -173,8 +172,9 @@
  #include "chrome/browser/ui/webui/extensions_zero_state_promo/zero_state_promo_ui.h"
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
  
 -#if BUILDFLAG(ENABLE_PDF_INK2)
 +#if BUILDFLAG(ENABLE_PDF)
  #include "chrome/browser/pdf/pdf_help_bubble_handler_factory.h"
++#include "components/pdf/browser/pdf_document_helper.h"
  #endif
  
+ namespace {
 @@ -1041,6 +1041,7 @@ void MaybeRegisterChromeFeaturePromos(
            .SetBubbleIcon(kLightbulbOutlineIcon)
            .SetBubbleTitleText(IDS_PASSWORD_MANAGER_IPH_CREATE_SHORTCUT_TITLE)));

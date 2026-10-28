@@ -4,25 +4,28 @@ Date: Sat, 24 Oct 2026 01:48:44 -0400
 Subject: [PATCH 22/36] Port ui's platform layer to DesktopOS
 
 ui/base takes the Aura Linux resource bundle, the non-backed drag data
-provider and the Linux idle detection, which asks the screen. File
-dialogs are Fuchsia's, which report none. Native pixmaps carry their
-planes as file descriptors with a modifier, as on Linux, though
-DesktopOS's have no modifier. Native key codes are USB codes, since the
-Ozone platform maps the compositor's key names straight to DomCodes, and
-gfx animations take the generic path.
+provider and the Linux idle detection, which asks the screen. A file
+dialog cancels every selection, as if it had been closed, since the OS's
+is not used yet. Native pixmaps carry their planes as file descriptors
+with a modifier, as on Linux, though DesktopOS's have no modifier.
+Native key codes are USB codes, since the Ozone platform maps the
+compositor's key names straight to DomCodes, and gfx animations take the
+generic path.
 ---
- ui/base/BUILD.gn                                   |  4 ++--
- ui/base/clipboard/clipboard_constants.h            | 10 ++++++----
- .../dragdrop/os_exchange_data_provider_factory.cc  |  5 +++--
- ui/base/idle/BUILD.gn                              |  3 ++-
- ui/events/keycodes/dom/keycode_converter.cc        |  4 +++-
- ui/gfx/animation/animation.cc                      |  6 ++++--
- ui/gfx/mojom/native_handle_types_mojom_traits.cc   |  4 ++--
- ui/gfx/native_pixmap_handle.cc                     | 14 ++++++++++----
- ui/gfx/native_pixmap_handle.h                      | 10 ++++++----
- ui/menus/BUILD.gn                                  |  2 +-
- ui/shell_dialogs/BUILD.gn                          |  3 ++-
- 11 files changed, 41 insertions(+), 24 deletions(-)
+ ui/base/BUILD.gn                              |  4 +-
+ ui/base/clipboard/clipboard_constants.h       | 10 +--
+ .../os_exchange_data_provider_factory.cc      |  5 +-
+ ui/base/idle/BUILD.gn                         |  3 +-
+ ui/events/keycodes/dom/keycode_converter.cc   |  4 +-
+ ui/gfx/animation/animation.cc                 |  6 +-
+ .../mojom/native_handle_types_mojom_traits.cc |  4 +-
+ ui/gfx/native_pixmap_handle.cc                | 14 ++--
+ ui/gfx/native_pixmap_handle.h                 | 10 +--
+ ui/menus/BUILD.gn                             |  2 +-
+ ui/shell_dialogs/BUILD.gn                     |  4 ++
+ .../select_file_dialog_desktopos.cc           | 71 +++++++++++++++++++
+ 12 files changed, 114 insertions(+), 23 deletions(-)
+ create mode 100644 ui/shell_dialogs/select_file_dialog_desktopos.cc
 
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
 index c8161436a0..be7bcff4c3 100644
@@ -285,16 +288,94 @@ index dbf5936ff2..505ec14346 100644
  component("menus") {
    sources = [
 diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
-index b113be5131..54ff01c702 100644
+index b113be5131..f8d8de12d1 100644
 --- a/ui/shell_dialogs/BUILD.gn
 +++ b/ui/shell_dialogs/BUILD.gn
-@@ -140,7 +140,8 @@ component("shell_dialogs") {
-     ]
-   }
- 
--  if (is_fuchsia) {
-+  # No file dialogs on DesktopOS yet either; the native ones would serve.
-+  if (is_fuchsia || is_desktopos) {
+@@ -143,6 +143,10 @@ component("shell_dialogs") {
+   if (is_fuchsia) {
      sources += [ "select_file_dialog_fuchsia.cc" ]
    }
++
++  if (is_desktopos) {
++    sources += [ "select_file_dialog_desktopos.cc" ]
++  }
  }
+ 
+ test("shell_dialogs_unittests") {
+diff --git a/ui/shell_dialogs/select_file_dialog_desktopos.cc b/ui/shell_dialogs/select_file_dialog_desktopos.cc
+new file mode 100644
+index 0000000000..6a5703b70c
+--- /dev/null
++++ b/ui/shell_dialogs/select_file_dialog_desktopos.cc
+@@ -0,0 +1,71 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/task/sequenced_task_runner.h"
++#include "ui/shell_dialogs/select_file_dialog.h"
++#include "ui/shell_dialogs/select_file_policy.h"
++
++// DesktopOS has no file dialog for Chromium yet: the OS's own, which the Open
++// service shows (the OS checkout's library/ui/files.md), is not used. Every
++// selection is canceled, as if the person had closed the dialog, so a download
++// that has to ask where to go is canceled and a file input stays empty.
++
++namespace ui {
++
++namespace {
++
++class SelectFileDialogDesktopOS : public SelectFileDialog {
++ public:
++  SelectFileDialogDesktopOS(Listener* listener,
++                            std::unique_ptr<SelectFilePolicy> policy)
++      : SelectFileDialog(listener, std::move(policy)) {}
++
++  SelectFileDialogDesktopOS(const SelectFileDialogDesktopOS&) = delete;
++  SelectFileDialogDesktopOS& operator=(const SelectFileDialogDesktopOS&) =
++      delete;
++
++  bool IsRunning(gfx::NativeWindow owning_window) const override {
++    return false;
++  }
++
++  void ListenerDestroyed() override { listener_ = nullptr; }
++
++ protected:
++  ~SelectFileDialogDesktopOS() override = default;
++
++  void SelectFileImpl(Type type,
++                      const std::u16string& title,
++                      const base::FilePath& default_path,
++                      const FileTypeInfo* file_types,
++                      int file_type_index,
++                      const base::FilePath::StringType& default_extension,
++                      gfx::NativeWindow owning_window,
++                      const GURL* caller) override {
++    // Later, as a dialog's answer comes, rather than inside the caller.
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE,
++        base::BindOnce(&SelectFileDialogDesktopOS::Cancel, this));
++  }
++
++ private:
++  bool HasMultipleFileTypeChoicesImpl() override { return false; }
++
++  void Cancel() {
++    if (listener_) {
++      listener_->FileSelectionCanceled();
++    }
++  }
++};
++
++}  // namespace
++
++SelectFileDialog* CreateSelectFileDialog(
++    SelectFileDialog::Listener* listener,
++    std::unique_ptr<SelectFilePolicy> policy) {
++  return new SelectFileDialogDesktopOS(listener, std::move(policy));
++}
++
++}  // namespace ui

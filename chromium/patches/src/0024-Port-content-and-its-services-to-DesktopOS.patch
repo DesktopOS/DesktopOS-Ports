@@ -21,6 +21,9 @@ Subject: [PATCH 24/36] Port content and its services to DesktopOS
   picture-in-picture never captures a window. The responsiveness
   monitor's native event observer, the USB service worker observer,
   speech synthesis and swap metrics take Fuchsia's or the common paths.
+- LevelDB syncs no directory, which would send the sandboxed storage
+  service a directory's descriptor, which cannot pass between
+  processes; fsync() of a directory does nothing on DesktopOS.
 - libxml and libxslt, cpuinfo (which has no DesktopOS support) and
   TFLite's XNNPACK (which needs cpuinfo) are configured for DesktopOS.
 ---
@@ -49,10 +52,11 @@ Subject: [PATCH 24/36] Port content and its services to DesktopOS
  .../os_metrics_desktopos.cc                   |  36 +++++
  services/tracing/public/cpp/BUILD.gn          |   2 +-
  third_party/cpuinfo/cpuinfo.gni               |   4 +-
+ third_party/leveldatabase/env_chromium.cc     |  10 +-
  third_party/libxml/BUILD.gn                   |   2 +-
  third_party/libxslt/BUILD.gn                  |   2 +-
  third_party/tflite/features.gni               |   4 +-
- 28 files changed, 345 insertions(+), 20 deletions(-)
+ 29 files changed, 352 insertions(+), 23 deletions(-)
  create mode 100644 content/browser/child_process_launcher_helper_desktopos.cc
  create mode 100644 content/common/font_list_desktopos.cc
  create mode 100644 content/renderer/renderer_main_platform_delegate_desktopos.cc
@@ -709,6 +713,43 @@ index be4e1554f5..3ad3a069e6 100644
      # There's a few arm architectures that are not supported by cpuinfo,
      # especially amongst ChromeOS devices.
      # See //third_party/cpuinfo/src/src/arm/linux/cp.h.
+diff --git a/third_party/leveldatabase/env_chromium.cc b/third_party/leveldatabase/env_chromium.cc
+index 393c170608..b29eaed7b6 100644
+--- a/third_party/leveldatabase/env_chromium.cc
++++ b/third_party/leveldatabase/env_chromium.cc
+@@ -306,7 +306,7 @@ class ChromiumWritableFile : public leveldb::WritableFile {
+ 
+   std::string filename_;
+   base::File file_;
+-#if defined(OS_POSIX) || defined(OS_FUCHSIA)
++#if (defined(OS_POSIX) || defined(OS_FUCHSIA)) && !BUILDFLAG(IS_DESKTOPOS)
+   storage::FilesystemProxy* const filesystem_;
+ #endif
+   Type file_type_;
+@@ -318,7 +318,7 @@ ChromiumWritableFile::ChromiumWritableFile(const std::string& fname,
+                                            storage::FilesystemProxy* filesystem)
+     : filename_(fname),
+       file_(std::move(f)),
+-#if defined(OS_POSIX) || defined(OS_FUCHSIA)
++#if (defined(OS_POSIX) || defined(OS_FUCHSIA)) && !BUILDFLAG(IS_DESKTOPOS)
+       filesystem_(filesystem),
+ #endif
+       file_type_(kOther) {
+@@ -332,9 +332,13 @@ ChromiumWritableFile::ChromiumWritableFile(const std::string& fname,
+   parent_dir_ = FilePath::FromUTF8Unsafe(fname).DirName().AsUTF8Unsafe();
+ }
+ 
++// DesktopOS syncs no directory: fsync() of one does nothing there, and the
++// sandboxed storage service would have to be sent the directory's descriptor,
++// which cannot pass between processes (the OS checkout's
++// services/local-sockets.md).
+ Status ChromiumWritableFile::SyncParent() {
+   TRACE_EVENT0("leveldb", "SyncParent");
+-#if defined(OS_POSIX) || defined(OS_FUCHSIA)
++#if (defined(OS_POSIX) || defined(OS_FUCHSIA)) && !BUILDFLAG(IS_DESKTOPOS)
+   FilePath path = FilePath::FromUTF8Unsafe(parent_dir_);
+   FileErrorOr<base::File> result = filesystem_->OpenFile(
+       path, base::File::FLAG_OPEN | base::File::FLAG_READ);
 diff --git a/third_party/libxml/BUILD.gn b/third_party/libxml/BUILD.gn
 index 1e7616c916..a9d9fa16e7 100644
 --- a/third_party/libxml/BUILD.gn

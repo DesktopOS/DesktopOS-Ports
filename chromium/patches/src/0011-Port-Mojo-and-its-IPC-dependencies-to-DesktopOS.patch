@@ -3,18 +3,20 @@ From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 13:03:17 -0400
 Subject: [PATCH 11/36] Port Mojo and its IPC dependencies to DesktopOS
 
-Mojo's POSIX channel runs over local sockets, which arrive blocking in
-a process that receives them, so the channel sets its socket
-nonblocking itself, and sends at most 64 descriptors in a message, the
-kernel's limit on handles. ipcz's reference drivers read /dev/urandom,
-ParamTraits covers long, and variations report Linux.
+Mojo's POSIX channel runs over local sockets, which arrive blocking in a
+process that receives them, so the channel sets its socket nonblocking
+itself, and sends at most 64 descriptors in a message, the kernel's
+limit on handles. A message whose descriptors cannot pass, such as a
+directory's, stops the channel writing, as on other platforms, and is
+logged. ipcz's reference drivers read /dev/urandom, ParamTraits covers
+long, and variations report Linux.
 ---
- components/variations/client_filterable_state.cc | 7 ++++---
- ipc/param_traits_utils.h                         | 2 +-
- mojo/core/channel_posix.cc                       | 7 +++++++
- mojo/public/cpp/platform/socket_utils_posix.h    | 8 +++++++-
- third_party/ipcz/src/reference_drivers/random.cc | 2 +-
- 5 files changed, 20 insertions(+), 6 deletions(-)
+ components/variations/client_filterable_state.cc |  7 ++++---
+ ipc/param_traits_utils.h                         |  2 +-
+ mojo/core/channel_posix.cc                       | 15 +++++++++++++++
+ mojo/public/cpp/platform/socket_utils_posix.h    |  8 +++++++-
+ third_party/ipcz/src/reference_drivers/random.cc |  2 +-
+ 5 files changed, 28 insertions(+), 6 deletions(-)
 
 diff --git a/components/variations/client_filterable_state.cc b/components/variations/client_filterable_state.cc
 index 5f8d82d1c0..ca5068d25f 100644
@@ -48,7 +50,7 @@ index 6824969ae3..a79bf7a7c7 100644
  template <>
  struct ParamTraits<long> {
 diff --git a/mojo/core/channel_posix.cc b/mojo/core/channel_posix.cc
-index 29ad72a05a..204f8e75b9 100644
+index 29ad72a05a..d44eb3d5c9 100644
 --- a/mojo/core/channel_posix.cc
 +++ b/mojo/core/channel_posix.cc
 @@ -16,6 +16,7 @@
@@ -72,6 +74,21 @@ index 29ad72a05a..204f8e75b9 100644
  }
  
  ChannelPosix::~ChannelPosix() {
+@@ -461,6 +468,14 @@ bool ChannelPosix::WriteNoLock(MessageView message_view) {
+           && errno != EMSGSIZE
+ #endif
+       ) {
++#if BUILDFLAG(IS_DESKTOPOS)
++        // A descriptor DesktopOS cannot pass, such as a directory's, fails
++        // the message, and the channel writes nothing more while it still
++        // reads, so the peer waits for replies that never come.
++        PLOG_IF(ERROR, errno == EOPNOTSUPP)
++            << "A message's descriptors cannot be passed; the channel stops "
++               "writing";
++#endif
+         return false;
+       }
+       message_view.SetHandles(std::move(handles));
 diff --git a/mojo/public/cpp/platform/socket_utils_posix.h b/mojo/public/cpp/platform/socket_utils_posix.h
 index 917e32900e..8812a87871 100644
 --- a/mojo/public/cpp/platform/socket_utils_posix.h

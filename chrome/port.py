@@ -14,6 +14,9 @@ JIT = True
 # free space.
 USES = ["windows", "network:local", "network:internet", "stats"]
 
+# Where downloads go, which the browser makes if it is not there. It has no file dialog to ask for anywhere else.
+FILES = {"/Home/Downloads": "write"}
+
 APPLICATION = {
     "launch": [{"name": "Chromium", "keywords": ["browser", "web", "chrome"], "icon": "chromium"}],
 }
