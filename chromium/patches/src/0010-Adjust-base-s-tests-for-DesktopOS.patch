@@ -6,16 +6,43 @@ Subject: [PATCH 10/36] Adjust base's tests for DesktopOS
 Process creation time is exact, death tests are not supported, mlibc's
 NULL is nullptr, background threads keep the default priority, and a
 read-only mapping's protection is checked with a death test where one is
-supported.
+supported. DesktopOS names no desktop folder or cache directory, and its
+C library removes a path's ".." as text, so the important file writer's
+failing path is a directory that is not there.
 ---
+ base/files/important_file_writer_unittest.cc          | 10 +++++++++-
  base/memory/platform_shared_memory_region_unittest.cc | 10 +++++++++-
+ base/path_service_unittest.cc                         | 10 ++++++++++
  base/process/process_unittest.cc                      |  5 +++--
  base/state_transitions_unittest.cc                    |  4 ++--
  base/strings/safe_sprintf_unittest.cc                 |  3 +++
  base/task/thread_pool/environment_config_unittest.cc  |  5 +++--
  base/threading/platform_thread_unittest.cc            |  2 +-
- 6 files changed, 21 insertions(+), 8 deletions(-)
+ 8 files changed, 40 insertions(+), 9 deletions(-)
 
+diff --git a/base/files/important_file_writer_unittest.cc b/base/files/important_file_writer_unittest.cc
+index 721ae83a26..34120e9d58 100644
+--- a/base/files/important_file_writer_unittest.cc
++++ b/base/files/important_file_writer_unittest.cc
+@@ -221,9 +221,17 @@ TEST_F(ImportantFileWriterTest, WriteWithObserver) {
+ 
+ TEST_F(ImportantFileWriterTest, FailedWriteWithObserver) {
+   // Use an invalid file path (relative paths are invalid) to get a
+-  // FILE_ERROR_ACCESS_DENIED error when trying to write the file.
++  // FILE_ERROR_ACCESS_DENIED error when trying to write the file. DesktopOS's
++  // C library removes a path's ".." as text before walking it, so
++  // "bad/../path" there is "path", which can be written; a directory that is
++  // not there fails instead.
++#if BUILDFLAG(IS_DESKTOPOS)
++  ImportantFileWriter writer(FilePath().AppendASCII("bad/path"),
++                             SingleThreadTaskRunner::GetCurrentDefault());
++#else
+   ImportantFileWriter writer(FilePath().AppendASCII("bad/../path"),
+                              SingleThreadTaskRunner::GetCurrentDefault());
++#endif
+   EXPECT_FALSE(PathExists(writer.path()));
+   EXPECT_EQ(NOT_CALLED, write_callback_observer_.GetAndResetObservationState());
+   write_callback_observer_.ObserveNextWriteCallbacks(&writer);
 diff --git a/base/memory/platform_shared_memory_region_unittest.cc b/base/memory/platform_shared_memory_region_unittest.cc
 index 2f7d5f4726..1c81652fe7 100644
 --- a/base/memory/platform_shared_memory_region_unittest.cc
@@ -51,6 +78,34 @@ index 2f7d5f4726..1c81652fe7 100644
  #elif BUILDFLAG(IS_POSIX)
    std::string proc_maps;
    ASSERT_TRUE(base::debug::ReadProcMaps(&proc_maps));
+diff --git a/base/path_service_unittest.cc b/base/path_service_unittest.cc
+index 33071dff1f..383b4d11b2 100644
+--- a/base/path_service_unittest.cc
++++ b/base/path_service_unittest.cc
+@@ -146,6 +146,10 @@ TEST_F(PathServiceTest, Get) {
+   constexpr std::array kUnsupportedKeys = {
+       // TODO(crbug.com/42050322): Implement DIR_USER_DESKTOP.
+       DIR_USER_DESKTOP};
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS names no desktop folder, and no cache directory (see
++  // PathProviderPosix).
++  constexpr std::array kUnsupportedKeys = {DIR_USER_DESKTOP};
+ #else
+   constexpr std::array<BasePathKey, 0> kUnsupportedKeys = {};
+ #endif  // BUILDFLAG(IS_ANDROID)
+@@ -178,6 +182,12 @@ TEST_F(PathServiceTest, Get) {
+   }
+ #elif BUILDFLAG(IS_POSIX)
+   for (int key = PATH_POSIX_START + 1; key < PATH_POSIX_END; ++key) {
++#if BUILDFLAG(IS_DESKTOPOS)
++    if (key == DIR_CACHE) {
++      EXPECT_PRED1(ReturnsInvalidPath, key);
++      continue;
++    }
++#endif
+     EXPECT_PRED1(ReturnsValidPath, key);
+   }
+ #endif  // BUILDFLAG(IS_WIN)
 diff --git a/base/process/process_unittest.cc b/base/process/process_unittest.cc
 index 2a3657ee8a..df4160a77e 100644
 --- a/base/process/process_unittest.cc

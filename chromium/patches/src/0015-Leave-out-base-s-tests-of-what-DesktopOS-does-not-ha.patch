@@ -4,15 +4,42 @@ Date: Fri, 23 Oct 2026 13:02:35 -0400
 Subject: [PATCH 15/36] Leave out base's tests of what DesktopOS does not have
 
 DesktopOS has one user and no permission bits or ACLs, no named pipes,
-no /proc and no access times, so the tests of those are disabled, or
-their steps that need them left out, and a touched directory is
-reported once.
+no /proc, no access times and no kernel version, says nothing about what
+a volume is stored on, and keeps the working directory as a path, which
+stays readable once its directory is removed. So the tests of those are
+disabled, or their steps that need them left out, and a touched
+directory is reported once.
 ---
- base/files/file_path_watcher_unittest.cc | 12 ++-
- base/files/file_proxy_unittest.cc        |  4 +-
- base/files/file_util_unittest.cc         | 96 ++++++++++++++++++++----
- 3 files changed, 93 insertions(+), 19 deletions(-)
+ base/files/drive_info_unittest.cc        |   4 +
+ base/files/file_path_watcher_unittest.cc |  12 ++-
+ base/files/file_proxy_unittest.cc        |   4 +-
+ base/files/file_util_unittest.cc         | 103 +++++++++++++++++++----
+ base/system/sys_info_unittest.cc         |   5 +-
+ 5 files changed, 106 insertions(+), 22 deletions(-)
 
+diff --git a/base/files/drive_info_unittest.cc b/base/files/drive_info_unittest.cc
+index ede1f5357b..913f59f3fb 100644
+--- a/base/files/drive_info_unittest.cc
++++ b/base/files/drive_info_unittest.cc
+@@ -6,6 +6,7 @@
+ 
+ #include "base/files/file_path.h"
+ #include "base/files/scoped_temp_file.h"
++#include "build/build_config.h"
+ #include "testing/gmock/include/gmock/gmock.h"
+ #include "testing/gtest/include/gtest/gtest.h"
+ 
+@@ -19,7 +20,10 @@ void TestForReasonableDriveInfo(const std::optional<DriveInfo>& info) {
+   ASSERT_NE(info, std::nullopt);
+ 
+   // `has_seek_penalty` may or may not be true but should be ascertainable.
++  // DesktopOS does not report what a volume is stored on.
++#if !BUILDFLAG(IS_DESKTOPOS)
+   EXPECT_NE(info->has_seek_penalty, std::nullopt);
++#endif
+ 
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   // `is_removable` may or may not be true but should be ascertainable.
 diff --git a/base/files/file_path_watcher_unittest.cc b/base/files/file_path_watcher_unittest.cc
 index 567d676fd6..8206acea0d 100644
 --- a/base/files/file_path_watcher_unittest.cc
@@ -72,10 +99,45 @@ index f87e59df56..0cf71675c3 100644
              static_cast<int>(info.last_accessed.InSecondsFSinceUnixEpoch()));
  #endif  // BUILDFLAG(IS_FUCHSIA)
 diff --git a/base/files/file_util_unittest.cc b/base/files/file_util_unittest.cc
-index d8e4a6aa60..d0e9849b6c 100644
+index d8e4a6aa60..a2b9c48a76 100644
 --- a/base/files/file_util_unittest.cc
 +++ b/base/files/file_util_unittest.cc
-@@ -1231,7 +1231,13 @@ TEST_F(FileUtilTest, CopyFileFollowsSymlinks) {
+@@ -333,6 +333,7 @@ void GetIsInheritable(FILE* stream, bool* is_inheritable) {
+ }
+ 
+ #if BUILDFLAG(IS_POSIX)
++#if !BUILDFLAG(IS_DESKTOPOS)
+ class ScopedWorkingDirectory {
+  public:
+   explicit ScopedWorkingDirectory(const FilePath& new_working_dir) {
+@@ -347,6 +348,7 @@ class ScopedWorkingDirectory {
+  private:
+   base::FilePath original_working_directory_;
+ };
++#endif  // !BUILDFLAG(IS_DESKTOPOS)
+ 
+ TEST_F(FileUtilTest, MakeAbsoluteFilePathNoResolveSymbolicLinks) {
+   FilePath cwd;
+@@ -373,7 +375,9 @@ TEST_F(FileUtilTest, MakeAbsoluteFilePathNoResolveSymbolicLinks) {
+   }
+ 
+   // Test that MakeAbsoluteFilePathNoResolveSymbolicLinks() returns an empty
+-  // path if GetCurrentDirectory() fails.
++  // path if GetCurrentDirectory() fails. DesktopOS's working directory is a
++  // path, which GetCurrentDirectory() reports even once the directory is gone.
++#if !BUILDFLAG(IS_DESKTOPOS)
+   const FilePath temp_dir_path = temp_dir_.GetPath();
+   ScopedWorkingDirectory scoped_cwd(temp_dir_path);
+   // Delete the cwd so that GetCurrentDirectory() fails.
+@@ -381,6 +385,7 @@ TEST_F(FileUtilTest, MakeAbsoluteFilePathNoResolveSymbolicLinks) {
+   ASSERT_FALSE(
+       MakeAbsoluteFilePathNoResolveSymbolicLinks(FilePath("relative_file_path"))
+           .has_value());
++#endif
+ }
+ #endif  // BUILDFLAG(IS_POSIX)
+ 
+@@ -1231,7 +1236,13 @@ TEST_F(FileUtilTest, CopyFileFollowsSymlinks) {
    EXPECT_EQ(file_contents, ReadTextFile(link_to));
  }
  
@@ -90,7 +152,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // Create a file path.
    FilePath file_name =
        temp_dir_.GetPath().Append(FPL("Test Readable File.txt"));
-@@ -1273,7 +1279,13 @@ TEST_F(FileUtilTest, ChangeFilePermissionsAndRead) {
+@@ -1273,7 +1284,13 @@ TEST_F(FileUtilTest, ChangeFilePermissionsAndRead) {
    EXPECT_FALSE(PathExists(file_name));
  }
  
@@ -105,7 +167,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // Create a file path.
    FilePath file_name =
        temp_dir_.GetPath().Append(FPL("Test Readable File.txt"));
-@@ -1313,7 +1325,13 @@ TEST_F(FileUtilTest, ChangeFilePermissionsAndWrite) {
+@@ -1313,7 +1330,13 @@ TEST_F(FileUtilTest, ChangeFilePermissionsAndWrite) {
    EXPECT_FALSE(PathExists(file_name));
  }
  
@@ -120,7 +182,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // Create a directory path.
    FilePath subdir_path = temp_dir_.GetPath().Append(FPL("PermissionTest1"));
    CreateDirectory(subdir_path);
-@@ -1359,7 +1377,13 @@ TEST_F(FileUtilTest, ChangeDirectoryPermissionsAndEnumerate) {
+@@ -1359,7 +1382,13 @@ TEST_F(FileUtilTest, ChangeDirectoryPermissionsAndEnumerate) {
    EXPECT_FALSE(PathExists(subdir_path));
  }
  
@@ -135,7 +197,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // Create two directories that we will put in our PATH
    const FilePath::CharType kDir1[] = FPL("dir1");
    const FilePath::CharType kDir2[] = FPL("dir2");
-@@ -1395,7 +1419,13 @@ TEST_F(FileUtilTest, ExecutableExistsInPath) {
+@@ -1395,7 +1424,13 @@ TEST_F(FileUtilTest, ExecutableExistsInPath) {
    EXPECT_FALSE(ExecutableExistsInPath(scoped_env.GetEnv(), kDneFileName));
  }
  
@@ -150,7 +212,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // Create a directory.
    FilePath dir_name_from =
        temp_dir_.GetPath().Append(FILE_PATH_LITERAL("Copy_From_Subdir"));
-@@ -1505,7 +1535,13 @@ TEST_F(FileUtilTest, CopyDirectoryPermissionsOverExistingFile) {
+@@ -1505,7 +1540,13 @@ TEST_F(FileUtilTest, CopyDirectoryPermissionsOverExistingFile) {
    EXPECT_EQ(0777, mode);
  }
  
@@ -165,7 +227,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    FilePath src = temp_dir_.GetPath().Append(FPL("src.txt"));
    const std::wstring file_contents(L"Gooooooooooooooooooooogle");
    CreateTextFile(src, file_contents);
-@@ -1582,7 +1618,13 @@ TEST_F(FileUtilTest, CopyFileExecutablePermission) {
+@@ -1582,7 +1623,13 @@ TEST_F(FileUtilTest, CopyFileExecutablePermission) {
  
  #if !BUILDFLAG(IS_FUCHSIA)
  
@@ -180,7 +242,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // While FileUtilTest.CopyFile asserts the content is correctly copied over,
    // this test case asserts the access control bits are meeting expectations in
    // CopyFile().
-@@ -1603,7 +1645,13 @@ TEST_F(FileUtilTest, CopyFileACL) {
+@@ -1603,7 +1650,13 @@ TEST_F(FileUtilTest, CopyFileACL) {
    ASSERT_FALSE(IsReadOnly(dst));
  }
  
@@ -195,7 +257,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    // Create source directories.
    FilePath src = temp_dir_.GetPath().Append(FILE_PATH_LITERAL("src"));
    FilePath src_subdir = src.Append(FILE_PATH_LITERAL("subdir"));
-@@ -2880,10 +2928,12 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
+@@ -2880,10 +2933,12 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
    ASSERT_TRUE(CreateSymbolicLink(file_name_from, symlink_name_from));
    ASSERT_TRUE(PathExists(symlink_name_from));
  
@@ -209,7 +271,7 @@ index d8e4a6aa60..d0e9849b6c 100644
  
    // Copy the directory.
    FilePath dir_name_to =
-@@ -2901,7 +2951,9 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
+@@ -2901,7 +2956,9 @@ TEST_F(FileUtilTest, CopyDirectoryWithNonRegularFiles) {
    EXPECT_TRUE(PathExists(dir_name_from));
    EXPECT_TRUE(PathExists(file_name_from));
    EXPECT_TRUE(PathExists(symlink_name_from));
@@ -219,7 +281,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    EXPECT_TRUE(PathExists(dir_name_to));
    EXPECT_TRUE(PathExists(file_name_to));
    EXPECT_FALSE(PathExists(symlink_name_to));
-@@ -4128,7 +4180,13 @@ MULTIPROCESS_TEST_MAIN(MoreThanBufferSizeChildMain) {
+@@ -4128,7 +4185,13 @@ MULTIPROCESS_TEST_MAIN(MoreThanBufferSizeChildMain) {
    return 0;
  }
  
@@ -234,7 +296,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    FilePath pipe_path =
        temp_dir_.GetPath().Append(FILE_PATH_LITERAL("test_pipe"));
    ASSERT_EQ(0, mkfifo(pipe_path.value().c_str(), 0600));
-@@ -4403,7 +4461,13 @@ TEST_F(FileUtilTest, ReadFileToStringWithNamedPipe) {
+@@ -4403,7 +4466,13 @@ TEST_F(FileUtilTest, ReadFileToStringWithNamedPipe) {
  #endif  // BUILDFLAG(IS_WIN)
  
  #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_APPLE)
@@ -249,7 +311,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    FilePath file_path("/proc/cpuinfo");
    std::string data = "temp";
  
-@@ -4539,8 +4603,9 @@ TEST_F(FileUtilTest, TouchFile) {
+@@ -4539,8 +4608,9 @@ TEST_F(FileUtilTest, TouchFile) {
    ASSERT_TRUE(TouchFile(foobar, access_time, modification_time));
    File::Info file_info;
    ASSERT_TRUE(GetFileInfo(foobar, &file_info));
@@ -261,7 +323,7 @@ index d8e4a6aa60..d0e9849b6c 100644
    EXPECT_EQ(access_time.ToInternalValue(),
              file_info.last_accessed.ToInternalValue());
  #endif
-@@ -5543,13 +5608,16 @@ TEST_F(FileUtilTest, CopyDirectoryNoFollowRejectsSymlinksAndFifos) {
+@@ -5543,13 +5613,16 @@ TEST_F(FileUtilTest, CopyDirectoryNoFollowRejectsSymlinksAndFifos) {
        CopyDirectoryNoFollow(dir_name_from, dir_name_to3, /*recursive=*/true));
    ASSERT_TRUE(DeleteFile(symlink_inside));
  
@@ -279,3 +341,26 @@ index d8e4a6aa60..d0e9849b6c 100644
  }
  
  #endif  // BUILDFLAG(IS_POSIX)
+diff --git a/base/system/sys_info_unittest.cc b/base/system/sys_info_unittest.cc
+index 45a9d6b797..a64e924b46 100644
+--- a/base/system/sys_info_unittest.cc
++++ b/base/system/sys_info_unittest.cc
+@@ -520,7 +520,8 @@ TEST_F(SysInfoTest, ScopedRunningOnChromeOS) {
+ 
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_POSIX)
++// DesktopOS reports no kernel version.
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_DESKTOPOS)
+ TEST_F(SysInfoTest, KernelVersionNumber) {
+   auto current_kernel_version = SysInfo::KernelVersionNumber::Current();
+ 
+@@ -541,7 +542,7 @@ TEST_F(SysInfoTest, KernelVersionNumber) {
+       current_kernel_version.bugfix + 1);
+   EXPECT_LT(current_kernel_version, next_bugfix_kernel_version);
+ }
+-#endif  // BUILDFLAG(IS_POSIX)
++#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+ TEST_F(SysInfoTest, NumberOfEfficientProcessors) {
