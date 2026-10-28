@@ -356,11 +356,12 @@ cannot open files outside its view, reach the network, start programs, or widen 
 service that opens others for it, such as the service registry, a device service or the Open
 service.
 
-The OS does not randomize where it places programs, libraries and memory, which would harden the
-same boundary. The [address randomization proposal](../../DesktopOS/library/address-randomization-proposal.md)
-gives each file one random base shared by every process that loads it, so Chromium's 11.5 MiB of
-RELRO would be relocated once and shared by all its processes rather than copied into each.
-Phase 4 of the
+The OS randomizes where it places programs, libraries and memory, which hardens the same boundary
+([address randomization](../../DesktopOS/library/address-randomization.md)). Chromium gets one
+random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
+and shared by all of them rather than copied into each, and a later child process binds nothing.
+Chromium's GN build calls clang itself, so it is not yet linked with `-z now` as the OS's images
+are. Phase 4 of the
 [large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases)
 holds the measurements that wait on a running browser: contention for each address space's one
 region lock, a lazy `MADV_FREE` and large pages.
