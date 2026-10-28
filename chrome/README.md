@@ -27,7 +27,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, stats, jit
+Chromium/Manifest.json                   windows, local and internet networks, stats, jit, Downloads
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
 
@@ -43,42 +43,79 @@ keeps its profiles in `/User/State/Chromium`.
 
 ## Results
 
-On aarch64, built against the SDK of DesktopOS `ea509f64` (staging recorded `ea509f640e75-dirty`)
-on 2026-10-27, and run in the production images of DesktopOS `f1f9248f` under
-Hypervisor.framework on the Apple silicon Mac, with 4 GB and 4 processors and no window, driven
-through QMP:
+On 2026-10-27, on aarch64 (built against the SDK of DesktopOS `ea509f64`) and on x86_64 (built
+against the SDK of `f1f9248f`, run under QEMU's TCG with the build's Haswell CPU), the browser
+opened from the launcher after the review sheet, drew its window with the tab strip, the omnibox
+and the new tab page, and loaded `example.com` from the internet with its Arabic, Chinese and
+Cyrillic text drawn. On aarch64 the profile in `/User/State/Chromium` lasted from one boot to the
+next.
 
-- Opening Chromium from the launcher showed the OS's review sheet with the five things the
-  manifest declares, and Open started the browser.
-- The browser opened a window of the compositor, captioned with the page's title and Chromium's
-  icon, with the tab strip, the toolbar and the omnibox below it and no caption buttons of its
-  own. The new tab page drew, with an infobar saying Google API keys are missing.
-- Typing `example.com` in the omnibox loaded the page from the internet, with its Arabic,
-  Chinese and Cyrillic text shaped and drawn.
-- The profile in `/User/State/Chromium` lasted from one boot to the next: after a machine was
-  stopped by quitting QEMU, the next start offered to restore its pages.
+On 2026-10-28 the browser's fundamentals were tried on aarch64, under Hypervisor.framework on the
+Apple silicon Mac with 4 GB and 4 processors and no window, driven through QMP, in the production
+images of DesktopOS `9a7409f2` and later `d5a75f40`. The first pass ran the bundle built on
+2026-10-27; the second, a bundle built against the SDK of `9a7409f2` (recorded as `b4d4e786-dirty`,
+the export of its tree before the commit) with the storage, file dialog and downloads changes
+described above, on a fresh data volume.
 
-Again on aarch64, after the patches changed, built against the same SDK on 2026-10-27 and run in
-production images built from DesktopOS `b1fa6058`'s working tree, which held another change to the
-kernel in progress: the browser started from the launcher and loaded `example.com` as before, and
-`ps` in a Terminal listed eight Chromium processes. With the Terminal opened beside it, the
-Terminal's text covered Chromium's half of the screen as well as its own, under Chromium's caption,
-and a click there went to the Terminal. Whether that is Chromium's, the Terminal's or the
-compositor's doing was not found.
+- **Clicks and keys.** Clicks reached the page (a link on `example.com` loaded IANA's page) and the
+  browser's own UI: the omnibox, back, a tab, the app menu, a bubble's close button, the sad
+  tab's Reload and the download button. Ctrl+T, Ctrl+W, Ctrl+N, Ctrl+Shift+W, Ctrl+D, Ctrl+H and
+  Ctrl+L did what they do elsewhere.
+- **Resizing.** With a Terminal moved into the right half of the screen (Super+Shift+Right), the
+  browser took the left half and laid its pages out again at the new width.
+- **Tabs and windows.** A second tab opened its own renderer. A second window, like any new window,
+  became a tab of the focused window's stack ([windows](../../DesktopOS/services/windows.md)).
+  The same placement explains what the 2026-10-27 run saw, the Terminal's text across "Chromium's
+  half" of the screen: the Terminal opened as the second tab of the browser's stack, which divides
+  the caption between the two tabs and shows one window over the whole stack.
+- **Menus and bubbles.** The app menu, a `<select>` list in Settings, the bookmark bubble, the
+  download bubble and the "Restore pages?" bubble opened as popups and took clicks.
+- **Settings, history and bookmarks.** Settings opened from the menu; turning on the home button
+  showed it in the toolbar. History listed the day's visits and those of the boot before. The
+  bookmark manager first hung (below); in the second pass it listed the bookmark Ctrl+D had made.
+- **Local storage.** In the first pass every page that touched `localStorage` hung, the bookmark
+  manager among them. LevelDB in the storage service had asked the browser for its directory, to
+  sync it; the browser's reply carried the directory's descriptor, which cannot pass between
+  processes, so Mojo's channel to the service stopped writing and the service waited for replies
+  that never came ([storage](#how-it-is-ported)). In the second pass `localStorage` and IndexedDB
+  read and wrote.
+- **Downloads.** In the first pass a download from a browser started in a Terminal, which sees
+  everything, went to `/User/Home/Downloads`, and one from a browser opened from the launcher,
+  which did not see that folder, stopped the browser in the file dialog Chromium falls back to. In
+  the second pass, with the folder declared, a download from the launcher's browser went there,
+  and Ctrl+S and Ctrl+O did nothing, as a dialog that is closed at once does.
+- **Ending a renderer.** `ps` and `free` in a Terminal beside the browser, first pass:
 
-On x86_64, built against the SDK of DesktopOS `f1f9248f` on 2026-10-27, and run in the
-production images of DesktopOS `b1fa6058` under QEMU's TCG with the build's Haswell CPU, 4 GB and
-4 processors, driven the same way: the launcher listed Chromium with its icon, the review sheet
-asked for the same five things, and Open started the browser. Its window, caption icon, tab
-strip, omnibox and new tab page were drawn as on aarch64 when the screen was next looked at, 90
-seconds later. Typing `example.com` in the omnibox loaded the page, with its Arabic, Chinese and
-Cyrillic text drawn. The log had no crash.
+  | Step | Chromium processes | Used memory |
+  |---|---|---|
+  | `example.com` in one tab | 7 | 524 MB |
+  | `wikipedia.org` in a second tab | 9 | 632 MB |
+  | the second tab closed | 6 | 501 MB |
+  | `chrome://kill` in the first tab | 5 | 458 MB |
+  | reloaded, then `chrome://crash` | 5 | 456 MB |
 
-On neither architecture were clicks in the browser, menus, more than one tab, settings,
-downloads, sign-in or file dialogs tried. The aarch64 log has Chromium's notes about what
-DesktopOS's Ozone platform and base do not implement (the screen saver and idle time, modal
-windows, the battery, resident page counts), a missing `liboptimization_guide_internal.so` that
-Chromium only loads if it is there, and WebRTC's complaint that it cannot count processors.
+  `chrome://kill` and `chrome://crash` each showed the "Aw, Snap!" page, with error codes 15 and 11
+  (the signal that ended the renderer), its process was gone from `ps`, and Reload loaded the page
+  again in a new one. `sysctl memory.unattributed`, pageset pages no process pays for, stayed at
+  73,728 throughout, so no shared buffer outlived the processes that held it.
+- **Stopping the machine during writes.** A page wrote `localStorage`, IndexedDB and a history
+  entry every 20 ms, from a browser started in a Terminal, and QEMU was quit three times while it
+  did. Each time `mkdesktopfs.py --check` found the data volume sound and the browser started again
+  and offered to restore its pages. The 16 SQLite databases of the profile, copied off the volume
+  after the third stop with their journals, all passed `PRAGMA integrity_check`, History with
+  2,231 visits. LevelDB opened every time. Where the origin's IndexedDB store had existed for
+  minutes before the writes, 1,477 of about 1,500 records survived. Where the writes made the store,
+  twice its directory held only LevelDB's `LOG` and `LOCK` after the stop, nothing else of the 45 to
+  50 seconds of writes, and the browser made the store again empty; a fourth stop, of a new store
+  on another origin, kept its files. Local storage kept 251 to 752 of 1,500 to 2,400 keys, Chromium
+  itself writing them to LevelDB in batches. Why a new store's other names were lost is not known
+  yet; the volume's checks find nothing wrong with what it holds.
+
+The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
+(the screen saver and idle time, modal windows, the battery, resident page counts), a missing
+`liboptimization_guide_internal.so` that Chromium only loads if it is there, WebRTC's complaint
+that it cannot count processors, and a repeated "Requested load of chrome://newtab/ for incorrect
+profile type".
 
 ## How it is ported
 
@@ -140,7 +177,16 @@ where DesktopOS is like it and Linux where it is a Unix:
   Rust ([Rust](../chromium/README.md#rust)).
 - **Paths.** The profile directory is `/User/State/Chromium`, the program's state directory, and the
   cache is in the profile. Documents, downloads, music, pictures and videos are folders of those
-  names in the home directory, Linux's choices when XDG names none.
+  names in the home directory, Linux's choices when XDG names none. Of those, the manifest declares
+  only the downloads folder, `/Home/Downloads`, which the browser makes if it is not there, so
+  opened from the launcher it sees no other folder of the home directory.
+- **Storage.** The storage service, which keeps local storage, session storage and the other
+  per-site stores, runs in a process of its own, as on Linux, and reaches the profile through the
+  browser's filesystem interface. LevelDB there syncs no directory: `fsync()` of a directory does
+  nothing on DesktopOS, and the browser would have to send the service the directory's descriptor,
+  which cannot pass between processes.
+- **File dialogs** cancel at once, as if the person had closed them: the OS's own file dialog, which
+  the Open service shows, is not used yet.
 - **Saved passwords and cookies** are encrypted with the fixed key Chromium's POSIX key provider
   holds, which Linux falls back to without a key store. It hides them from a casual reader of the
   files, not from anyone who can read them.
@@ -181,7 +227,8 @@ checked in a running browser.
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
 - **Desktop integration.** No clipboard shared with other programs, no drag and drop, no file
-  dialogs, no dead keys or input methods, and no hand cursor, which the Cursors icon set lacks.
+  dialogs (a download that has to ask where to go is canceled, and a file input stays empty), no
+  dead keys or input methods, and no hand cursor, which the Cursors icon set lacks.
 - **Popups.** The compositor has no nested popups, so a popup opened from a popup, such as a
   submenu or a tooltip over a menu, is not shown, and a window has one popup at a time. Menus
   have no outline, so a white menu over a white page shows only its items.
@@ -200,10 +247,14 @@ checked in a running browser.
 - **Removable storage.** `chrome.imageWriterPrivate` lists no devices.
 - **Proxy settings.** The settings page's link to the system's proxy settings does nothing.
 - **Locales.** Only American English is staged.
+- **Stores made just before a stop.** Twice of three times, an IndexedDB store the browser made 45
+  to 50 seconds before the machine was stopped by cutting its power came back empty, its LevelDB
+  files gone but for `LOG` and `LOCK` ([results](#results)). The cause, in the browser's writes or
+  the OS's file system, is not known.
 - **Google services.** The build has no Google API keys, so sync, translation, safe browsing's
   lookups and the other services that need them are off, and an infobar says so.
 
 ## Next steps
 
 The browser's next steps are the Chromium port's ([next steps](../chromium/README.md#next-steps)):
-its fundamentals tried by hand, desktop integration, confined processes, and a GPU process.
+what trying its fundamentals left open, desktop integration, confined processes, and a GPU process.

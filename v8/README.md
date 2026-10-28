@@ -1,9 +1,7 @@
 # v8
 
 This port builds V8's `d8` shell as the `d8` bundle, the first step of the
-[Chromium port](../chromium/README.md). It builds for aarch64 and x86_64; `d8` has been built and
-run on x86_64 alone, though the aarch64 V8 runs in the [chrome](../chrome/README.md) port's
-browser.
+[Chromium port](../chromium/README.md). It builds and runs for aarch64 and x86_64.
 
 V8 is 15.6.75.19, the revision Chromium 156.0.8078.47 pins (`392e44423f46d75904da712fadea4c7d5d97967f`),
 built for `target_os = "desktopos"` from the chromium port's gclient checkout
@@ -14,15 +12,16 @@ built for `target_os = "desktopos"` from the chromium port's gclient checkout
 
 ```sh
 ../DesktopOS/tools/toolchain.py bindgen     # once, in the OS checkout: bindgen and libclang
-./ports.py build v8 --arch x86_64
+./ports.py build v8 --arch x86_64           # or aarch64
 ```
 
 The first build syncs `build/gclient/chromium` if the chromium port has not, and builds in
-`build/gclient/chromium/src/out/v8-x86_64`, about 6,450 steps, with GN loading only `//v8:d8` and
-what it depends on. It stages `out/x86_64/d8`:
+`build/gclient/chromium/src/out/v8-<arch>`, about 6,450 steps, with GN loading only `//v8:d8` and
+what it depends on. It stages `out/<arch>/d8`:
 
 ```
-d8/d8                  the shell, stripped (82 MB), with V8's snapshot and ICU's data linked in
+d8/d8                  the shell, stripped (77 MB on aarch64, 82 MB on x86_64), with V8's snapshot
+                       and ICU's data linked in
 d8/Manifest.json       declares jit
 d8/Licenses/V8.txt     V8's LICENSE
 ```
@@ -30,7 +29,7 @@ d8/Licenses/V8.txt     V8's LICENSE
 Its debug data, `split/d8.dbg` in the build directory, which the shell's debug link names, stays
 out of the bundle.
 
-For a QEMU run, with the machine stopped, `./ports.py install v8 --arch x86_64` puts it in the
+For a QEMU run, with the machine stopped, `./ports.py install v8 --arch <arch>` puts it in the
 production build's data volume as `/User/Apps/d8`. In Terminal, run `/User/Apps/d8/d8`.
 
 ## How it is ported
@@ -82,32 +81,58 @@ whenever `build_with_chromium` is), so its array buffers come from malloc.
 
 ## What was tried
 
-Last built from the chromium port's checkout against the x86_64 production SDK of DesktopOS
-`998be657` (staging recorded `810ef881-dirty`; see the chromium port's
-[results](../chromium/README.md#results)), on 2026-10-22, and run in QEMU with 2 GB and the
-build's `qemu-command.txt` (`./ports.py install v8 --arch x86_64`, then a script from Terminal).
-A script run with `--allow-natives-syntax --expose-gc` printed `42 15.6.75.19`, Maglev code for
-an optimized function (status 41), a WebAssembly load in bounds and a trap out of bounds with
-the trap handler enabled, `Intl.NumberFormat("de-DE")`, a `Temporal.PlainDate`, and `gc()` after
-allocating 200 arrays. The stripped shell is 82 MB, where the standalone V8 checkout's was 46 MB;
-the difference has not been looked into.
+On 2026-10-28, `d8` built against the SDK of DesktopOS `d5a75f40` on x86_64, and of `9a7409f2` on
+aarch64 (recorded as `b4d4e786-dirty`, the export of its tree before the commit), ran in the
+production images of DesktopOS `d5a75f40` with 4 GB and 4 processors: aarch64 under
+Hypervisor.framework on the Apple silicon Mac, x86_64 under QEMU's TCG with the build's Haswell
+CPU. A script run with `--allow-natives-syntax --expose-gc` printed, on both, `42 15.6.75.19`,
+Maglev code for an optimized function (status 41), a WebAssembly load in bounds and
+`RuntimeError: memory access out of bounds` for one past the end, `Intl.NumberFormat("de-DE")`, a
+`Temporal.PlainDate` sum, `gc()` after allocating 200 arrays, and a number a `Worker` sent back.
+WebAssembly's trap handler was on on x86_64 and off on aarch64, where V8 checks bounds in code. A
+loop of 3×10⁸ iterations took 429 ms on aarch64 and 3,527 ms on x86_64; with `--jitless`, 3×10⁷
+took 337 ms and 6,141 ms, about 8 and 17 times longer per iteration.
 
-The results below are from the standalone V8 checkout, against DesktopOS `56c51312` on
-2026-10-21 with 1 GB, and the JIT timing from the build before, against `40d2e6b5`.
+### mjsunit
+
+V8's runner cannot start a program in DesktopOS, so the suite ran in three steps. On the Mac,
+`tools/run-tests.py --variants=default --random-seed=1234` was given a command prefix that
+recorded each command it would run instead of running it, along with the variables a test's
+`// Environment Variables:` line sets. In DesktopOS, a Python script ran those commands with the
+staged `d8`, from a copy of `test/mjsunit` and the `tools` modules its tests import, four at a
+time, keeping each one's status and output. Back on the Mac, `run-tests.py` ran again with a prefix
+that played each command's recorded result back, so V8's own status files judged them.
+
+On aarch64, the 9,110 tests of the default variant took 328 seconds. 9,096 had the outcome the
+status files expect. Ten more failed only because that run did not yet pass on the time zone and
+locale variables they ask for, and passed when run again with them. The rest:
+
+- `regress/regress-rab-proto-oob` makes an ArrayBuffer of 4 GiB and one byte, which Linux leaves
+  untouched. The OS ended `d8` for want of memory, after it owned 954,144 pages (3.6 GiB).
+- `wasm/interrupt-worker-with-perf`, which runs with `--prof`, faulted writing past a mapping in
+  the C library's `memcpy`, in both runs.
+- `compiler/regress-turbolev-phi-unregistered`, `maglev/regress-526294991` and
+  `regress/regress-1158124` passed when run alone, in 3.5 to 7.5 seconds, but timed out after 120
+  seconds when four tests ran at once. Why has not been looked into.
+
+On x86_64, the 9,128 tests, run with the variables from the start, took about 15 minutes under
+TCG, and 9,126 had the expected outcome. `regress/regress-rab-proto-oob` was ended for want of
+memory as on aarch64, and `maglev/regress-464612781` timed out after 300 seconds. The profiler
+test and the three that timed out on aarch64 passed. Once, after 8,750 tests, the kernel
+stopped with "Page fault at 0xfffffe802e3a0018 (error 2)" as a `d8` that had aborted, as tests
+expect some to, was ending; the 378 tests left ran again without it. What the kernel was doing has
+not been looked into.
+
+The results below are from 2026-10-22, built against the x86_64 production SDK of DesktopOS
+`998be657` (staging recorded `810ef881-dirty`), and from the standalone V8 checkout, against
+DesktopOS `56c51312` on 2026-10-21 with 1 GB, with the JIT timing from the build before, against
+`40d2e6b5`.
 
 - `d8 -e 'print(6*7, version())'` printed `42 15.6.75.19`. V8 froze its flags after
   initialization, as it does by default: `OS::SetDataReadOnly` makes their page of the image
   read-only with `mprotect` and stops the shell if that fails.
-- A script run with `--allow-natives-syntax --expose-gc` printed the expected results for:
-  a function optimized with `%OptimizeFunctionOnNextCall`, which reported Maglev code (status
-  bits 1, 8 and 32); a WebAssembly module's load in bounds, and out of bounds trapping as
-  `RuntimeError: memory access out of bounds`; `Intl.NumberFormat("de-DE")` and
-  `Intl.DateTimeFormat` from ICU's data; `Temporal.PlainDate`, from the Rust crates; the date;
-  `gc()` after allocating 200 arrays; and a `Worker` posting a message back.
-- A loop of 3×10⁸ iterations took 4,433 ms; with `--jitless`, 3×10⁷ took 12,487 ms, about 28
-  times longer per iteration, so the JIT compiles and runs code.
-- WebAssembly's trap handler is on (`%IsWasmTrapHandlerEnabled()`): 1,000 loads past the end of
-  a one-page memory each trapped as `RuntimeError`, in 486 ms altogether, about half a
+- WebAssembly's trap handler is on (`%IsWasmTrapHandlerEnabled()`) on x86_64: 1,000 loads past
+  the end of a one-page memory each trapped as `RuntimeError`, in 486 ms altogether, about half a
   millisecond per fault. With `--no-wasm-trap-handler`, which checks bounds in code, the same
   1,000 took 60 ms. Out-of-bounds accesses are rare; the handler saves the checks on the rest.
 
@@ -116,5 +141,5 @@ Not working or not tried yet:
 - That a fault outside WebAssembly still crashes the shell, as the handler declining it should,
   was not tried.
 - Whether the V8 sandbox got its full reservation, rather than falling back to a partially
-  reserved one, was not checked. The sampler (`--prof`), aarch64, and V8's own test suites
-  (mjsunit, test262) have not been run.
+  reserved one, was not checked, and test262 has not been run. The stripped shell is 82 MB on
+  x86_64, where the standalone V8 checkout's was 46 MB; the difference has not been looked into.

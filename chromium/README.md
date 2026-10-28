@@ -66,42 +66,38 @@ fit. In Terminal:
 
 ## Results
 
-Each run installed the bundle with `./ports.py install chromium`, and a script run from Terminal
-ran each test program in full with `--test-launcher-jobs=2`. The test launcher runs every batch
-of tests in a child process, and Mojo's multi-process tests start further children with channels
-passed at launch. QEMU ran the build's `qemu-command.txt` with 4 processors on the Apple silicon
-Mac:
-
-- **x86_64**, on 2026-10-23: built against the SDK of DesktopOS `9dcf16a4`, emulated, with 2 GB.
-- **aarch64**, on 2026-10-24: built against the SDK of DesktopOS `8a60aae5` (staging recorded
-  `9e6b63e0-dirty`, its parent with those changes), under Hypervisor.framework, with 4 GB.
-  `base_unittests` ran before that commit let programs read the counter, which abseil's cycle
-  clock in Mojo's children needs.
+Each run installed the bundle in the production data volume, and a script run from Terminal ran
+each test program in full with `--test-launcher-jobs=2`. The test launcher runs every batch of
+tests in a child process, and Mojo's multi-process tests start further children with channels
+passed at launch. QEMU ran the build's `qemu-command.txt` with 4 processors and 4 GB on the Apple
+silicon Mac. On 2026-10-28 both architectures ran bundles built against the SDK of DesktopOS
+`d5a75f40`, in its production images: aarch64 under Hypervisor.framework, x86_64 emulated.
 
 | Program | Architecture | Tests | Passed | Failed | Timed out | Crashed | Time |
 |---|---|---|---|---|---|---|---|
-| `base_unittests` | x86_64 | 8,426 | 8,402 | 21 | 1 | 2 | 347 s |
-| `base_unittests` | aarch64 | 8,410 | 8,386 | 21 | 1 | 2 | 187 s |
-| `mojo_unittests` | x86_64 | 1,502 | 1,501 | 0 | 1 | 0 | 162 s |
-| `mojo_unittests` | aarch64 | 1,502 | 1,502 | 0 | 0 | 0 | not recorded |
+| `base_unittests` | aarch64 | 8,414 | 8,398 | 13 | 1 | 2 | 217 s |
+| `base_unittests` | x86_64 | 8,430 | 8,415 | 13 | 0 | 2 | 272 s |
+| `mojo_unittests` | aarch64 | 1,502 | 1,502 | 0 | 0 | 0 | 36 s |
+| `mojo_unittests` | x86_64 | 1,502 | 1,502 | 0 | 0 | 0 | 42 s |
 
-The same base tests fail on both architectures.
+The tests that fail are the same on both architectures, but for the symbolic link watcher, which
+timed out on aarch64 and passed on x86_64 in 12 seconds.
 
-Not run: 80 of base's tests and 8 of Mojo's, which upstream disables or the port disables
-because they test what DesktopOS does not have: permission bits and ACLs, named pipes, `/proc`
-and access times (`0015` in [patches/src](patches/src)).
+Not run: 80 to 95 of base's tests and 8 of Mojo's, which upstream disables, or the port does because
+they test what DesktopOS does not have: permission bits and ACLs, named pipes, `/proc` and access
+times (`0015` in [patches/src](patches/src)), which also leaves out a test of the kernel's
+version.
+
+Mojo's handle passing takes time in proportion to the files passed: its test passed 64, 128, 255
+and 512 files in 49, 95, 190 and 434 ms on aarch64, and in 436, 840, 1,664 and 3,210 ms on
+x86_64.
 
 What fails, by cause:
 
-- **Mojo's largest handle-passing case, on x86_64.** `PlatformHandlePassing/4` passes 512 files
-  in one message and times out there; it passes on aarch64. The smaller cases pass, but take
-  longer per file as the count grows: 64 files took 2.4 s, 128 took 8.2 s and 255 took 28.7 s.
-  Passing itself is not where the time goes: a program passing 512 files over a socket pair, 64
-  to a message, took 150 ms, and creating them in `/tmp` 1 s (the same run). Where it does go is
-  not yet investigated.
 - **File watching through a symbolic link.** `FilePathWatcherTest.RecursiveWithSymLink` watches
   a link and expects to hear of changes where it leads, which `desktop::vfs::PathWatch` does not
-  follow ([how it is ported](#how-it-is-ported)).
+  follow ([how it is ported](#how-it-is-ported)). It timed out on aarch64; why it passed on
+  x86_64 has not been looked into.
 - **Unix file semantics the OS doesn't have:**
   - `FD_CLOEXEC`, which isn't kept (`OpenFileNoInheritance`);
   - one large `SetLength` (`FileTest.Length`).
@@ -121,12 +117,12 @@ What fails, by cause:
   - stack traces name only exported symbols (`OutputToStream`);
   - no resident-page counts, since there's no `mincore` (`CountResidentBytes`,
     `CountResidentBytesInSharedMemory`).
-- **Not yet investigated:**
-  - `ThreadLocalStorageTest.UseTLSDuringDestruction`;
-  - `FilePathTest.CompareIgnoreCase` (`"SS"` against `"ẞ"`);
-  - `PathServiceTest.Get`, `DriveInfoTest`, `SysInfoTest.KernelVersionNumber`;
-  - `MakeAbsoluteFilePathNoResolveSymbolicLinks`, `FileToFILE`;
-  - `ImportantFileWriterTest.FailedWriteWithObserver`.
+
+Where DesktopOS differs by design, the tests expect it (`0010` and `0015`): no desktop folder or
+cache directory (`PathServiceTest.Get`), nothing said about what a volume is stored on
+(`DriveInfoTest`), a working directory that stays readable once removed
+(`MakeAbsoluteFilePathNoResolveSymbolicLinks`), and a path's `..` removed as text
+(`ImportantFileWriterTest.FailedWriteWithObserver`).
 
 ## How it is ported
 
@@ -153,7 +149,10 @@ Chromium's POSIX paths wherever the OS's C library gives them the behavior they 
   and keeps its own from then on, where Linux shares one offset
   ([local sockets](../../DesktopOS/services/local-sockets.md#what-can-be-passed)). A socket arrives
   blocking in the process that receives it, since `O_NONBLOCK` is each process's own, so
-  `channel_posix.cc` sets it again there.
+  `channel_posix.cc` sets it again there. Any other descriptor, such as a directory's, fails the
+  message it is in, and the channel then writes nothing more while it goes on reading, as it does
+  on any platform when a write fails; on DesktopOS that is logged ("A message's descriptors cannot
+  be passed"), since the peer only sees its replies stop coming.
 - **Shared memory regions** are pagesets wrapped as handle descriptors
   (`platform_shared_memory_region_desktopos.cc`). A writable region keeps POSIX's pair of
   descriptors: its read-only one holds a duplicate with read rights alone, and mapping it
@@ -275,33 +274,38 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 
 | Milestone | Exit evidence | Where it stands |
 |---|---|---|
-| 1. The build | A `desktopos` GN toolchain, and `d8` cross-built against the SDK | Done for both architectures; `d8` has been run on x86_64 only ([v8](../v8/README.md#what-was-tried)) |
-| 2. Runtime primitives | V8's JIT and WebAssembly; memory protection, aligned reservations, threads, timers, nonblocking streams, child exit and IPC | `d8`'s JIT compiles and runs code, and WebAssembly's trap handler catches out-of-bounds loads, on x86_64; the browser runs V8 on both. Whether the V8 sandbox gets its full reservation has not been checked, and V8's own suites (mjsunit, test262) have not been run |
+| 1. The build | A `desktopos` GN toolchain, and `d8` cross-built against the SDK | Done for both architectures; `d8` runs on both ([v8](../v8/README.md#what-was-tried)) |
+| 2. Runtime primitives | V8's JIT and WebAssembly; memory protection, aligned reservations, threads, timers, nonblocking streams, child exit and IPC | `d8`'s JIT compiles and runs code on both, WebAssembly traps out-of-bounds loads (through the trap handler on x86_64, by checks in code on aarch64), and mjsunit passes but for the tests [v8](../v8/README.md#what-was-tried) names. Whether the V8 sandbox gets its full reservation has not been checked, and test262 has not been run |
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([results](#results)) |
-| 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | The browser renders pages and takes typing on both, and runs as eight processes on aarch64 ([chrome](../chrome/README.md#results)). Clicks in the page, resizing, buffer release and crash cleanup have not been tried in it |
-| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: a window with the tab strip, the omnibox and the new tab page, pages from the internet, and a profile that lasted from one boot to the next. No sandbox, and none of the integration the [chrome limitations](../chrome/README.md#limitations) name |
+| 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([chrome](../chrome/README.md#results)) |
+| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. No sandbox, and none of the integration the [chrome limitations](../chrome/README.md#limitations) name |
 | 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Not started |
 
 ## Next steps
 
 This section is a proposal. The steps are in order; staying current runs beside them.
 
-### 1. The browser's fundamentals
+### 1. What the fundamentals left open
 
-Try by hand, on aarch64 and briefly: clicks in pages and in the browser's own UI, resizing, more
-than one tab and window, menus and bubbles, settings, history, bookmarks and a download. Find out
-why a Terminal tiled beside the browser drew its text over the browser's half and took its clicks,
-whether that is the Ozone platform's, the Terminal's or the compositor's doing.
+Trying the browser's fundamentals on 2026-10-28 ([chrome results](../chrome/README.md#results))
+left these, which come before the rest:
 
-Show what milestone 4 still asks for: closing a tab, and ending a renderer with `chrome://kill` and
-`chrome://crash`, gives its shared buffers and pages back (`ps` and the
-[Stats service](../../DesktopOS/services/stats.md) before and after), and the browser shows the
-crashed tab and can reload it. Stop the machine during writes a few times, by quitting QEMU, and
-check that the profile's SQLite and LevelDB databases recover.
-
-Run `base_unittests` and `mojo_unittests` again on both architectures, and work through the
-failures [not yet investigated](#results) and x86_64's 512-file timeout; they were last run in
-full on 2026-10-23 and 24. Run `d8` on aarch64, and V8's mjsunit tests on both.
+- **A store made just before a power cut.** Twice of three times, an IndexedDB store the browser
+  made 45 to 50 seconds before QEMU was quit came back with only LevelDB's `LOG` and `LOCK`, while
+  the volume checked sound and stores made earlier kept nearly everything. A shell loop making,
+  writing, renaming and removing files in a new directory the same way kept them all, once. What
+  differs is that the browser makes the store's files for the storage service and passes their
+  descriptors to it; whether the names are lost in the browser's writes or in the file system is
+  the question.
+- **A kernel panic.** Once in x86_64's mjsunit run the kernel stopped with a page fault in its
+  own address space while a `d8` that had aborted was ending ([v8](../v8/README.md#what-was-tried)).
+- **mjsunit's crashes** ([v8](../v8/README.md#what-was-tried)): `d8` ended by the OS for want of
+  memory when a test makes a 4 GiB ArrayBuffer it does not touch, and on aarch64 the profiler
+  (`--prof`) faulting in a worker.
+- **Directories between processes.** No directory's descriptor can pass between processes, so the
+  sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
+  service that is given a directory would have to be given it by path. Confining the processes
+  (step 3) may want the OS to pass one as it passes a file, as a new channel on it.
 
 ### 2. Desktop integration
 
