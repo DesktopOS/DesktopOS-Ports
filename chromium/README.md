@@ -360,8 +360,8 @@ The OS randomizes where it places programs, libraries and memory, which hardens 
 ([address randomization](../../DesktopOS/library/address-randomization.md)). Chromium gets one
 random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
 and shared by all of them rather than copied into each, and a later child process binds nothing.
-Chromium's GN build calls clang itself, so it is not yet linked with `-z now` as the OS's images
-are. Phase 4 of the
+The desktopos clang driver links it with `-z now`, as the OS's own images are, so its PLT's slots
+are read-only once it starts. Phase 4 of the
 [large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases)
 holds the measurements that wait on a running browser: contention for each address space's one
 region lock, a lazy `MADV_FREE` and large pages.
