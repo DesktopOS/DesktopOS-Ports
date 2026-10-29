@@ -145,7 +145,7 @@ sound is off with a message and the game goes on. A failed stream is not reopene
 ## Testing
 
 On 2026-10-12, `./ports.py test quake3e --arch all` and `./ports.py build --all --arch all`
-passed against SDKs exported from OS commit `2fd707abf4f8`, which added what the port needed:
+passed against SDKs exported from OS commit `4ed33a5abbb2`, which added what the port needed:
 `devices:gpu` in bundle manifests, the Khronos Vulkan headers in the SDK, `getifaddrs` and
 nonblocking standard streams.
 
@@ -166,7 +166,7 @@ forwarding UDP port 27960, and a private 1.5 GiB data volume holding the bundle 
 - `/User/Apps/Quake3/Quake3` opened its window, made the window surface and stopped with
   `vkEnumeratePhysicalDevices returned VK_ERROR_INITIALIZATION_FAILED`, as there is no GPU.
 
-On the AMD laptop the same day, a build against OS commit `e56a9d737979` opened its window at
+On the AMD laptop the same day, a build against OS commit `a9ab4e01492c` opened its window at
 1912×1010, chose the Vega 8 under RADV with FIFO presentation, finished `R_Init`, opened its sound
 stream and compiled `ui.qvm`, then ended with a page fault fetching from the heap: the JIT's code,
 then in `malloc`ed memory. The `mmap` patch and the larger stack followed and have not run yet,
@@ -174,23 +174,23 @@ so the JIT has not run anywhere. The OS's test suite checks that read/write memo
 called, in QEMU on both architectures.
 
 On 2026-10-13, `./ports.py build --all --arch all` and `./ports.py test quake3e --arch all` passed
-against SDKs exported from OS commit `84fc3626`, whose `Compositor.createWindow` takes a
+against SDKs exported from OS commit `67b0b5e0`, whose `Compositor.createWindow` takes a
 `presentation` in place of its `fullscreen` flag; `window::Presentation` keeps its names, so the
 port needed no change. That build has not been launched.
 
 On 2026-10-13, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
-`cc1b5913`, the first with the fullscreen request. Opening fullscreen has not run, since QEMU has no
+`b73f7007`, the first with the fullscreen request. Opening fullscreen has not run, since QEMU has no
 GPU the port can draw with.
 
 On 2026-10-13, `./ports.py build --all --arch all` also passed against SDKs exported from OS
-commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been launched.
+commit `63b41461`, whose builtins add `__clear_cache`; that build has not been launched.
 
-On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
+On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `00619454`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
 production x86_64 QEMU run of that tree, typing `quake` in the launcher offered **Quake 3** with its
 icon. It was not launched, so its caption's icon has not been seen.
 
 On 2026-10-16, `./ports.py test quake3e --arch all` passed against SDKs exported from OS commit
-`7ac5a3800507`, whose handles are 64 bits; the window surface's channel is passed with all of them.
+`85d3815f7086`, whose handles are 64 bits; the window surface's channel is passed with all of them.
 That build has not run on the AMD laptop, so the window surface has not been tried with it. In a
 production x86_64 QEMU run of that commit, with only a `default.cfg` and `+set fs_game x` to pass
 the pak checks, `/User/Apps/Quake3/Quake3` opened its window and exited with `Sys_Error:

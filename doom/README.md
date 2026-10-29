@@ -238,7 +238,7 @@ The OS suite exercises the Audio service separately; it does not launch Doom.
 
 On 2026-10-11, `./ports.py test doom --arch all` and
 `./ports.py build --all --arch all` passed against SDKs exported from OS commit
-`4cf08135b0d6` on both architectures. The same day, in a production aarch64 QEMU run
+`674f829180ac` on both architectures. The same day, in a production aarch64 QEMU run
 of that commit with Virtio sound and the WAV backend, `sound-tone 1` played, then
 `/User/Apps/Doom/Doom -iwad /Home/Doom/doom1.wad --frames=300` with the shareware
 1.9 IWAD opened both streams, presented 300 frames and exited without an abort.
@@ -246,19 +246,19 @@ The capture held 2,101,228 samples, 1,897,422 of them nonzero, with a peak magni
 of 5,408. x86_64 was built but not launched.
 
 On 2026-10-13, `./ports.py build --all --arch all` and `./ports.py test doom --arch all` passed
-against SDKs exported from OS commit `84fc3626`, whose `Compositor.createWindow` takes a
+against SDKs exported from OS commit `67b0b5e0`, whose `Compositor.createWindow` takes a
 `presentation` in place of its `fullscreen` flag; `window::Presentation` keeps its names, so the
 port needed no change. That build has not been launched.
 
 On 2026-10-13, `./ports.py test doom --arch all` passed against SDKs exported from OS commit
-`cc1b5913`. In a production aarch64 QEMU run of that commit, from a copy of the data volume with
+`b73f7007`. In a production aarch64 QEMU run of that commit, from a copy of the data volume with
 Doom's remembered place removed, launching `Doom` from the panel opened its window fullscreen,
 and Super+Enter returned it to its tile.
 
 On 2026-10-13, `./ports.py build --all --arch all` also passed against SDKs exported from OS
-commit `b472fde4`, whose builtins add `__clear_cache`; that build has not been launched.
+commit `63b41461`, whose builtins add `__clear_cache`; that build has not been launched.
 
-On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
+On 2026-10-13, `./ports.py test --all --arch all` passed against SDKs exported from OS commit `00619454`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a
 production aarch64 QEMU run of that tree, the launcher's **Apps** listed Doom with its icon, choosing
 it started the game, and its window's caption showed the icon. x86_64 was built but not launched.
 

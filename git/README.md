@@ -85,7 +85,7 @@ the ssh it starts for SSH remotes, which can reach no further than git.
 
 ## Testing
 
-On 2026-10-16, against SDKs and production builds of OS commit `5181ebd2`, which moves names
+On 2026-10-16, against SDKs and production builds of OS commit `657a179d`, which moves names
 between directories ([files.md](../../DesktopOS/services/files.md#renaming-and-moving)):
 `./ports.py build --all --arch all` and `./ports.py test git --arch all` passed. In QEMU 11.1.2,
 started and driven as below with the output read from Terminal's screen, a zsh script pushed a
@@ -95,7 +95,7 @@ and `mv` succeeded, `fsck` of the bare repository found nothing, the clone held 
 commit recording the rename, and the work tree was clean.
 
 On 2026-10-15, `./ports.py build --all --arch all` and `./ports.py test git --arch all` passed
-against SDKs exported from OS commit `9daba9e3`. `./ports.py test git` builds the port; it has no
+against SDKs exported from OS commit `8b4ef04c`. `./ports.py test git` builds the port; it has no
 host checks (upstream's tests are off, and need a POSIX shell to run).
 
 The runs were the same day, against production builds of that commit in QEMU 11.1.1 with the

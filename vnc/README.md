@@ -148,23 +148,23 @@ Input:
 ## Testing
 
 On 2026-10-13, `./ports.py build --all --arch all` and `./ports.py test vnc --arch all` passed
-against SDKs exported from OS commit `84fc3626`, whose `Compositor.createWindow` takes a
+against SDKs exported from OS commit `67b0b5e0`, whose `Compositor.createWindow` takes a
 `presentation` in place of its `fullscreen` flag; `window::Presentation` keeps its names, so the
 port needed no change. That build has not been launched.
 
-On 2026-10-13 the port built for both architectures against SDKs exported from OS commit `727e174e`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a production
+On 2026-10-13 the port built for both architectures against SDKs exported from OS commit `00619454`, the first with application icons, whose tree also held an uncommitted debugging change to libui's clipboard paste. In a production
 aarch64 QEMU run of that tree, the launcher's **Apps** listed VNC with its icon, and choosing it
 opened the form, with the icon in the window's caption. x86_64 was built but not launched.
 
 On 2026-10-13 the port built for both architectures against SDKs exported from OS commit
-`b472fde4`, whose builtins add `__clear_cache`. It was not run against that commit.
+`63b41461`, whose builtins add `__clear_cache`. It was not run against that commit.
 
 On 2026-10-12 the port built for both architectures against SDKs exported from OS commit
-`2fd707abf4f8`, whose text fields take their options as `ui::FieldOptions`. It was not run
+`4ed33a5abbb2`, whose text fields take their options as `ui::FieldOptions`. It was not run
 against that commit.
 
 On 2026-10-10 the port built for both architectures against SDKs exported from OS commit
-`47f26bdb299a`. Its runs were the same day, against production builds of that commit's
+`6bfb74f0442b`. Its runs were the same day, against production builds of that commit's
 sources, in QEMU 11.1.1 machines with their usual user-mode network, started from
 `qemu-command.txt` with `-display none` and QMP, and driven by QMP keys, pointer events
 and screenshots. The server was a temporary Python RFB 3.8 server on the host (not
@@ -197,7 +197,7 @@ made it resize itself, send its clipboard and hide its cursor. It logged what it
   that run. A first attempt ended right after the resize because the test server wrote
   from two threads at once; with its writes serialized the run above passed.
 
-Earlier, on 2026-10-10, against OS commit `58bf9e5c1422`: on aarch64, against QEMU's own
+Earlier, on 2026-10-10, against OS commit `e6abef2279a4`: on aarch64, against QEMU's own
 VNC server, with `-vnc 127.0.0.1:7,password=on` and a password set through QMP
 `change-vnc-password`, the viewer passed VNC password authentication and showed the
 guest's own screen, recursively, updating continuously. That has not been repeated with
