@@ -103,25 +103,47 @@ staged `d8`, from a copy of `test/mjsunit` and the `tools` modules its tests imp
 time, keeping each one's status and output. Back on the Mac, `run-tests.py` ran again with a prefix
 that played each command's recorded result back, so V8's own status files judged them.
 
-On aarch64, the 9,110 tests of the default variant took 328 seconds. 9,096 had the outcome the
-status files expect. Ten more failed only because that run did not yet pass on the time zone and
-locale variables they ask for, and passed when run again with them. The rest:
+On 2026-10-29, on aarch64, the 9,110 tests of the default variant, given the variables, took 73
+seconds: `d8` built that day against the SDK of DesktopOS `409cc590` with uncommitted changes
+(recorded as `33259c0fd478-dirty`, by its hash before the OS's history was rewritten), in the
+production image of DesktopOS `77c5a506` with 4 GB and 4 processors under
+Hypervisor.framework. 9,109 had the outcome the status files expect. The other,
+`regress/regress-rab-proto-oob`, makes a resizable ArrayBuffer of 4 GiB and one byte and shrinks
+it, and V8 zeroes the bytes it gives up with `memset` (`BackingStore::ResizeInPlace` in
+`src/objects/backing-store.cc`), writing every page. The OS ended `d8` for want of memory, as it
+did on 2026-10-28 after `d8` owned 954,144 pages (3.6 GiB); in a machine of 8 GB the test passed
+in 1.5 seconds. Linux with 4 GB and no swap would be expected to end it too, which was not tried.
 
-- `regress/regress-rab-proto-oob` makes an ArrayBuffer of 4 GiB and one byte, which Linux leaves
-  untouched. The OS ended `d8` for want of memory, after it owned 954,144 pages (3.6 GiB).
-- `wasm/interrupt-worker-with-perf`, which runs with `--prof`, faulted writing past a mapping in
-  the C library's `memcpy`, in both runs.
-- `compiler/regress-turbolev-phi-unregistered`, `maglev/regress-526294991` and
-  `regress/regress-1158124` passed when run alone, in 3.5 to 7.5 seconds, but timed out after 120
-  seconds when four tests ran at once. Why has not been looked into.
+`wasm/interrupt-worker-with-perf`, which runs with `--prof`, crashed on 2026-10-28, and once in
+eight runs of it alone on 2026-10-29 before DesktopOS `249fef1a`. Standalone `d8` logs every
+isolate to one `v8.log` (`is_standalone_d8_shell` turns `logfile_per_isolate` off), so the
+worker's isolate opened the file with `"w+"` while the main isolate's profiler was writing it. A
+`write()` racing that truncation died in the C library's `memcpy`, an OS bug `249fef1a` fixed
+([writes and durability](../../DesktopOS/services/files.md#writes-and-durability)).
 
-On x86_64, the 9,128 tests, run with the variables from the start, took about 15 minutes under
-TCG, and 9,126 had the expected outcome. `regress/regress-rab-proto-oob` was ended for want of
-memory as on aarch64, and `maglev/regress-464612781` timed out after 300 seconds. The profiler
-test and the three that timed out on aarch64 passed. Once, after 8,750 tests, the kernel
-stopped with "Page fault at 0xfffffe802e3a0018 (error 2)" as a `d8` that had aborted, as tests
-expect some to, was ending; the 378 tests left ran again without it. What the kernel was doing has
-not been looked into.
+Three tests that timed out after 120 seconds with four running at once on 2026-10-28,
+`compiler/regress-turbolev-phi-unregistered`, `maglev/regress-526294991` and
+`regress/regress-1158124`, each took under 1.2 seconds, and so did every test that had taken more
+than 30 seconds then, with special flags or without, which suggests that run's machine stalled as
+a whole.
+The OS changes between the two runs include that fix and desktopfs committing only what changed
+(`5f17335f`, `7c636e38`); which of them removed the stalls was not isolated.
+
+A first run on 2026-10-29, in the production image of `249fef1a`, ended after about 3,500 tests
+when the kernel stopped with "Page fault at 0xfffffe8010404cb0 (translation fault at level 3,
+syndrome 96000047)", a write to an unmapped page of the kernel's pool, while `d8`s that tests
+expect to abort were ending. A production kernel printed no more than that until `77c5a506`, which
+has every build print the faulting instruction and stack pointer; the run above, which finished,
+was the only one since.
+
+On x86_64, on 2026-10-28, with `d8` built against the SDK of DesktopOS `d5a75f40` in its production
+images, the 9,128 tests, given the variables, took about 15 minutes under TCG, and 9,126 had the
+expected outcome. `regress/regress-rab-proto-oob` was ended for want of memory as on aarch64, and
+`maglev/regress-464612781` timed out after 300 seconds. The profiler test and the three that timed
+out on aarch64 passed. Once, after 8,750 tests, the kernel stopped
+with "Page fault at 0xfffffe802e3a0018 (error 2)" as an aborted `d8` was ending, which was a race
+in the kernel's slab allocator, fixed in DesktopOS `3a2ed3e6`; the 378 tests left ran again without
+it.
 
 The results below are from 2026-10-22, built against the x86_64 production SDK of DesktopOS
 `998be657` (staging recorded `810ef881-dirty`), and from the standalone V8 checkout, against

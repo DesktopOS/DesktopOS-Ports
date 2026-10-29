@@ -297,11 +297,11 @@ left these, which come before the rest:
   differs is that the browser makes the store's files for the storage service and passes their
   descriptors to it; whether the names are lost in the browser's writes or in the file system is
   the question.
-- **A kernel panic.** Once in x86_64's mjsunit run the kernel stopped with a page fault in its
-  own address space while a `d8` that had aborted was ending ([v8](../v8/README.md#what-was-tried)).
-- **mjsunit's crashes** ([v8](../v8/README.md#what-was-tried)): `d8` ended by the OS for want of
-  memory when a test makes a 4 GiB ArrayBuffer it does not touch, and on aarch64 the profiler
-  (`--prof`) faulting in a worker.
+- **A kernel panic on aarch64.** Once in two of aarch64's mjsunit runs on 2026-10-29 the kernel
+  stopped with a page fault on an unmapped page of its own pool while `d8`s that had aborted were
+  ending ([v8](../v8/README.md#mjsunit)). x86_64's panic in the same place on 2026-10-28 was a slab
+  allocator race, since fixed; this one has not been seen with a production kernel that prints the
+  faulting instruction, which they have since DesktopOS `77c5a506`.
 - **Directories between processes.** No directory's descriptor can pass between processes, so the
   sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
   service that is given a directory would have to be given it by path. Confining the processes
