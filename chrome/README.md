@@ -111,6 +111,20 @@ described above, on a fresh data volume.
   itself writing them to LevelDB in batches. Why a new store's other names were lost is not known
   yet; the volume's checks find nothing wrong with what it holds.
 
+On 2026-10-30 `www.apple.com` and `maps.google.com` were loaded on both architectures, from a
+browser started in a Terminal, with no window, driven by DesktopOS's `tools/drive.py` at 1280x800:
+on aarch64 under Hypervisor.framework, and on x86_64 under TCG. The production images were
+DesktopOS `5fe16281`, with another piece of work's uncommitted changes to the key service in its
+tree; the bundles were built against the SDK of that tree (recorded as `5fe16281e812-dirty`) with
+the network-type and camera changes above. Both pages drew in full: Apple's page its banner, and
+Maps its map, search box and location button. Maps showed no "No internet" banner, and the log had
+no message from the quota manager or the video capture service. On x86_64 the log has "Slow
+network is detected", Blink's notice that it shows fallback fonts while web fonts load, for
+`apple.com`; on aarch64 it does not, so the network quality estimator is taken to have measured
+TCG's slowness. A bundle built on 2026-10-27, before the storage fix above, drew only Apple's
+navigation bar and kept loading after four minutes, with the storage service ending itself after 15
+seconds with no connection.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, WebRTC's complaint
@@ -163,7 +177,10 @@ where DesktopOS is like it and Linux where it is a Unix:
   COLR color layers for the system's COLRv1 emoji. Blink and gfx take fonts through Skia alone, as
   on Fuchsia.
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
-  against the Chrome Root Store alone, and network changes are not followed.
+  against the Chrome Root Store alone, and network changes are not followed: the connection's type
+  is always unknown, which Chromium and pages take as online.
+- **Cameras.** There are none: the video capture service lists no devices and opens none, since
+  DesktopOS has no camera driver.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are the system's, in
   `/Desktop/Libraries`, rather than Chromium's copies
   ([how it is ported](../chromium/README.md#how-it-is-ported)), so the bundle runs on DesktopOS

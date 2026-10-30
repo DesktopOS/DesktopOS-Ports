@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 30 Oct 2026 08:06:09 -0400
+Subject: [PATCH 38/38] List no cameras on DesktopOS
+
+DesktopOS had no video capture factory, so the video capture service
+dereferenced a null one and crashed when a page listed its media
+devices. A factory that lists no cameras and opens none takes its
+place, since DesktopOS has no camera driver.
+---
+ .../create_video_capture_device_factory.cc    | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/media/capture/video/create_video_capture_device_factory.cc b/media/capture/video/create_video_capture_device_factory.cc
+index ed8a138630..ce3bcf951d 100644
+--- a/media/capture/video/create_video_capture_device_factory.cc
++++ b/media/capture/video/create_video_capture_device_factory.cc
+@@ -37,6 +37,23 @@ namespace media {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS has no cameras for a program to open yet, so its factory lists
++// none, and pages asking for one are told there is none.
++class VideoCaptureDeviceFactoryDesktopOS : public VideoCaptureDeviceFactory {
++ public:
++  VideoCaptureErrorOrDevice CreateDevice(
++      const VideoCaptureDeviceDescriptor& device_descriptor) override {
++    return VideoCaptureErrorOrDevice(
++        VideoCaptureError::kVideoCaptureSystemDeviceIdNotFound);
++  }
++
++  void GetDevicesInfo(GetDevicesInfoCallback callback) override {
++    std::move(callback).Run({});
++  }
++};
++#endif
++
+ std::unique_ptr<VideoCaptureDeviceFactory>
+ CreateFakeVideoCaptureDeviceFactory() {
+   const base::CommandLine* command_line =
+@@ -85,6 +102,8 @@ CreatePlatformSpecificVideoCaptureDeviceFactory(
+   return std::make_unique<VideoCaptureDeviceFactoryFuchsia>();
+ #elif BUILDFLAG(IS_IOS)
+   return CreateFakeVideoCaptureDeviceFactory();
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return std::make_unique<VideoCaptureDeviceFactoryDesktopOS>();
+ #else
+   NOTIMPLEMENTED();
+   return nullptr;

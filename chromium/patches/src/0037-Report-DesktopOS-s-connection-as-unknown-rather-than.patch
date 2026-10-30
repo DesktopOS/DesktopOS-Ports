@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 30 Oct 2026 08:06:07 -0400
+Subject: [PATCH 37/38] Report DesktopOS's connection as unknown rather than
+ none
+
+Nothing on DesktopOS tells Chromium when the network changes, so the
+passive notifier kept the type it was created with for good. The
+browser creates its notifier with the default, none, which made every
+page see navigator.onLine false, Blink treat the network as slow (and
+fall back from web fonts while they load), and sites such as Google
+Maps say there was no internet. The connection is now unknown, which
+Chromium takes as online.
+---
+ net/base/network_change_notifier.cc | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/net/base/network_change_notifier.cc b/net/base/network_change_notifier.cc
+index 01e0295a40..7b3f6cd0fd 100644
+--- a/net/base/network_change_notifier.cc
++++ b/net/base/network_change_notifier.cc
+@@ -314,10 +314,12 @@ std::unique_ptr<NetworkChangeNotifier> NetworkChangeNotifier::CreateIfNeeded(
+   return std::make_unique<NetworkChangeNotifierFuchsia>(
+       /*require_wlan=*/false);
+ #elif BUILDFLAG(IS_DESKTOPOS)
+-  // The network service does not report changes to programs yet, so the
+-  // connection keeps the type it started with.
+-  return std::make_unique<NetworkChangeNotifierPassive>(initial_type,
+-                                                        initial_subtype);
++  // The network service does not report changes to programs yet, so nothing
++  // would ever replace the type a notifier starts with. The default is none,
++  // which tells pages they are offline, so the connection is unknown instead,
++  // which Chromium takes as online.
++  return std::make_unique<NetworkChangeNotifierPassive>(
++      CONNECTION_UNKNOWN, SUBTYPE_UNKNOWN);
+ #else
+   NOTIMPLEMENTED();
+   return nullptr;
