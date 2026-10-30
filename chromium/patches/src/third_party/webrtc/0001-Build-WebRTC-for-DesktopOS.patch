@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:52:41 -0400
-Subject: [PATCH] Build WebRTC for DesktopOS
+Subject: [PATCH 1/2] Build WebRTC for DesktopOS
 
 A thread's ID comes from gettid, as on Android. Sockets do not ask for
 received packets' ECN bits, which DesktopOS's network service does not

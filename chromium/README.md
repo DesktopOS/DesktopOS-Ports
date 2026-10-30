@@ -333,6 +333,8 @@ Other parts need the OS first, then the Ozone platform:
 - dead keys and input methods ([keyboard text](../../DesktopOS/services/windows.md#keyboard-text));
 - nested popups, for submenus and a tooltip over a menu, and more than one popup per window
   ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups));
+- a request to enter and leave fullscreen, so a page's fullscreen fills the screen rather than the
+  browser's window;
 - drag and drop;
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
 - a hand cursor in the Cursors icon set;

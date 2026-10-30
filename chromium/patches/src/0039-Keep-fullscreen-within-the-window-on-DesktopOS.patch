@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 30 Oct 2026 13:21:24 -0400
+Subject: [PATCH 39/39] Keep fullscreen within the window on DesktopOS
+
+DesktopOS's compositor makes a window fullscreen only when a person asks,
+so a page's or the browser's fullscreen gives it the whole window, which
+Super+Enter can then make the whole screen. The state changes before
+SetFullscreen returns, as Views expects: a page entering fullscreen
+failed its DCHECK and ended the browser.
+---
+ .../platform/desktopos/desktopos_window.cc    | 30 +++++++++++++++++--
+ .../platform/desktopos/desktopos_window.h     |  4 +++
+ 2 files changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 232ee8bd4a..3f550e48a0 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -802,17 +802,41 @@ bool DesktopOSWindow::HasCapture() const {
+   return g_capture == this;
+ }
+ 
++// Fullscreen within the window. The compositor makes a window fullscreen only
++// when a person asks, with Super+Enter or the caption's button, so Chromium
++// gives the page or the browser the whole window, which Super+Enter can then
++// make the whole screen. Views expects the state to have changed when this
++// returns.
+ void DesktopOSWindow::SetFullscreen(bool fullscreen,
+-                                    int64_t target_display_id) {}
++                                    int64_t target_display_id) {
++  if (kind_ != Kind::kTiled || (fullscreen && !delegate_->CanFullscreen())) {
++    return;
++  }
++
++  SetState(fullscreen ? PlatformWindowState::kFullScreen
++                      : PlatformWindowState::kNormal);
++}
+ 
+ void DesktopOSWindow::Maximize() {}
+ 
+ void DesktopOSWindow::Minimize() {}
+ 
+-void DesktopOSWindow::Restore() {}
++void DesktopOSWindow::Restore() {
++  SetState(PlatformWindowState::kNormal);
++}
+ 
+ PlatformWindowState DesktopOSWindow::GetPlatformWindowState() const {
+-  return PlatformWindowState::kNormal;
++  return state_;
++}
++
++void DesktopOSWindow::SetState(PlatformWindowState state) {
++  if (state == state_) {
++    return;
++  }
++
++  auto previous = state_;
++  state_ = state;
++  delegate_->OnWindowStateChanged(previous, state_);
+ }
+ 
+ void DesktopOSWindow::Activate() {}
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index aa7379e8ae..d44578a496 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -107,6 +107,8 @@ class DesktopOSWindow : public PlatformWindow {
+   void PopupOpened();
+   void PopupClosed();
+   void UpdateActivation();
++  // Records `state` and tells the delegate, if it changed.
++  void SetState(PlatformWindowState state);
+ 
+   void DispatchKey(const desktop::window::Event& event);
+   void DispatchPointer(const desktop::window::Event& event);
+@@ -146,6 +148,8 @@ class DesktopOSWindow : public PlatformWindow {
+   bool active_ = false;
+   bool focused_ = false;
+   bool closed_ = false;
++  // Normal, or fullscreen within the window (SetFullscreen).
++  PlatformWindowState state_ = PlatformWindowState::kNormal;
+   // Whether a compositor window is open or opening, and the serial of the
+   // latest one.
+   bool open_ = false;

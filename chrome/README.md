@@ -125,11 +125,21 @@ TCG's slowness. A bundle built on 2026-10-27, before the storage fix above, drew
 navigation bar and kept loading after four minutes, with the storage service ending itself after 15
 seconds with no connection.
 
+Later on 2026-10-30, on aarch64 under Hypervisor.framework, driven the same way from the launcher
+after the review sheet, in the production images of DesktopOS `ac19b661` with a bundle built
+against its SDK: F11 hid the tab strip and toolbar with Chromium's "press and hold Esc" notice
+and F11 brought them back, and a page's button calling `requestFullscreen()` gave the page the
+whole window until Esc. Before, a page entering fullscreen ended the browser with "DCHECK failed:
+fullscreen == IsFullscreen()" (an x86_64 laptop's log that day). The boot's log had no WebRTC
+complaint about counting processors. x86_64's bundle was built and not run.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
-`liboptimization_guide_internal.so` that Chromium only loads if it is there, WebRTC's complaint
-that it cannot count processors, and a repeated "Requested load of chrome://newtab/ for incorrect
-profile type".
+`liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
+"Requested load of chrome://newtab/ for incorrect profile type". Before DesktopOS `b1d30dda`, the
+C library also logged a missing `if_nametoindex` for each of the network process's interface
+addresses, as a `FATL` line, though the call only failed; and before `ac19b661`, Chromium's own
+stack trace for a crash stopped at the C library's signal trampoline.
 
 ## How it is ported
 
@@ -148,7 +158,9 @@ where DesktopOS is like it and Linux where it is a Unix:
   over desktop Aura and `DesktopWindowTreeHostPlatform`, as on Fuchsia. A browser window is an
   ordinary window of the Ozone platform, in a frame the compositor draws with the title, the
   icon and the buttons. The browser draws the tab strip and toolbar inside it, with no caption
-  buttons or frame edge of its own, and has no system menu.
+  buttons or frame edge of its own, and has no system menu. Fullscreen is a state of the platform
+  window alone, changed as soon as Chromium asks, as Views expects; the compositor's window keeps
+  its place.
 - **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the tiled
   window that owns it, open while Chromium shows it, at its bounds relative to that window and
   below the rectangle it was opened from when Chromium gives one; the compositor may move it to
@@ -246,6 +258,10 @@ checked in a running browser.
 - **Desktop integration.** No clipboard shared with other programs, no drag and drop, no file
   dialogs (a download that has to ask where to go is canceled, and a file input stays empty), no
   dead keys or input methods, and no hand cursor, which the Cursors icon set lacks.
+- **Fullscreen** is within the window. A page's fullscreen, or the browser's (F11), hides the tab
+  strip and toolbar and gives the page the whole window, which the compositor's own fullscreen,
+  Super+Enter, can make fill the screen. The compositor takes no request from a program to enter fullscreen once its window
+  is open ([windows](../../DesktopOS/services/windows.md)).
 - **Popups.** The compositor has no nested popups, so a popup opened from a popup, such as a
   submenu or a tooltip over a menu, is not shown, and a window has one popup at a time. Menus
   have no outline, so a white menu over a white page shows only its items.

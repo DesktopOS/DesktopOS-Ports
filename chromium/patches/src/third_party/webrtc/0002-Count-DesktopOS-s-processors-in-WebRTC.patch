@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 30 Oct 2026 13:21:25 -0400
+Subject: [PATCH 2/2] Count DesktopOS's processors in WebRTC
+
+sysconf answers as on Linux. Without it WebRTC logged an error in every
+process that loaded it and assumed one core.
+---
+ rtc_base/cpu_info.cc | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/rtc_base/cpu_info.cc b/rtc_base/cpu_info.cc
+index fa17252..1c20bdb 100644
+--- a/rtc_base/cpu_info.cc
++++ b/rtc_base/cpu_info.cc
+@@ -29,7 +29,7 @@
+ #include <unistd.h>
+ #elif defined(WEBRTC_FUCHSIA)
+ #include <zircon/syscalls.h>
+-#elif defined(WEBRTC_LINUX)
++#elif defined(WEBRTC_LINUX) || defined(__desktopos__)
+ #include <unistd.h>
+ #endif  // WEBRTC_LINUX
+ 
+@@ -54,7 +54,7 @@ uint32_t DetectNumberOfCoresHelper() {
+   SYSTEM_INFO si;
+   GetNativeSystemInfo(&si);
+   number_of_cores = static_cast<int>(si.dwNumberOfProcessors);
+-#elif defined(WEBRTC_LINUX) || defined(WEBRTC_ANDROID)
++#elif defined(WEBRTC_LINUX) || defined(WEBRTC_ANDROID) || defined(__desktopos__)
+   number_of_cores = static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN));
+   if (number_of_cores <= 0) {
+     RTC_LOG(LS_ERROR) << "Failed to get number of cores";
