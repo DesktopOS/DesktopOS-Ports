@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 30 Oct 2026 18:08:09 -0400
+Subject: [PATCH 40/40] Show the OS's hand and other cursors in DesktopOS
+ windows
+
+The Cursors icon set now has a pointing hand, open and closed hands,
+not-allowed, move, crosshair, progress, help, and zoom in and out. A link
+or button shows the hand, kProgress shows the arrow with an hourglass
+rather than busy's hourglass alone, and kNotAllowed, kNoDrop and
+kDndNone show not-allowed. The panning cursors show move, kCell the
+crosshair, and the NoResize variants the resize arrows of their axis.
+
+Copy, alias, context menu and the other drag-and-drop cursors stay the
+arrow; the set has nothing near them.
+---
+ .../platform/desktopos/desktopos_window.cc    | 41 ++++++++++++++++++-
+ 1 file changed, 40 insertions(+), 1 deletion(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 3f550e48a0..52796210e9 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -212,31 +212,70 @@ int FlagForButton(uint16_t button) {
+ // The name in the OS's Cursors icon set nearest to `type`; empty is the arrow.
+ std::string CursorName(mojom::CursorType type) {
+   switch (type) {
++    case mojom::CursorType::kHand:
++      return "hand";
+     case mojom::CursorType::kIBeam:
+     case mojom::CursorType::kVerticalText:
+       return "text";
+     case mojom::CursorType::kWait:
+-    case mojom::CursorType::kProgress:
+       return "busy";
++    case mojom::CursorType::kProgress:
++      return "progress";
++    case mojom::CursorType::kHelp:
++      return "help";
++    case mojom::CursorType::kCross:
++    case mojom::CursorType::kCell:
++      return "crosshair";
++    case mojom::CursorType::kMove:
++    case mojom::CursorType::kMiddlePanning:
++    case mojom::CursorType::kMiddlePanningVertical:
++    case mojom::CursorType::kMiddlePanningHorizontal:
++    case mojom::CursorType::kNorthPanning:
++    case mojom::CursorType::kNorthEastPanning:
++    case mojom::CursorType::kEastPanning:
++    case mojom::CursorType::kSouthEastPanning:
++    case mojom::CursorType::kSouthPanning:
++    case mojom::CursorType::kSouthWestPanning:
++    case mojom::CursorType::kWestPanning:
++    case mojom::CursorType::kNorthWestPanning:
++      return "move";
++    case mojom::CursorType::kGrab:
++      return "grab";
++    case mojom::CursorType::kGrabbing:
++      return "grabbing";
++    case mojom::CursorType::kNotAllowed:
++    case mojom::CursorType::kNoDrop:
++    case mojom::CursorType::kDndNone:
++      return "not-allowed";
++    case mojom::CursorType::kZoomIn:
++      return "zoom-in";
++    case mojom::CursorType::kZoomOut:
++      return "zoom-out";
+     case mojom::CursorType::kEastResize:
+     case mojom::CursorType::kWestResize:
+     case mojom::CursorType::kEastWestResize:
++    case mojom::CursorType::kEastWestNoResize:
+     case mojom::CursorType::kColumnResize:
+       return "resize-ew";
+     case mojom::CursorType::kNorthResize:
+     case mojom::CursorType::kSouthResize:
+     case mojom::CursorType::kNorthSouthResize:
++    case mojom::CursorType::kNorthSouthNoResize:
+     case mojom::CursorType::kRowResize:
+       return "resize-ns";
+     case mojom::CursorType::kNorthEastResize:
+     case mojom::CursorType::kSouthWestResize:
+     case mojom::CursorType::kNorthEastSouthWestResize:
++    case mojom::CursorType::kNorthEastSouthWestNoResize:
+       return "resize-nesw";
+     case mojom::CursorType::kNorthWestResize:
+     case mojom::CursorType::kSouthEastResize:
+     case mojom::CursorType::kNorthWestSouthEastResize:
++    case mojom::CursorType::kNorthWestSouthEastNoResize:
+       return "resize-nwse";
+     default:
++      // The pointer, and those the set has nothing near: copy, alias, a context
++      // menu, and the drag-and-drop cursors other than refusal.
+       return "";
+   }
+ }

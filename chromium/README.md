@@ -337,7 +337,6 @@ Other parts need the OS first, then the Ozone platform:
   browser's window;
 - drag and drop;
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
-- a hand cursor in the Cursors icon set;
 - a key store for saved passwords and cookies, which have only Chromium's fixed POSIX key;
 - a status icon, since a bundle provides no services and only services publish
   [bar items](../../DesktopOS/library/bar/README.md);

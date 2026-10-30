@@ -133,6 +133,13 @@ whole window until Esc. Before, a page entering fullscreen ended the browser wit
 fullscreen == IsFullscreen()" (an x86_64 laptop's log that day). The boot's log had no WebRTC
 complaint about counting processors. x86_64's bundle was built and not run.
 
+Later on 2026-10-30, on aarch64 under Hypervisor.framework, in the production images of DesktopOS
+`41b00f15` with a bundle built against the SDK of `cfd94091`: over a `data:` page, a link showed
+the hand, and elements styled `grab`, `grabbing`, `not-allowed`, `move`, `crosshair`, `progress`,
+`help`, `zoom-in` and `zoom-out` showed the OS's cursors of those names. After the End key scrolled
+another element under a still pointer, the cursor stayed the previous element's until the pointer
+moved.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -177,7 +184,8 @@ where DesktopOS is like it and Linux where it is a Unix:
   the key's character, through Ozone's minimal input method. Pointer buttons, motion and wheel
   steps become Chromium's events. A window holds pointer capture until it releases it, another
   window takes it, or it stops being active. Cursors are those of the OS's Cursors icon set
-  nearest to Chromium's (arrow, text, busy and four resize cursors), or pictures for custom ones.
+  nearest to Chromium's, or pictures for custom ones; copy, alias, context menu and the
+  drag-and-drop cursors other than refusal have nothing near them and show the arrow.
 - **Processes.** There is no fork, so no zygote: each child is the program launched afresh with
   `posix_spawn`, the Mojo endpoint and shared files mapped to Chromium's global descriptors.
 - **Fonts** come from the OS's own font manager ([its Skia port](../../DesktopOS/ports/skia/README.md#text)),
@@ -256,8 +264,8 @@ checked in a running browser.
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
 - **Desktop integration.** No clipboard shared with other programs, no drag and drop, no file
-  dialogs (a download that has to ask where to go is canceled, and a file input stays empty), no
-  dead keys or input methods, and no hand cursor, which the Cursors icon set lacks.
+  dialogs (a download that has to ask where to go is canceled, and a file input stays empty), and
+  no dead keys or input methods.
 - **Fullscreen** is within the window. A page's fullscreen, or the browser's (F11), hides the tab
   strip and toolbar and gives the page the whole window, which the compositor's own fullscreen,
   Super+Enter, can make fill the screen. The compositor takes no request from a program to enter fullscreen once its window
