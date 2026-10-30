@@ -3,8 +3,9 @@
 UPSTREAM = "external/git"
 BUNDLE = "git"
 
-# HTTP and SSH remotes, on the internet or the local network. The ssh it starts is bounded by both.
-USES = ["network:internet", "network:local"]
+# HTTP and SSH remotes, on the internet or the local network, with the person's SSH keys and
+# passwords from the key agent. The ssh and credential helper it starts are bounded by these.
+USES = ["network:internet", "network:local", "keys:ssh", "keys:password"]
 
 # A command for Terminal, which the launcher has no use for.
 APPLICATION = None
@@ -46,8 +47,11 @@ def build(port):
     # As upstream installs it, with the bundle as the prefix: the exec path holds Git's own
     # programs and the dashed names, the templates are where `git init` looks for them.
     exec_path = "libexec/git-core"
+    # etc/gitconfig, where Git with a runtime prefix reads its system configuration: the key agent's
+    # credential helper.
     files = {
         f"{exec_path}/git-remote-http": port.build / "git-remote-http",
+        "etc/gitconfig": port.directory / "src" / "gitconfig",
         "Licenses/Git.txt": port.source / "COPYING",
     }
     templates = port.build / "templates"

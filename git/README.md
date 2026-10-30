@@ -20,7 +20,8 @@ git/libexec/git-core/git-upload-archive
 git/libexec/git-core/git-remote-http     the HTTP, HTTPS and FTP remote helper (remote-curl)
 git/libexec/git-core/git-remote-https    links to git-remote-http, as are -ftp and -ftps
 git/share/git-core/templates/            what `git init` copies into a new repository
-git/Manifest.json                        declares `network:internet` and `network:local`, for every program in the bundle
+git/etc/gitconfig                        the system configuration: the key agent's credential helper
+git/Manifest.json                        declares `network:internet`, `network:local`, `keys:ssh` and `keys:password`, for every program in the bundle
 git/Licenses/Git.txt
 ```
 
@@ -67,6 +68,19 @@ Git starts more Git as it works: `git` itself for subcommands, maintenance and a
 helpers in `libexec/git-core`, and zsh for hooks, shell aliases and the local transport. Every
 program in the bundle has the bundle's `network:internet` and `network:local` grants, and so does
 the ssh it starts for SSH remotes, which can reach no further than git.
+
+## Credentials
+
+SSH remotes sign with the person's keys in the OS's
+[key agent](../../DesktopOS/services/keys.md), which ssh reaches through `SSH_AUTH_SOCK`, and HTTPS
+remotes take their passwords from it: [src/gitconfig](src/gitconfig), installed as the bundle's
+`etc/gitconfig`, which Git reads as its system configuration, sets `credential.helper = desktop`,
+and Git starts `/Desktop/Apps/git-credential-desktop`, which the OS provides. The bundle declares
+`keys:ssh` and `keys:password`, so ssh and the helper have them as far as whatever started Git
+reaches; under a sandbox profile the person is asked before each key's or password's first use
+there. A bundle cannot be given `keys:manage`, so the helper keeps a password typed at Git's prompt
+only for a login none is kept for, and cannot forget one; `keys keep-password` and
+`keys forget-password` do that ([passwords](../../DesktopOS/services/keys.md#passwords)).
 
 ## Limitations
 
@@ -116,7 +130,13 @@ from Terminal with its output written to a file, which was read back from `Data.
 - **x86_64**, which QEMU emulates: the same script, with the same results. The interactive
   checks were not repeated.
 
-Not tried: SSH remotes, pushing to a server, credential helpers, and anything large.
+On 2026-10-30, against an aarch64 production build of OS commit `5fe16281`, which keeps passwords
+in the key agent, `./ports.py test git --arch all` passed, and, driven with the OS's
+`tools/drive.py`, `git credential fill` given `protocol=https` and `host=example.com` printed the
+login `keys keep-password` had kept, from a full-access terminal and from
+`sandbox Agent -- zsh -c '...'` once the sheet that asked was answered Allow.
+
+Not tried: SSH remotes, pushing to a server, and anything large.
 
 On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
 against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
