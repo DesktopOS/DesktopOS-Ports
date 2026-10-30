@@ -729,6 +729,15 @@ class Port:
         if labels:
             # Recorded with the arguments, so changing them generates the build again.
             text = "".join(f"# ports.py loads {label}\n" for label in labels) + text
+        if sys.platform == "darwin":
+            # GN finds the macOS SDK the build machine's tools compile against when it generates the build, and
+            # names it by version in every compile. Xcode's updates replace it, so the SDK is recorded with the
+            # arguments, for an update to generate the build again.
+            sdk = [
+                run(["xcrun", "--sdk", "macosx", option], capture_output=True, text=True).stdout.strip()
+                for option in ("--show-sdk-version", "--show-sdk-build-version")
+            ]
+            text = f"# ports.py builds with macOS SDK {sdk[0]} ({sdk[1]})\n" + text
         environment = depot_tools()
         # Chromium's Rust rules pass -Z options, which a release compiler takes only with this set.
         environment["RUSTC_BOOTSTRAP"] = "1"
