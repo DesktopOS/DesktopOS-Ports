@@ -1,0 +1,749 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 17:22:48 -0500
+Subject: [PATCH 42/45] Share the clipboard with DesktopOS's other programs
+
+The DesktopOS Ozone platform had no PlatformClipboard, so Chromium kept its
+own clipboard and nothing else could paste what it copied. DesktopOSClipboard
+reaches the compositor's session clipboard through any of the process's
+windows. A copy is written in the formats that fit the compositor's 32 KiB and
+8 formats, plain text first, with a token of its own; ClipboardOzone keeps the
+whole copy and pastes it while the compositor still holds the token. The
+compositor says nothing when another program writes, so each time a window
+takes the focus the clipboard's formats and text are compared with what they
+were, and a difference is a change.
+
+The compositor sends Super+C, X and V as editing requests rather than keys;
+they reach Chromium as Control with the key.
+---
+ ui/ozone/platform/desktopos/BUILD.gn          |   3 +
+ .../platform/desktopos/desktopos_clipboard.cc | 334 ++++++++++++++++++
+ .../platform/desktopos/desktopos_clipboard.h  |  94 +++++
+ .../desktopos/desktopos_connection.cc         |  76 ++++
+ .../platform/desktopos/desktopos_connection.h |  17 +
+ .../platform/desktopos/desktopos_window.cc    |  40 +++
+ .../platform/desktopos/desktopos_window.h     |   5 +
+ .../desktopos/ozone_platform_desktopos.cc     |   6 +
+ 8 files changed, 575 insertions(+)
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_clipboard.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_clipboard.h
+
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index e9ea69799e..ce4f3b88ff 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -12,6 +12,8 @@ source_set("desktopos") {
+   sources = [
+     "client_native_pixmap_factory_desktopos.cc",
+     "client_native_pixmap_factory_desktopos.h",
++    "desktopos_clipboard.cc",
++    "desktopos_clipboard.h",
+     "desktopos_connection.cc",
+     "desktopos_connection.h",
+     "desktopos_screen.cc",
+@@ -30,6 +32,7 @@ source_set("desktopos") {
+     "//base",
+     "//skia",
+     "//ui/base",
++    "//ui/base/clipboard:clipboard_types",
+     "//ui/base/cursor",
+     "//ui/base/cursor/mojom:cursor_type",
+     "//ui/base/ime",
+diff --git a/ui/ozone/platform/desktopos/desktopos_clipboard.cc b/ui/ozone/platform/desktopos/desktopos_clipboard.cc
+new file mode 100644
+index 0000000000..0d805ab4a7
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_clipboard.cc
+@@ -0,0 +1,334 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
++
++#include <window/clipboard.h>
++
++#include <algorithm>
++#include <memory>
++#include <utility>
++
++#include "base/check.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/rand_util.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_view_util.h"
++#include "base/task/bind_post_task.h"
++#include "ui/base/clipboard/clipboard_constants.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++
++namespace ui {
++
++namespace {
++
++DesktopOSClipboard* g_clipboard = nullptr;
++
++// The format that holds the token of Chromium's copy, which no other program
++// reads.
++constexpr char kTokenFormat[] = "chromium/x-desktopos-copy";
++
++// Names ClipboardOzone gives plain text besides text/plain, for X11's and
++// Wayland's readers, which DesktopOS's do not use.
++constexpr const char* kTextAliases[] = {
++    kMimeTypeLinuxUtf8String, kMimeTypeLinuxString, kMimeTypeLinuxText,
++    kMimeTypeUtf8PlainText};
++
++bool IsTextAlias(const std::string& mime_type) {
++  return std::ranges::contains(kTextAliases, mime_type);
++}
++
++// The formats of `data_map` the compositor can hold beside the token, in the
++// order other programs most want them: plain text, HTML and a URI list first,
++// then the rest smallest first, each that still fits.
++std::vector<desktop::window::ClipboardItem> Shareable(
++    const PlatformClipboard::DataMap& data_map,
++    const std::string& token) {
++  std::vector<std::pair<std::string, PlatformClipboard::Data>> candidates;
++  for (const auto& [mime_type, data] : data_map) {
++    if (data && !IsTextAlias(mime_type) && mime_type != kTokenFormat &&
++        mime_type.size() <= desktop::window::kMaximumClipboardFormat) {
++      candidates.emplace_back(mime_type, data);
++    }
++  }
++  auto rank = [](const std::string& mime_type) {
++    static constexpr const char* kFirst[] = {kMimeTypePlainText, kMimeTypeHtml,
++                                             kMimeTypeUriList};
++    auto found = std::ranges::find(kFirst, mime_type);
++    return static_cast<size_t>(found - std::begin(kFirst));
++  };
++  std::ranges::sort(candidates, [&](const auto& a, const auto& b) {
++    const size_t a_rank = rank(a.first), b_rank = rank(b.first);
++    if (a_rank != b_rank) {
++      return a_rank < b_rank;
++    }
++    return a.second->size() < b.second->size();
++  });
++
++  std::vector<desktop::window::ClipboardItem> items{{kTokenFormat, token}};
++  size_t bytes = token.size();
++  for (const auto& [mime_type, data] : candidates) {
++    if (items.size() == desktop::window::kMaximumClipboardFormats) {
++      break;
++    }
++    if (bytes + data->size() > desktop::window::kMaximumClipboardBytes) {
++      continue;
++    }
++    bytes += data->size();
++    items.push_back(
++        {mime_type, std::string(base::as_string_view(
++                        base::span<const uint8_t>(data->as_vector())))});
++  }
++  return items;
++}
++
++}  // namespace
++
++DesktopOSClipboard::DesktopOSClipboard()
++    : ui_runner_(base::SequencedTaskRunner::GetCurrentDefault()) {
++  CHECK(!g_clipboard);
++  g_clipboard = this;
++}
++
++DesktopOSClipboard::~DesktopOSClipboard() {
++  g_clipboard = nullptr;
++}
++
++// static
++DesktopOSClipboard* DesktopOSClipboard::Get() {
++  return g_clipboard;
++}
++
++void DesktopOSClipboard::OnFocused() {
++  auto done = std::make_shared<base::OnceCallback<void(std::optional<Contents>)>>(
++      base::BindPostTask(ui_runner_,
++                         base::BindOnce(&DesktopOSClipboard::OnFocusRead,
++                                        weak_factory_.GetWeakPtr())));
++  DesktopOSConnection::Get().Post([done] {
++    DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
++    if (!window) {
++      std::move(*done).Run(std::nullopt);
++      return;
++    }
++    window->ClipboardFormats(base::BindOnce(
++        [](std::shared_ptr<base::OnceCallback<void(std::optional<Contents>)>>
++               done,
++           std::optional<std::vector<std::string>> formats) {
++          DesktopOSWindowConnection* window =
++              DesktopOSConnection::Get().Conduit();
++          if (!formats || !window) {
++            std::move(*done).Run(std::nullopt);
++            return;
++          }
++          window->ReadClipboard(
++              std::string(desktop::window::kClipboardText),
++              base::BindOnce(
++                  [](std::shared_ptr<
++                         base::OnceCallback<void(std::optional<Contents>)>>
++                         done,
++                     std::vector<std::string> formats,
++                     std::optional<std::string> text) {
++                    if (!text) {
++                      std::move(*done).Run(std::nullopt);
++                      return;
++                    }
++                    std::move(*done).Run(
++                        Contents{std::move(formats), std::move(*text)});
++                  },
++                  done, std::move(*formats)));
++        },
++        done));
++  });
++}
++
++void DesktopOSClipboard::OnFocusRead(std::optional<Contents> contents) {
++  if (!contents || contents == seen_) {
++    return;
++  }
++  seen_ = std::move(contents);
++  if (!token_.empty() &&
++      (unwritten_ || !std::ranges::contains(seen_->formats, kTokenFormat))) {
++    token_.clear();
++    unwritten_ = false;
++  }
++  if (changed_) {
++    changed_.Run(ClipboardBuffer::kCopyPaste);
++  }
++}
++
++void DesktopOSClipboard::OfferClipboardData(ClipboardBuffer buffer,
++                                            const DataMap& data_map) {
++  if (buffer != ClipboardBuffer::kCopyPaste) {
++    return;
++  }
++  std::string token;
++  std::vector<desktop::window::ClipboardItem> items;
++  if (!data_map.empty()) {
++    token = base::HexEncode(base::RandBytesAsVector(16));
++    items = Shareable(data_map, token);
++  }
++  token_ = token;
++  unwritten_ = false;
++
++  Contents written;
++  for (const auto& item : items) {
++    written.formats.push_back(item.format);
++    if (item.format == desktop::window::kClipboardText) {
++      written.text = item.data;
++    }
++  }
++  auto done = std::make_shared<base::OnceCallback<void(bool)>>(
++      base::BindPostTask(
++          ui_runner_,
++          base::BindOnce(&DesktopOSClipboard::OnWritten,
++                         weak_factory_.GetWeakPtr(), token, written)));
++  auto shared = std::make_shared<std::vector<desktop::window::ClipboardItem>>(
++      std::move(items));
++  DesktopOSConnection::Get().Post([done, shared] {
++    DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
++    if (!window) {
++      std::move(*done).Run(false);
++      return;
++    }
++    window->WriteClipboard(std::move(*shared), std::move(*done));
++  });
++}
++
++void DesktopOSClipboard::OnWritten(std::string token,
++                                   Contents written,
++                                   bool succeeded) {
++  if (token != token_) {
++    return;
++  }
++  if (!succeeded) {
++    // Other programs see whatever the clipboard held before, and Chromium
++    // its own copy until one of them is seen to have written.
++    LOG(WARNING) << "DesktopOS's clipboard did not take a copy.";
++    unwritten_ = !token_.empty();
++    return;
++  }
++  seen_ = std::move(written);
++}
++
++void DesktopOSClipboard::RequestClipboardData(ClipboardBuffer buffer,
++                                              const std::string& mime_type,
++                                              RequestDataClosure callback) {
++  if (buffer != ClipboardBuffer::kCopyPaste) {
++    std::move(callback).Run(nullptr);
++    return;
++  }
++  const std::string format =
++      IsTextAlias(mime_type) ? std::string(desktop::window::kClipboardText)
++                             : mime_type;
++  auto done =
++      std::make_shared<base::OnceCallback<void(std::optional<std::string>)>>(
++          base::BindPostTask(
++              ui_runner_,
++              base::BindOnce(
++                  [](RequestDataClosure callback,
++                     std::optional<std::string> data) {
++                    if (!data || data->empty()) {
++                      std::move(callback).Run(nullptr);
++                      return;
++                    }
++                    std::move(callback).Run(
++                        base::MakeRefCounted<base::RefCountedBytes>(
++                            base::as_byte_span(*data)));
++                  },
++                  std::move(callback))));
++  DesktopOSConnection::Get().Post([done, format] {
++    DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
++    if (!window) {
++      std::move(*done).Run(std::nullopt);
++      return;
++    }
++    window->ReadClipboard(format, std::move(*done));
++  });
++}
++
++void DesktopOSClipboard::GetAvailableMimeTypes(ClipboardBuffer buffer,
++                                               GetMimeTypesClosure callback) {
++  if (buffer != ClipboardBuffer::kCopyPaste) {
++    std::move(callback).Run({});
++    return;
++  }
++  auto done = std::make_shared<
++      base::OnceCallback<void(std::optional<std::vector<std::string>>)>>(
++      base::BindPostTask(
++          ui_runner_,
++          base::BindOnce(
++              [](GetMimeTypesClosure callback,
++                 std::optional<std::vector<std::string>> formats) {
++                std::vector<std::string> mime_types;
++                if (formats) {
++                  for (auto& format : *formats) {
++                    if (format != kTokenFormat) {
++                      mime_types.push_back(std::move(format));
++                    }
++                  }
++                }
++                std::move(callback).Run(mime_types);
++              },
++              std::move(callback))));
++  DesktopOSConnection::Get().Post([done] {
++    DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
++    if (!window) {
++      std::move(*done).Run(std::nullopt);
++      return;
++    }
++    window->ClipboardFormats(std::move(*done));
++  });
++}
++
++void DesktopOSClipboard::IsSelectionOwner(ClipboardBuffer buffer,
++                                          IsSelectionOwnerClosure callback) {
++  if (buffer != ClipboardBuffer::kCopyPaste || token_.empty()) {
++    std::move(callback).Run(false);
++    return;
++  }
++  if (unwritten_) {
++    std::move(callback).Run(true);
++    return;
++  }
++  auto done =
++      std::make_shared<base::OnceCallback<void(std::optional<std::string>)>>(
++          base::BindPostTask(
++              ui_runner_, base::BindOnce(&DesktopOSClipboard::OnOwnerRead,
++                                         weak_factory_.GetWeakPtr(),
++                                         std::move(callback), token_)));
++  DesktopOSConnection::Get().Post([done] {
++    DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
++    if (!window) {
++      std::move(*done).Run(std::nullopt);
++      return;
++    }
++    window->ReadClipboard(kTokenFormat, std::move(*done));
++  });
++}
++
++void DesktopOSClipboard::OnOwnerRead(IsSelectionOwnerClosure callback,
++                                     std::string token,
++                                     std::optional<std::string> held) {
++  // A clipboard that cannot be read, as while another program's window has
++  // the focus, is taken to hold what it held: Chromium's copy, if it was the
++  // last to write.
++  if (held && *held != token && token == token_) {
++    token_.clear();
++  }
++  std::move(callback).Run(!token_.empty() && token == token_);
++}
++
++void DesktopOSClipboard::SetClipboardDataChangedCallback(
++    ClipboardDataChangedCallback callback) {
++  changed_ = std::move(callback);
++}
++
++bool DesktopOSClipboard::IsSelectionBufferAvailable() const {
++  // DesktopOS has no selection clipboard.
++  return false;
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_clipboard.h b/ui/ozone/platform/desktopos/desktopos_clipboard.h
+new file mode 100644
+index 0000000000..0f4d124f96
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_clipboard.h
+@@ -0,0 +1,94 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CLIPBOARD_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CLIPBOARD_H_
++
++#include <cstddef>
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "ui/ozone/public/platform_clipboard.h"
++
++namespace ui {
++
++// The clipboard every program of the compositor session shares (the OS
++// checkout's services/windows.md, Clipboard), reached through any window this
++// process has open. The compositor holds at most 32 KiB in at most 8 formats,
++// and says nothing when another program writes. So a copy is written in the
++// formats that fit, with a token of its own, while ClipboardOzone keeps the
++// whole copy: Chromium owns the clipboard for as long as the compositor holds
++// that token, and then reads its own copy, formats too large to share
++// included. Another program writes only while one of its windows has the
++// focus, so when a window of this process has it again, the clipboard is
++// compared with what it held, and reported changed if it differs.
++//
++// Lives on the UI thread, where it is made, and calls back on it.
++class DesktopOSClipboard : public PlatformClipboard {
++ public:
++  DesktopOSClipboard();
++
++  DesktopOSClipboard(const DesktopOSClipboard&) = delete;
++  DesktopOSClipboard& operator=(const DesktopOSClipboard&) = delete;
++
++  ~DesktopOSClipboard() override;
++
++  // The process's clipboard, or null before the platform made it.
++  static DesktopOSClipboard* Get();
++
++  // A window of this process took the focus.
++  void OnFocused();
++
++  // PlatformClipboard:
++  void OfferClipboardData(ClipboardBuffer buffer,
++                          const DataMap& data_map) override;
++  void RequestClipboardData(ClipboardBuffer buffer,
++                            const std::string& mime_type,
++                            RequestDataClosure callback) override;
++  void GetAvailableMimeTypes(ClipboardBuffer buffer,
++                             GetMimeTypesClosure callback) override;
++  void IsSelectionOwner(ClipboardBuffer buffer,
++                        IsSelectionOwnerClosure callback) override;
++  void SetClipboardDataChangedCallback(
++      ClipboardDataChangedCallback callback) override;
++  bool IsSelectionBufferAvailable() const override;
++
++ private:
++  // What the compositor holds, as far as noticing a change goes: its formats
++  // and its plain text.
++  struct Contents {
++    std::vector<std::string> formats;
++    std::string text;
++
++    bool operator==(const Contents&) const = default;
++  };
++
++  void OnWritten(std::string token, Contents written, bool succeeded);
++  void OnOwnerRead(IsSelectionOwnerClosure callback,
++                   std::string token,
++                   std::optional<std::string> held);
++  void OnFocusRead(std::optional<Contents> contents);
++
++  const scoped_refptr<base::SequencedTaskRunner> ui_runner_;
++  ClipboardDataChangedCallback changed_;
++
++  // The token of Chromium's latest copy, empty when it has offered none or no
++  // longer holds the clipboard.
++  std::string token_;
++  // Whether the compositor refused that copy, which Chromium then pastes
++  // alone until another program is seen to have written.
++  bool unwritten_ = false;
++  // What the compositor held when last looked at, or was last given.
++  std::optional<Contents> seen_;
++
++  base::WeakPtrFactory<DesktopOSClipboard> weak_factory_{this};
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CLIPBOARD_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 1368be1dd6..36368bb68c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -64,6 +64,20 @@ DesktopOSWindowConnection* DesktopOSConnection::Find(
+   return found == windows_.end() ? nullptr : found->second;
+ }
+ 
++DesktopOSWindowConnection* DesktopOSConnection::Conduit() {
++  DesktopOSWindowConnection* conduit = nullptr;
++  for (const auto& [widget, window] : windows_) {
++    if (!window->open_ || window->stopping_) {
++      continue;
++    }
++    if (!window->popup_) {
++      return window;
++    }
++    conduit = window;
++  }
++  return conduit;
++}
++
+ // static
+ void DesktopOSWindowConnection::Open(
+     gfx::AcceleratedWidget widget,
+@@ -177,6 +191,68 @@ void DesktopOSWindowConnection::Present(Presentation presentation) {
+   DesktopOSConnection::Get().executor().spawn(Commit(std::move(presentation)));
+ }
+ 
++void DesktopOSWindowConnection::WriteClipboard(
++    std::vector<desktop::window::ClipboardItem> items,
++    base::OnceCallback<void(bool)> done) {
++  if (stopping_ || !open_) {
++    std::move(done).Run(false);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         std::vector<desktop::window::ClipboardItem> items,
++         base::OnceCallback<void(bool)> done) -> desktop::base::Task {
++        const bool written =
++            co_await self->window_.writeClipboard(std::move(items));
++        std::move(done).Run(written);
++        --self->running_;
++      }(this, std::move(items), std::move(done)));
++}
++
++void DesktopOSWindowConnection::ReadClipboard(
++    std::string format,
++    base::OnceCallback<void(std::optional<std::string>)> done) {
++  if (stopping_ || !open_) {
++    std::move(done).Run(std::nullopt);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self, std::string format,
++         base::OnceCallback<void(std::optional<std::string>)> done)
++          -> desktop::base::Task {
++        std::string data;
++        if (co_await self->window_.readClipboard(format, data)) {
++          std::move(done).Run(std::move(data));
++        } else {
++          std::move(done).Run(std::nullopt);
++        }
++        --self->running_;
++      }(this, std::move(format), std::move(done)));
++}
++
++void DesktopOSWindowConnection::ClipboardFormats(
++    base::OnceCallback<void(std::optional<std::vector<std::string>>)> done) {
++  if (stopping_ || !open_) {
++    std::move(done).Run(std::nullopt);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         base::OnceCallback<void(std::optional<std::vector<std::string>>)>
++             done) -> desktop::base::Task {
++        std::vector<std::string> formats;
++        if (co_await self->window_.clipboardFormats(formats)) {
++          std::move(done).Run(std::move(formats));
++        } else {
++          std::move(done).Run(std::nullopt);
++        }
++        --self->running_;
++      }(this, std::move(done)));
++}
++
+ desktop::base::Task DesktopOSWindowConnection::Start() {
+   ++running_;
+   bool opened = false;
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 93d64fbeb6..c315cff81e 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -52,6 +52,10 @@ class DesktopOSConnection {
+   // The connection of the window `widget` names, or null once it has closed.
+   DesktopOSWindowConnection* Find(gfx::AcceleratedWidget widget);
+ 
++  // A window to reach the clipboard through, which any of the process's open
++  // windows can: a tiled one if there is one. Null with none open.
++  DesktopOSWindowConnection* Conduit();
++
+  private:
+   friend class base::NoDestructor<DesktopOSConnection>;
+   friend class DesktopOSWindowConnection;
+@@ -127,7 +131,20 @@ class DesktopOSWindowConnection {
+   // canvas waits for `done` before presenting again.
+   void Present(Presentation presentation);
+ 
++  // The session's clipboard, through this window (the OS checkout's
++  // services/windows.md, Clipboard): writes `items`, reads one format, or
++  // lists the formats. `done` runs here, with false or nothing for a call
++  // that failed.
++  void WriteClipboard(std::vector<desktop::window::ClipboardItem> items,
++                      base::OnceCallback<void(bool)> done);
++  void ReadClipboard(std::string format,
++                     base::OnceCallback<void(std::optional<std::string>)> done);
++  void ClipboardFormats(
++      base::OnceCallback<void(std::optional<std::vector<std::string>>)> done);
++
+  private:
++  friend class DesktopOSConnection;
++
+   DesktopOSWindowConnection(gfx::AcceleratedWidget widget,
+                             uint32_t serial,
+                             std::optional<PopupRequest> popup,
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 52796210e9..6775c7944d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -28,6 +28,7 @@
+ #include "ui/gfx/geometry/point_conversions.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/ozone/common/bitmap_cursor.h"
++#include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+ 
+@@ -536,8 +537,26 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         if (kind_ == Kind::kTiled) {
+           focused_ = true;
+           UpdateActivation();
++          // Another program may have written the clipboard meanwhile.
++          if (DesktopOSClipboard* clipboard = DesktopOSClipboard::Get()) {
++            clipboard->OnFocused();
++          }
+         }
+         break;
++      case desktop::window::Input::kCopy:
++      case desktop::window::Input::kCut:
++      case desktop::window::Input::kPaste: {
++        const DomCode code =
++            event.kind == desktop::window::Input::kCopy  ? DomCode::US_C
++            : event.kind == desktop::window::Input::kCut ? DomCode::US_X
++                                                         : DomCode::US_V;
++        if (!keys_to_owner_) {
++          DispatchEditRequest(code);
++        } else if (DesktopOSWindow* owner = ForWidget(owner_)) {
++          owner->DispatchEditRequest(code);
++        }
++        break;
++      }
+       case desktop::window::Input::kUnfocused:
+         if (kind_ == Kind::kTiled) {
+           // Focus may have gone to this window's popup, which keeps it active
+@@ -618,6 +637,27 @@ void DesktopOSWindow::DispatchKey(const desktop::window::Event& event) {
+   delegate_->DispatchEvent(&key_event);
+ }
+ 
++void DesktopOSWindow::DispatchEditRequest(DomCode code) {
++  const int flags = (modifiers_ & ~(EF_ALT_DOWN | EF_COMMAND_DOWN)) |
++                    EF_CONTROL_DOWN;
++  const KeyboardCode key_code = DomCodeToUsLayoutKeyboardCode(code);
++  DomKey key;
++  KeyboardCode us_code;
++  if (!DomCodeToUsLayoutDomKey(code, flags, &key, &us_code)) {
++    key = DomKey::UNIDENTIFIED;
++  }
++  auto weak = weak_factory_.GetWeakPtr();
++  KeyEvent pressed(EventType::kKeyPressed, key_code, code, flags, key,
++                   base::TimeTicks::Now());
++  delegate_->DispatchEvent(&pressed);
++  if (!weak || closed_) {
++    return;
++  }
++  KeyEvent released(EventType::kKeyReleased, key_code, code, flags, key,
++                    base::TimeTicks::Now());
++  delegate_->DispatchEvent(&released);
++}
++
+ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+   const base::TimeTicks now = base::TimeTicks::Now();
+   if (event.kind != desktop::window::Input::kLeave) {
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index d44578a496..c542a1b48e 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -12,6 +12,7 @@
+ 
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -111,6 +112,10 @@ class DesktopOSWindow : public PlatformWindow {
+   void SetState(PlatformWindowState state);
+ 
+   void DispatchKey(const desktop::window::Event& event);
++  // Super+C, X or V, which the compositor sends as editing requests rather
++  // than keys, as Control with the key, which is what Chromium copies, cuts
++  // and pastes on.
++  void DispatchEditRequest(DomCode code);
+   void DispatchPointer(const desktop::window::Event& event);
+   // Releases held keys and buttons, as after lost input or focus.
+   void ReleaseHeld();
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index 04599c1474..85e0b39739 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -15,6 +15,7 @@
+ #include "ui/events/platform/platform_event_source.h"
+ #include "ui/ozone/common/bitmap_cursor_factory.h"
+ #include "ui/ozone/common/stub_overlay_manager.h"
++#include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+ #include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
+ #include "ui/ozone/platform/desktopos/desktopos_window.h"
+@@ -80,6 +81,9 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+     return std::make_unique<DesktopOSScreen>();
+   }
+   void InitScreen(PlatformScreen* screen) override {}
++  PlatformClipboard* GetPlatformClipboard() override {
++    return clipboard_.get();
++  }
+   std::unique_ptr<InputMethod> CreateInputMethod(
+       ImeKeyEventDispatcher* ime_key_event_dispatcher,
+       gfx::AcceleratedWidget widget) override {
+@@ -99,6 +103,7 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+     overlay_manager_ = std::make_unique<StubOverlayManager>();
+     input_controller_ = std::make_unique<StubInputController>();
+     cursor_factory_ = std::make_unique<BitmapCursorFactory>();
++    clipboard_ = std::make_unique<DesktopOSClipboard>();
+     gpu_platform_support_host_.reset(CreateStubGpuPlatformSupportHost());
+     return true;
+   }
+@@ -116,6 +121,7 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+   std::unique_ptr<OverlayManagerOzone> overlay_manager_;
+   std::unique_ptr<InputController> input_controller_;
+   std::unique_ptr<CursorFactory> cursor_factory_;
++  std::unique_ptr<DesktopOSClipboard> clipboard_;
+   std::unique_ptr<GpuPlatformSupportHost> gpu_platform_support_host_;
+ };
+ 

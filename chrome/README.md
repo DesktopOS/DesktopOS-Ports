@@ -27,7 +27,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, audio, stats, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, jit, Downloads
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
 
@@ -151,6 +151,38 @@ it times the OS's master volume (75%, −12.5 dB), with no gap: every 5 ms of bo
 the full level. The AudioContext's rate was 48 kHz. Latency and audio-video synchronization were
 not measured. x86_64's bundle was built and not run.
 
+On 2026-11-02 the desktop integration was tried on aarch64, under Hypervisor.framework with 4 GB
+and no window, driven by DesktopOS's `tools/drive.py` at 1280x800, from the launcher: first in the
+production images of DesktopOS `2b61bf0ce` with a bundle built against its SDK (recorded as
+`e2457ec69e76-dirty`, the export of its tree before its commits), for the file input, Ctrl+O, the
+clipboard and opening a download; then in those of `f30bb6780` (recorded as `9c8407bc4d1c-dirty`)
+for the rest. The review sheet asked again, for "Open applications and files".
+
+- **File dialogs.** A page's file input showed the OS's Open dialog over the browser, listing
+  `/Home` though the browser saw only its downloads folder, and the page read the contents of the
+  file chosen there. Ctrl+O opened `/Home/pick.html` chosen the same way, and Ctrl+S saved a page
+  as `/Home/saved.html`, its 1,092 bytes of HTML written. "Save link as…" to `/Home` failed
+  ([limitations](#limitations)).
+- **The clipboard.** The address the omnibox copied with Super+C pasted into a Terminal with
+  Super+V, and text copied in the Terminal pasted into the omnibox.
+- **Opening.** Clicking a downloaded `hello.txt` in the download bubble opened it in vi in a
+  Terminal beside the browser, and its Show in folder opened Files on `/Home/Downloads`. A
+  `settings:system.display` link brought Chromium's prompt, "Open Settings?", whose button opened
+  Settings on System / Display.
+- **Crashes.** `chrome://inducebrowsercrashforrealz` brought the desktop's notice, "Chromium quit
+  unexpectedly."; Details named the abort, two frames in libbase and one in Chromium by its
+  offset, and the report, and Restart opened the browser again. Each crash of the browser left a
+  report and a minidump in `/User/State/CrashReporter`. A renderer's `chrome://crash` showed
+  "Aw, Snap!" with error code 11 within 3 seconds and nothing on the desktop, and the reporter
+  logged it as it logged the others.
+- **A crash in the OS.** In the first images the browser crashed three times, at startup, on
+  Ctrl+J and on Ctrl+S, writing into a read-only page of libbase from the OS's statistics library, which two
+  of its pool threads were in at once through `statvfs`. The crash reporter's log, every thread's
+  frames, showed both; DesktopOS `18fc5c9cd` gives such calls turns, and with it the browser did
+  not crash again.
+
+x86_64's bundle was built and not run.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -192,13 +224,55 @@ where DesktopOS is like it and Linux where it is a Unix:
   browser process has a connection to the compositor, so Viz runs there: the browser turns on
   `--in-process-gpu` and `--disable-gpu` for itself.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
-  the key's character, through Ozone's minimal input method. Pointer buttons, motion and wheel
-  steps become Chromium's events. A window holds pointer capture until it releases it, another
-  window takes it, or it stops being active. Cursors are those of the OS's Cursors icon set
+  the key's character, through Ozone's minimal input method. Super+C, X and V, which the compositor
+  sends as editing requests rather than keys, arrive as Control with the key, which is what
+  Chromium copies, cuts and pastes on, as Control with the key itself does. Pointer buttons, motion
+  and wheel steps become Chromium's events. A window holds pointer capture until it releases it,
+  another window takes it, or it stops being active. Cursors are those of the OS's Cursors icon set
   nearest to Chromium's, or pictures for custom ones; copy, alias, context menu and the
   drag-and-drop cursors other than refusal have nothing near them and show the arrow.
+- **The clipboard** is the compositor's, which every program shares
+  ([clipboard](../../DesktopOS/services/windows.md#clipboard)), reached through any of the browser's
+  windows. The compositor holds at most 32 KiB in at most 8 formats, so a copy goes to it in the
+  formats that fit, plain text first, then HTML and a URI list, then the rest smallest first, with a
+  token of that copy's own; the X11 names Chromium gives plain text besides `text/plain` are left
+  out. Chromium keeps the whole copy, and while the compositor still holds the token it pastes its
+  own, formats that did not fit included, such as a copied image; other programs see what fit, or
+  nothing when even the text did not. The compositor says nothing when another program writes, so
+  each time a browser window takes the focus, the clipboard's formats and text are compared with
+  what they were, and Chromium hears of a change if they differ. There is no selection clipboard.
+- **File dialogs** are the OS's own, which its Open service draws in a dialog of the browser's
+  window, the powerbox ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)), asked for through a
+  `DesktopOSExtension` of the window's platform window. The file the person chooses is added to what
+  the browser sees before Chromium hears its path. The dialog opens or saves one file: a choice of
+  several files is one, and a choice of a folder is canceled at once, as for a folder upload or the
+  downloads folder in settings. It does not say which kind of file was chosen, so Chromium hears the
+  one it asked to start with, which is how a page is saved, HTML only or complete. Of the browser's
+  processes, the browser sees the file; it opens the file for its children, as for an upload.
+- **Opening files and links in other programs** goes through the OS's
+  [Open service](../../DesktopOS/services/open.md), which the manifest declares (`open`): a download
+  opened, or one of its type opened when done, with the application chosen for its type; the folder
+  of a download whose folder is shown, which Files opens, without the download selected; and a link
+  whose scheme the browser does not show, with the application chosen for the scheme (`Open.url`),
+  once the person agrees in Chromium's prompt, which names that application (`Open.urlHandlers`).
+  Chromium shows no prompt, and opens nothing, for a scheme nothing installed opens. A file or
+  folder is given to the program to write where the browser may write it, and to read otherwise.
+  When nothing installed opens a file, the browser logs so and shows nothing.
+- **Crash reports** are the OS's [crash reporter](../../DesktopOS/services/crashreporter.md)'s.
+  Chromium installs no handler of its own that prints a stack trace and raises the signal again, so
+  the reporter captures each crashed process as it faulted: it logs every thread's frames, and writes
+  a text report and a minidump to `/User/State/CrashReporter`. The browser's crash brings the
+  desktop's notice, with Restart; a renderer's or another child's is a helper's
+  ([helpers](../../DesktopOS/services/crashreporter.md#helpers)), which the reporter records without
+  a notice, and the browser shows its own page for it, such as "Aw, Snap!". Frames in Chromium are
+  named only within an exported function and given as `Chromium+0x` and an offset otherwise, which
+  `llvm-symbolizer` resolves against the unstripped `out/chrome-<arch>/chrome` of the build that
+  ran. Crashpad is not built, so `chrome://crashes` lists nothing.
 - **Processes.** There is no fork, so no zygote: each child is the program launched afresh with
-  `posix_spawn`, the Mojo endpoint and shared files mapped to Chromium's global descriptors.
+  `posix_spawn`, the Mojo endpoint and shared files mapped to Chromium's global descriptors. The
+  program's path is the one the Loader started the browser from, not resolved through links, so a
+  child of the installed bundle is `/User/Apps/Chromium/Chromium` as the browser is, and the OS takes
+  it for the same application.
 - **Fonts** come from the OS's own font manager ([its Skia port](../../DesktopOS/ports/skia/README.md#text)),
   compiled against Chromium's Skia from the SDK's `share/skia/fonts.cpp`: the person's fonts in
   `/User/Fonts`, then the system's in `/Desktop/Fonts`. Its aliases give Times New Roman, Arial
@@ -247,8 +321,6 @@ where DesktopOS is like it and Linux where it is a Unix:
   browser's filesystem interface. LevelDB there syncs no directory: `fsync()` of a directory does
   nothing on DesktopOS, and the browser would have to send the service the directory's descriptor,
   which cannot pass between processes.
-- **File dialogs** cancel at once, as if the person had closed them: the OS's own file dialog, which
-  the Open service shows, is not used yet.
 - **Saved passwords and cookies** are encrypted with the fixed key Chromium's POSIX key provider
   holds, which Linux falls back to without a key store. It hides them from a casual reader of the
   files, not from anyone who can read them.
@@ -257,8 +329,6 @@ where DesktopOS is like it and Linux where it is a Unix:
 - **The process singleton** is Linux's, a local socket in `/tmp` and links in the profile, without
   its check that the socket's directory is the user's alone: DesktopOS has no owners or permission
   bits ([the C library](../../DesktopOS/library/README.md)).
-- **Crash reports.** Crashpad has no DesktopOS backend. The crash reporter's functions keep no
-  reports and upload none, and Crashpad is not built.
 
 `//chrome` chooses desktop behavior through lists of platforms that name Windows, macOS and Linux;
 DesktopOS joins those lists where it shares the behavior, such as the browser window, the tab
@@ -288,9 +358,18 @@ checked in a running browser.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
-- **Desktop integration.** No clipboard shared with other programs, no drag and drop, no file
-  dialogs (a download that has to ask where to go is canceled, and a file input stays empty), and
-  no dead keys or input methods.
+- **Desktop integration.** No drag and drop, and no dead keys or input methods.
+- **The clipboard** shares at most 32 KiB, in at most 8 formats, with other programs: a larger copy,
+  such as most images, pastes only within the browser ([clipboard](#how-it-is-ported)). Chromium
+  hears that another program changed it only when a browser window next takes the focus.
+- **File dialogs** choose one file and no folder: a page's folder upload and the settings page's
+  downloads folder are canceled at once. The browser is given only the file chosen, so what writes
+  beside it fails: a link saved outside the downloads folder ("Save link as…"), which Chromium
+  writes as a `.crdownload` file beside it first, fails as "Insufficient permissions". A page saved
+  complete there writes its HTML; its folder of resources beside it was not tried and is expected
+  to fail the same way. Tokens the Open service gives for a chosen file are not kept, so the file
+  is the browser's only until it ends: the next run's downloads list shows a page saved that way as
+  "Deleted", and a page's file handle does not last to the next run.
 - **Fullscreen** is within the window. A page's fullscreen, or the browser's (F11), hides the tab
   strip and toolbar and gives the page the whole window, which the compositor's own fullscreen,
   Super+Enter, can make fill the screen. The compositor takes no request from a program to enter fullscreen once its window
@@ -302,8 +381,12 @@ checked in a running browser.
   no sound. The delay the browser reports for synchronizing sound with video is an estimate
   ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with
   the audio service, which plays out.
-- **Opening files and links.** Opening a download, showing it in its folder and opening a link in
-  another program do nothing: DesktopOS's Open service is not used yet.
+- **Opening files and links.** Showing a download in its folder opens the folder without selecting
+  it, and only for a folder the browser sees: the downloads folder, not the folder of a file saved
+  elsewhere, which fails with a line in the log. A link whose scheme nothing installed opens does
+  nothing, with no message.
+- **Crash reports.** Chromium's frames are named on the machine only within its exported functions
+  ([crash reports](#how-it-is-ported)), and `chrome://crashes` lists none of the OS's reports.
 - **Web apps** install into the browser only. DesktopOS has no way for a program to add a launcher
   entry, a file handler or a program started at login for another, so installing reports success
   and adds none of them. Desktop shortcuts are not made.

@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 17:22:51 -0500
+Subject: [PATCH 45/45] Leave crashes to DesktopOS's crash reporter
+
+Chromium's in-process stack dumping caught every fault, printed what it could
+and raised the signal again, so the OS's crash reporter saw the raise from
+inside the handler rather than the fault. It is off on DesktopOS: the
+reporter captures each crashed process as it faulted, logs its threads'
+frames and writes a report and a minidump.
+
+The reporter records a crash of a process launched by a running process of
+the same application without a notice, as a helper's. FILE_EXE resolved the
+path the Loader gave through links, so the browser launched its children from
+/Volumes/Data/Apps rather than /User/Apps, which the OS takes for another
+program; an absolute AT_EXECFN is now kept as it is, and a renderer's crash
+is the browser's helper's.
+---
+ base/base_paths_posix.cc                | 9 +++++++--
+ content/app/content_main_runner_impl.cc | 5 +++++
+ 2 files changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/base/base_paths_posix.cc b/base/base_paths_posix.cc
+index e2dfc30c22..4555e593c9 100644
+--- a/base/base_paths_posix.cc
++++ b/base/base_paths_posix.cc
+@@ -65,12 +65,17 @@ bool PathProviderPosix(int key, FilePath* result) {
+       return true;
+ #elif BUILDFLAG(IS_DESKTOPOS)
+       // The path the Loader found the program at, which it passes as
+-      // AT_EXECFN (see the OS checkout's library/loader.md).
++      // AT_EXECFN (see the OS checkout's library/loader.md). An absolute one
++      // is kept as it is rather than resolved through links: the OS names a
++      // program by that path, /User/Apps/<Bundle>/<Bundle> for an installed
++      // bundle, so the browser's children, launched from it, are the same
++      // application as the browser.
+       const char* path = reinterpret_cast<const char*>(getauxval(AT_EXECFN));
+       if (!path) {
+         NOTREACHED() << "Unable to resolve AT_EXECFN.";
+       }
+-      *result = MakeAbsoluteFilePath(FilePath(path));
++      const FilePath given(path);
++      *result = given.IsAbsolute() ? given : MakeAbsoluteFilePath(given);
+       return true;
+ #elif BUILDFLAG(IS_OPENBSD) || BUILDFLAG(IS_AIX)
+       // There is currently no way to get the executable path on OpenBSD
+diff --git a/content/app/content_main_runner_impl.cc b/content/app/content_main_runner_impl.cc
+index 92ab96d48c..e026361e0a 100644
+--- a/content/app/content_main_runner_impl.cc
++++ b/content/app/content_main_runner_impl.cc
+@@ -1043,6 +1043,11 @@ int ContentMainRunnerImpl::Initialize(ContentMainParams params) {
+ #if !defined(OFFICIAL_BUILD) || BUILDFLAG(CHROME_FOR_TESTING)
+ #if BUILDFLAG(IS_WIN)
+   bool should_enable_stack_dump = !process_type.empty();
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The OS's crash reporter records every process's crash, with each
++  // thread's frames, a report and a minidump, from the faulting thread's own
++  // state, which a handler here would replace with its own.
++  bool should_enable_stack_dump = false;
+ #else
+   bool should_enable_stack_dump = true;
+ #endif

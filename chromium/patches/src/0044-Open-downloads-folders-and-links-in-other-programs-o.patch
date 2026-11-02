@@ -1,0 +1,203 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 17:22:51 -0500
+Subject: [PATCH 44/45] Open downloads, folders and links in other programs on
+ DesktopOS
+
+platform_util did nothing on DesktopOS. A download opened, or the folder of
+one shown, now goes to the OS's Open service, which opens it with the
+application chosen for its type, given to write where the browser may write
+it. A link whose scheme the browser does not show goes to Open.url, and the
+external protocol prompt names the application Open.urlHandlers says would
+open it, without which Chromium does not prompt or open anything.
+---
+ chrome/browser/BUILD.gn                       |  7 ++
+ chrome/browser/platform_util_desktopos.cc     | 84 +++++++++++++++++--
+ chrome/browser/shell_integration_desktopos.cc | 33 +++++++-
+ 3 files changed, 114 insertions(+), 10 deletions(-)
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index b046a55397..e643fe5c03 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1746,6 +1746,13 @@ source_set("core") {
+       "shell_integration_desktopos.cc",
+     ]
+     deps += [ "//components/os_crypt/browser:posix_key_provider" ]
++
++    # The Open service's library, which opens files, folders and URLs in other
++    # programs, and the OS libraries under it, from the SDK.
++    libs = [
++      "open",
++      "base-cpp",
++    ]
+   }
+ 
+   if (is_chromeos) {
+diff --git a/chrome/browser/platform_util_desktopos.cc b/chrome/browser/platform_util_desktopos.cc
+index 4c95f7befe..e409f09fff 100644
+--- a/chrome/browser/platform_util_desktopos.cc
++++ b/chrome/browser/platform_util_desktopos.cc
+@@ -2,30 +2,102 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-#include "base/notimplemented.h"
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <open.rpc.h>
++
++#include <string>
++#include <utility>
++
++#include "base/files/file_path.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/task/thread_pool.h"
++#include "base/threading/scoped_blocking_call.h"
+ #include "chrome/browser/platform_util.h"
+ #include "chrome/browser/platform_util_internal.h"
+ #include "url/gurl.h"
+ 
+-// Not yet ported to DesktopOS, whose Open service would open a file or folder
+-// in the program that handles it.
++// Files, folders and URLs open in other programs through the OS's Open
++// service (the OS checkout's services/open.md): a file or folder with the
++// application chosen for its type, which Files is for folders, and a URL with
++// the one chosen for its scheme. The program opened is given the file to
++// write where the browser may write it, as Files gives one, and to read
++// otherwise. Each request waits for the service's answer on a thread that may
++// block, since opening a bundle the first time waits for the person to answer
++// its review sheet.
+ 
+ namespace platform_util {
+ 
++namespace {
++
++// Asks the Open service to open `target`, a URL with `url`, and a file or
++// folder otherwise, and waits for it to answer.
++void Open(std::string target, bool url) {
++  base::ScopedBlockingCall blocking(FROM_HERE, base::BlockingType::WILL_BLOCK);
++  auto opened = desktop::base::openService("open");
++  if (!opened.ok()) {
++    LOG(ERROR) << "Cannot open DesktopOS's Open service (error "
++               << static_cast<int>(opened.status()) << ").";
++    return;
++  }
++  desktop::base::rpc::Client transport(opened.handles.service.take(),
++                                       desktop::rpc::Open::kInterfaceId);
++  desktop::rpc::Open::Client broker(transport);
++
++  auto status = desktop::SystemCallError::kSuccess;
++  if (url) {
++    auto request = broker.urlRequest();
++    request.setUrl(target.c_str());
++    status = request.send().wait().status();
++  } else {
++    // To write if the browser may, and failing that, to read.
++    for (bool write : {true, false}) {
++      auto request = broker.filesRequest();
++      auto file = request.initFiles(1)[0];
++      file.setPath(target.c_str());
++      file.setWrite(write);
++      status = request.send().wait().status();
++      if (status != desktop::SystemCallError::kAccessDenied) {
++        break;
++      }
++    }
++  }
++
++  if (status == desktop::SystemCallError::kNotFound) {
++    LOG(WARNING) << "Nothing installed on DesktopOS opens " << target << ".";
++  } else if (status != desktop::SystemCallError::kSuccess &&
++             status != desktop::SystemCallError::kCanceled) {
++    LOG(ERROR) << "DesktopOS's Open service did not open " << target
++               << " (error " << static_cast<int>(status) << ").";
++  }
++}
++
++void OpenLater(std::string target, bool url) {
++  base::ThreadPool::PostTask(
++      FROM_HERE,
++      {base::MayBlock(), base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
++      base::BindOnce(&Open, std::move(target), url));
++}
++
++}  // namespace
++
+ namespace internal {
+ 
+ void PlatformOpenVerifiedItem(const base::FilePath& path, OpenItemType type) {
+-  NOTIMPLEMENTED_LOG_ONCE();
++  // On a thread that may block already.
++  Open(path.value(), /*url=*/false);
+ }
+ 
+ }  // namespace internal
+ 
+ void ShowItemInFolder(Profile*, const base::FilePath& full_path) {
+-  NOTIMPLEMENTED_LOG_ONCE();
++  // The folder it is in, which Files shows without selecting it.
++  OpenLater(full_path.DirName().value(), /*url=*/false);
+ }
+ 
+ void OpenExternal(const GURL& url) {
+-  NOTIMPLEMENTED_LOG_ONCE();
++  OpenLater(url.spec(), /*url=*/true);
+ }
+ 
+ }  // namespace platform_util
+diff --git a/chrome/browser/shell_integration_desktopos.cc b/chrome/browser/shell_integration_desktopos.cc
+index 3b5f21d8a6..40505573ab 100644
+--- a/chrome/browser/shell_integration_desktopos.cc
++++ b/chrome/browser/shell_integration_desktopos.cc
+@@ -2,12 +2,20 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <open.rpc.h>
++
++#include "base/strings/utf_string_conversions.h"
+ #include "build/branding_buildflags.h"
+ #include "chrome/browser/shell_integration.h"
++#include "url/gurl.h"
+ 
+-// DesktopOS's Open service chooses which application opens a web page, and an
+-// application cannot read or change that choice, so the browser neither knows
+-// whether it is the default nor can make itself the default.
++// DesktopOS's Open service chooses which application opens a URL. The browser
++// can ask which one would (Open.urlHandlers, in the OS checkout's
++// services/open.md), to name it when asking whether to open a link there, but
++// cannot change the choice, so it neither knows whether it is the default nor
++// can make itself the default.
+ namespace shell_integration {
+ 
+ bool SetAsDefaultBrowser() {
+@@ -19,7 +27,24 @@ bool SetAsDefaultClientForScheme(const std::string& scheme) {
+ }
+ 
+ std::u16string GetApplicationNameForScheme(const GURL& url) {
+-  return std::u16string();
++  // A local call the service answers from what it has loaded, made on the UI
++  // thread when the omnibox classifies what is typed and on a worker thread
++  // before the external protocol dialog.
++  auto opened = desktop::base::openService("open");
++  if (!opened.ok()) {
++    return std::u16string();
++  }
++  desktop::base::rpc::Client transport(opened.handles.service.take(),
++                                       desktop::rpc::Open::kInterfaceId);
++  desktop::rpc::Open::Client broker(transport);
++  auto request = broker.urlHandlersRequest();
++  request.setUrl(url.spec().c_str());
++  auto answer = request.send().wait();
++  if (!answer.ok() || !answer.results().getHandlers().size()) {
++    return std::u16string();
++  }
++  return base::UTF8ToUTF16(
++      answer.results().getHandlers()[0].getName().cStr());
+ }
+ 
+ DefaultWebClientState GetDefaultBrowser() {

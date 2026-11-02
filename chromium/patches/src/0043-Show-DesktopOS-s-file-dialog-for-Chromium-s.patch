@@ -1,0 +1,685 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 17:22:50 -0500
+Subject: [PATCH 43/45] Show DesktopOS's file dialog for Chromium's
+
+Every file dialog was canceled at once. A DesktopOSExtension on the platform
+window now shows the OS's own open or save dialog over the window: the window
+makes a dialog of itself, which the OS's Open service draws (the powerbox), and
+the file the person chooses is added to what the browser sees before Chromium
+hears its path. SelectFileDialogDesktopOS asks for it through the owning
+window. The dialog chooses one file and no folder, and does not say which kind
+of file was chosen.
+---
+ ui/ozone/platform/desktopos/BUILD.gn          |   4 +-
+ .../desktopos/desktopos_connection.cc         |  90 +++++++++++
+ .../platform/desktopos/desktopos_connection.h |  21 +++
+ .../platform/desktopos/desktopos_window.cc    |  35 +++++
+ .../platform/desktopos/desktopos_window.h     |  10 +-
+ ui/platform_window/BUILD.gn                   |   7 +
+ .../extensions/desktopos_extension.cc         |  41 +++++
+ .../extensions/desktopos_extension.h          |  80 ++++++++++
+ ui/shell_dialogs/BUILD.gn                     |   3 +
+ .../select_file_dialog_desktopos.cc           | 147 ++++++++++++++++--
+ 10 files changed, 423 insertions(+), 15 deletions(-)
+ create mode 100644 ui/platform_window/extensions/desktopos_extension.cc
+ create mode 100644 ui/platform_window/extensions/desktopos_extension.h
+
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index ce4f3b88ff..7819733e0c 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -48,9 +48,11 @@ source_set("desktopos") {
+     "//ui/platform_window",
+   ]
+ 
+-  # The window library and the OS libraries under it, from the SDK.
++  # The window library, the Open service's library for file dialogs, and the
++  # OS libraries under them, from the SDK.
+   libs = [
+     "window",
++    "open",
+     "base-cpp",
+   ]
+ }
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 36368bb68c..8cd1c7a461 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -4,6 +4,9 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ 
++#include <base/registry.h>
++#include <open.rpc.h>
++
+ #include <algorithm>
+ #include <coroutine>
+ #include <cstring>
+@@ -116,6 +119,7 @@ void DesktopOSWindowConnection::Close() {
+   }
+   stopping_ = true;
+   DesktopOSConnection::Get().windows_.erase(widget_);
++  CancelFileDialog();
+   window_.stop();
+   DesktopOSConnection::Get().executor().spawn(Finish());
+ }
+@@ -253,6 +257,92 @@ void DesktopOSWindowConnection::ClipboardFormats(
+       }(this, std::move(done)));
+ }
+ 
++void DesktopOSWindowConnection::ShowFileDialog(
++    DesktopOSExtension::FileRequest request,
++    base::OnceCallback<void(std::optional<std::string>)> done) {
++  if (stopping_ || !open_ || popup_ || choosing_) {
++    std::move(done).Run(std::nullopt);
++    return;
++  }
++  choosing_ = true;
++  choice_canceled_ = false;
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      Choose(std::move(request), std::move(done)));
++}
++
++void DesktopOSWindowConnection::CancelFileDialog() {
++  if (!choosing_) {
++    return;
++  }
++  choice_canceled_ = true;
++  // Closing the connection closes the dialog, and ends the call waiting on
++  // it.
++  if (chooser_) {
++    chooser_->close();
++  }
++}
++
++desktop::base::Task DesktopOSWindowConnection::Choose(
++    DesktopOSExtension::FileRequest request,
++    base::OnceCallback<void(std::optional<std::string>)> done) {
++  auto& executor = DesktopOSConnection::Get().executor();
++  const std::string title = !request.title.empty() ? request.title
++                            : request.save         ? std::string("Save As")
++                                                   : std::string("Open");
++  std::optional<std::string> chosen;
++
++  // A dialog of this window, which the Open service draws.
++  desktop::base::Channel dialog = co_await window_.makeDialog(title.c_str());
++  if (!dialog.valid()) {
++    if (!stopping_ && !choice_canceled_) {
++      LOG(ERROR) << "The compositor refused a file dialog.";
++    }
++  } else if (!stopping_ && !choice_canceled_) {
++    auto opened = co_await desktop::base::openService(executor, "open");
++    if (!opened.ok()) {
++      LOG(ERROR) << "Cannot open DesktopOS's Open service (error "
++                 << static_cast<int>(opened.status()) << ").";
++    } else if (!stopping_ && !choice_canceled_) {
++      chooser_ = std::make_unique<desktop::base::rpc::Client>(
++          executor, opened.handles.service.take(),
++          desktop::rpc::Open::kInterfaceId);
++      desktop::rpc::Open::Client broker(*chooser_);
++      chooser_->start();
++      auto call = broker.chooseRequest();
++      call.handles.dialog = std::move(dialog);
++      call.setMode(request.save ? ::DialogMode::SAVE : ::DialogMode::OPEN);
++      call.setTitle(title.c_str());
++      call.setPath(request.path.c_str());
++      call.setName(request.name.c_str());
++      auto filters =
++          call.initFilters(static_cast<unsigned>(request.filters.size()));
++      for (unsigned index = 0; index < filters.size(); ++index) {
++        const auto& filter = request.filters[index];
++        filters[index].setName(filter.name.c_str());
++        auto extensions = filters[index].initExtensions(
++            static_cast<unsigned>(filter.extensions.size()));
++        for (unsigned at = 0; at < extensions.size(); ++at) {
++          extensions.set(at, filter.extensions[at].c_str());
++        }
++      }
++      auto answer = co_await call.send();
++      chooser_->stop();
++      if (answer.ok()) {
++        chosen = std::string(answer.results().getPath().cStr());
++      } else if (answer.status() != desktop::SystemCallError::kCanceled &&
++                 !stopping_ && !choice_canceled_) {
++        LOG(ERROR) << "DesktopOS's file dialog failed (error "
++                   << static_cast<int>(answer.status()) << ").";
++      }
++      chooser_.reset();
++    }
++  }
++  choosing_ = false;
++  std::move(done).Run(choice_canceled_ ? std::nullopt : chosen);
++  --running_;
++}
++
+ desktop::base::Task DesktopOSWindowConnection::Start() {
+   ++running_;
+   bool opened = false;
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index c315cff81e..c2975f4d86 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -6,6 +6,7 @@
+ #define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CONNECTION_H_
+ 
+ #include <base/executor.h>
++#include <base/rpc/client.h>
+ #include <window/window.h>
+ 
+ #include <cstdint>
+@@ -25,6 +26,7 @@
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
++#include "ui/platform_window/extensions/desktopos_extension.h"
+ 
+ namespace ui {
+ 
+@@ -142,6 +144,16 @@ class DesktopOSWindowConnection {
+   void ClipboardFormats(
+       base::OnceCallback<void(std::optional<std::vector<std::string>>)> done);
+ 
++  // Shows the OS's open or save dialog over this window: the window makes a
++  // dialog of itself and the Open service draws the dialog in it (the
++  // powerbox; the OS checkout's services/open.md). `done` runs here with the
++  // path chosen, or nothing once the dialog closes without a choice, is
++  // canceled or cannot be shown. One at a time.
++  void ShowFileDialog(DesktopOSExtension::FileRequest request,
++                      base::OnceCallback<void(std::optional<std::string>)> done);
++  // Closes the dialog, which ends ShowFileDialog with nothing.
++  void CancelFileDialog();
++
+  private:
+   friend class DesktopOSConnection;
+ 
+@@ -156,6 +168,9 @@ class DesktopOSWindowConnection {
+   desktop::base::Task ReadInput();
+   desktop::base::Task FollowConfiguration();
+   desktop::base::Task Commit(Presentation presentation);
++  desktop::base::Task Choose(
++      DesktopOSExtension::FileRequest request,
++      base::OnceCallback<void(std::optional<std::string>)> done);
+   desktop::base::Task Finish();
+ 
+   // Reports the configuration to the UI thread.
+@@ -183,6 +198,12 @@ class DesktopOSWindowConnection {
+   std::deque<gfx::Rect> history_;
+   // The configuration generation of the last commit.
+   uint32_t generation_ = 0;
++
++  // While a file dialog is shown or on its way: whether it was canceled, and
++  // the connection to the Open service drawing it, closing which closes it.
++  bool choosing_ = false;
++  bool choice_canceled_ = false;
++  std::unique_ptr<desktop::base::rpc::Client> chooser_;
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 6775c7944d..6a557f2cdc 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <map>
++#include <memory>
+ #include <optional>
+ #include <utility>
+ 
+@@ -14,6 +15,7 @@
+ #include "base/no_destructor.h"
+ #include "base/strings/utf_string_conversion_utils.h"
+ #include "base/strings/utf_string_conversions.h"
++#include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+@@ -334,6 +336,7 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+                     : properties.bounds;
+   }
+   delegate_->OnAcceleratedWidgetAvailable(widget_);
++  SetDesktopOSExtension(this, this);
+   if (kind_ == Kind::kTiled) {
+     OpenConnection();
+   }
+@@ -971,6 +974,38 @@ void DesktopOSWindow::SetCursor(scoped_refptr<PlatformCursor> platform_cursor) {
+   });
+ }
+ 
++void DesktopOSWindow::ShowFileDialog(
++    FileRequest request,
++    base::OnceCallback<void(std::optional<base::FilePath>)> chosen) {
++  auto done =
++      std::make_shared<base::OnceCallback<void(std::optional<std::string>)>>(
++          base::BindPostTask(
++              base::SequencedTaskRunner::GetCurrentDefault(),
++              base::BindOnce(
++                  [](base::OnceCallback<void(std::optional<base::FilePath>)>
++                         chosen,
++                     std::optional<std::string> path) {
++                    std::move(chosen).Run(
++                        path ? std::make_optional(base::FilePath(*path))
++                             : std::nullopt);
++                  },
++                  std::move(chosen))));
++  auto shared = std::make_shared<FileRequest>(std::move(request));
++  DesktopOSConnection::Get().Post([widget = widget_, done, shared] {
++    if (auto* connection = DesktopOSConnection::Get().Find(widget)) {
++      connection->ShowFileDialog(std::move(*shared), std::move(*done));
++    } else {
++      std::move(*done).Run(std::nullopt);
++    }
++  });
++}
++
++void DesktopOSWindow::CancelFileDialog() {
++  WithConnection([](DesktopOSWindowConnection& connection) {
++    connection.CancelFileDialog();
++  });
++}
++
+ void DesktopOSWindow::MoveCursorTo(const gfx::Point& location) {}
+ 
+ void DesktopOSWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index c542a1b48e..d7d3681369 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -7,6 +7,7 @@
+ 
+ #include <window/window.h>
+ 
++#include <optional>
+ #include <string>
+ #include <vector>
+ 
+@@ -17,6 +18,7 @@
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
++#include "ui/platform_window/extensions/desktopos_extension.h"
+ #include "ui/platform_window/platform_window.h"
+ #include "ui/platform_window/platform_window_delegate.h"
+ #include "ui/platform_window/platform_window_init_properties.h"
+@@ -33,7 +35,7 @@ class DesktopOSWindowConnection;
+ // origin, since the screen is the window's (DesktopOSScreen). Lives on the UI
+ // thread; its compositor window lives on the connection's thread
+ // (DesktopOSConnection).
+-class DesktopOSWindow : public PlatformWindow {
++class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+  public:
+   DesktopOSWindow(PlatformWindowDelegate* delegate,
+                   const PlatformWindowInitProperties& properties);
+@@ -84,6 +86,12 @@ class DesktopOSWindow : public PlatformWindow {
+                       const gfx::ImageSkia& app_icon) override;
+   void SizeConstraintsChanged() override;
+ 
++  // DesktopOSExtension:
++  void ShowFileDialog(
++      FileRequest request,
++      base::OnceCallback<void(std::optional<base::FilePath>)> chosen) override;
++  void CancelFileDialog() override;
++
+  private:
+   enum class Kind {
+     kTiled,
+diff --git a/ui/platform_window/BUILD.gn b/ui/platform_window/BUILD.gn
+index 6b8f26d65c..e0503e9980 100644
+--- a/ui/platform_window/BUILD.gn
++++ b/ui/platform_window/BUILD.gn
+@@ -46,6 +46,13 @@ component("platform_window") {
+     ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [
++      "extensions/desktopos_extension.cc",
++      "extensions/desktopos_extension.h",
++    ]
++  }
++
+   if (is_linux || is_chromeos) {
+     sources += [
+       "extensions/system_modal_extension.cc",
+diff --git a/ui/platform_window/extensions/desktopos_extension.cc b/ui/platform_window/extensions/desktopos_extension.cc
+new file mode 100644
+index 0000000000..762004596c
+--- /dev/null
++++ b/ui/platform_window/extensions/desktopos_extension.cc
+@@ -0,0 +1,41 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/platform_window/extensions/desktopos_extension.h"
++
++#include "ui/base/class_property.h"
++#include "ui/platform_window/platform_window.h"
++
++DEFINE_UI_CLASS_PROPERTY_TYPE(ui::DesktopOSExtension*)
++
++namespace ui {
++
++DEFINE_UI_CLASS_PROPERTY_KEY(DesktopOSExtension*,
++                             kDesktopOSExtensionKey,
++                             nullptr)
++
++DesktopOSExtension::FileFilter::FileFilter() = default;
++DesktopOSExtension::FileFilter::FileFilter(const FileFilter&) = default;
++DesktopOSExtension::FileFilter& DesktopOSExtension::FileFilter::operator=(
++    const FileFilter&) = default;
++DesktopOSExtension::FileFilter::~FileFilter() = default;
++
++DesktopOSExtension::FileRequest::FileRequest() = default;
++DesktopOSExtension::FileRequest::FileRequest(const FileRequest&) = default;
++DesktopOSExtension::FileRequest& DesktopOSExtension::FileRequest::operator=(
++    const FileRequest&) = default;
++DesktopOSExtension::FileRequest::~FileRequest() = default;
++
++DesktopOSExtension::~DesktopOSExtension() = default;
++
++void DesktopOSExtension::SetDesktopOSExtension(PlatformWindow* window,
++                                               DesktopOSExtension* extension) {
++  window->SetProperty(kDesktopOSExtensionKey, extension);
++}
++
++DesktopOSExtension* GetDesktopOSExtension(const PlatformWindow& window) {
++  return window.GetProperty(kDesktopOSExtensionKey);
++}
++
++}  // namespace ui
+diff --git a/ui/platform_window/extensions/desktopos_extension.h b/ui/platform_window/extensions/desktopos_extension.h
+new file mode 100644
+index 0000000000..71b80cb0e5
+--- /dev/null
++++ b/ui/platform_window/extensions/desktopos_extension.h
+@@ -0,0 +1,80 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_PLATFORM_WINDOW_EXTENSIONS_DESKTOPOS_EXTENSION_H_
++#define UI_PLATFORM_WINDOW_EXTENSIONS_DESKTOPOS_EXTENSION_H_
++
++#include <optional>
++#include <string>
++#include <vector>
++
++#include "base/component_export.h"
++#include "base/files/file_path.h"
++#include "base/functional/callback_forward.h"
++
++namespace ui {
++
++class PlatformWindow;
++
++// What a DesktopOS window does beyond a PlatformWindow: it shows the OS's open
++// or save dialog over itself, which the OS's Open service draws in a dialog of
++// the window (the powerbox; the OS checkout's services/open.md). The file the
++// person chooses is added to what the process sees before its path is given.
++class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
++ public:
++  // A kind of file the dialog offers: a name to show and the extensions it
++  // matches, without dots.
++  struct FileFilter {
++    FileFilter();
++    FileFilter(const FileFilter&);
++    FileFilter& operator=(const FileFilter&);
++    ~FileFilter();
++
++    std::string name;
++    std::vector<std::string> extensions;
++  };
++
++  struct FileRequest {
++    FileRequest();
++    FileRequest(const FileRequest&);
++    FileRequest& operator=(const FileRequest&);
++    ~FileRequest();
++
++    // Save rather than open.
++    bool save = false;
++    // The caption, or empty for the dialog's own.
++    std::string title;
++    // The folder it starts in, or a file in it to select.
++    std::string path;
++    // The name a save starts with.
++    std::string name;
++    // The kinds of file offered, the first chosen at the start. The dialog
++    // offers every file besides.
++    std::vector<FileFilter> filters;
++  };
++
++  // Shows the dialog, one at a time, and runs `chosen` on the calling sequence
++  // with the file chosen, or nothing once the dialog closes without a choice,
++  // is canceled or cannot be shown.
++  virtual void ShowFileDialog(
++      FileRequest request,
++      base::OnceCallback<void(std::optional<base::FilePath>)> chosen) = 0;
++
++  // Closes the dialog the window shows, if any.
++  virtual void CancelFileDialog() = 0;
++
++ protected:
++  virtual ~DesktopOSExtension();
++
++  // Sets the pointer to the extension as a property of the PlatformWindow.
++  static void SetDesktopOSExtension(PlatformWindow* window,
++                                    DesktopOSExtension* extension);
++};
++
++COMPONENT_EXPORT(PLATFORM_WINDOW)
++DesktopOSExtension* GetDesktopOSExtension(const PlatformWindow& window);
++
++}  // namespace ui
++
++#endif  // UI_PLATFORM_WINDOW_EXTENSIONS_DESKTOPOS_EXTENSION_H_
+diff --git a/ui/shell_dialogs/BUILD.gn b/ui/shell_dialogs/BUILD.gn
+index f8d8de12d1..afd849affc 100644
+--- a/ui/shell_dialogs/BUILD.gn
++++ b/ui/shell_dialogs/BUILD.gn
+@@ -146,6 +146,9 @@ component("shell_dialogs") {
+ 
+   if (is_desktopos) {
+     sources += [ "select_file_dialog_desktopos.cc" ]
++
++    # The owning window's DesktopOSExtension; //ui/aura is a dependency above.
++    deps += [ "//ui/platform_window" ]
+   }
+ }
+ 
+diff --git a/ui/shell_dialogs/select_file_dialog_desktopos.cc b/ui/shell_dialogs/select_file_dialog_desktopos.cc
+index 6a5703b70c..56e94d87df 100644
+--- a/ui/shell_dialogs/select_file_dialog_desktopos.cc
++++ b/ui/shell_dialogs/select_file_dialog_desktopos.cc
+@@ -2,21 +2,49 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <optional>
++#include <string>
++#include <utility>
++#include <vector>
++
+ #include "base/functional/bind.h"
+ #include "base/location.h"
++#include "base/logging.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tracker.h"
++#include "ui/aura/window_tree_host_platform.h"
++#include "ui/platform_window/extensions/desktopos_extension.h"
+ #include "ui/shell_dialogs/select_file_dialog.h"
+ #include "ui/shell_dialogs/select_file_policy.h"
++#include "ui/shell_dialogs/selected_file_info.h"
+ 
+-// DesktopOS has no file dialog for Chromium yet: the OS's own, which the Open
+-// service shows (the OS checkout's library/ui/files.md), is not used. Every
+-// selection is canceled, as if the person had closed the dialog, so a download
+-// that has to ask where to go is canceled and a file input stays empty.
++// The OS's own file dialog, which its Open service draws over the owning
++// window (the powerbox; the OS checkout's services/open.md), through the
++// window's DesktopOSExtension. It opens or saves one file: it chooses no
++// folders and no more than one file, so a folder is never chosen and a choice
++// of several files is one. It does not say which kind of file was chosen, so
++// the caller hears the one it asked to start with.
+ 
+ namespace ui {
+ 
+ namespace {
+ 
++// The extension of the platform window `window` is in, or null.
++DesktopOSExtension* ExtensionOf(aura::Window* window) {
++  if (!window || !window->GetHost()) {
++    return nullptr;
++  }
++  // Every host under Ozone is a WindowTreeHostPlatform.
++  auto* host = static_cast<aura::WindowTreeHostPlatform*>(window->GetHost());
++  return host->platform_window()
++             ? GetDesktopOSExtension(*host->platform_window())
++             : nullptr;
++}
++
+ class SelectFileDialogDesktopOS : public SelectFileDialog {
+  public:
+   SelectFileDialogDesktopOS(Listener* listener,
+@@ -28,10 +56,18 @@ class SelectFileDialogDesktopOS : public SelectFileDialog {
+       delete;
+ 
+   bool IsRunning(gfx::NativeWindow owning_window) const override {
+-    return false;
++    return owner_.Contains(owning_window);
+   }
+ 
+-  void ListenerDestroyed() override { listener_ = nullptr; }
++  void ListenerDestroyed() override {
++    listener_ = nullptr;
++    // Closing it ends the request with nothing chosen.
++    for (aura::Window* owner : owner_.windows()) {
++      if (DesktopOSExtension* extension = ExtensionOf(owner)) {
++        extension->CancelFileDialog();
++      }
++    }
++  }
+ 
+  protected:
+   ~SelectFileDialogDesktopOS() override = default;
+@@ -44,20 +80,105 @@ class SelectFileDialogDesktopOS : public SelectFileDialog {
+                       const base::FilePath::StringType& default_extension,
+                       gfx::NativeWindow owning_window,
+                       const GURL* caller) override {
+-    // Later, as a dialog's answer comes, rather than inside the caller.
+-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+-        FROM_HERE,
+-        base::BindOnce(&SelectFileDialogDesktopOS::Cancel, this));
++    DesktopOSExtension* extension = ExtensionOf(owning_window);
++    const bool folder = type == SELECT_FOLDER ||
++                        type == SELECT_UPLOAD_FOLDER ||
++                        type == SELECT_EXISTING_FOLDER;
++    if (!extension || folder || !owner_.windows().empty()) {
++      if (folder) {
++        LOG(WARNING) << "DesktopOS's file dialog chooses no folders.";
++      }
++      // Later, as a dialog's answer comes, rather than inside the caller.
++      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++          FROM_HERE, base::BindOnce(&SelectFileDialogDesktopOS::Chosen, this,
++                                    type, file_type_index,
++                                    std::optional<base::FilePath>()));
++      return;
++    }
++
++    DesktopOSExtension::FileRequest request;
++    request.save = type == SELECT_SAVEAS_FILE;
++    request.title = base::UTF16ToUTF8(title);
++    if (request.save && !default_path.empty()) {
++      // A save starts in the path's folder with its name, or with the name
++      // alone in the dialog's own folder.
++      if (default_path.IsAbsolute()) {
++        request.path = default_path.DirName().value();
++      }
++      request.name = default_path.BaseName().value();
++    } else if (default_path.IsAbsolute()) {
++      request.path = default_path.value();
++    }
++    if (file_types) {
++      request.filters = Filters(*file_types, file_type_index);
++    }
++
++    owner_.Add(owning_window);
++    extension->ShowFileDialog(
++        std::move(request),
++        base::BindOnce(&SelectFileDialogDesktopOS::Chosen,
++                       scoped_refptr<SelectFileDialogDesktopOS>(this), type,
++                       file_type_index));
+   }
+ 
+  private:
+-  bool HasMultipleFileTypeChoicesImpl() override { return false; }
++  bool HasMultipleFileTypeChoicesImpl() override { return true; }
++
++  // The dialog's kinds of file: each of `file_types`' with any extension, the
++  // one `index` names first, since the dialog starts with the first. Each is
++  // named by its description, or else by its extensions, as on Linux.
++  static std::vector<DesktopOSExtension::FileFilter> Filters(
++      const FileTypeInfo& file_types,
++      int index) {
++    std::vector<DesktopOSExtension::FileFilter> filters;
++    for (size_t i = 0; i < file_types.extensions.size(); ++i) {
++      DesktopOSExtension::FileFilter filter;
++      std::vector<std::string> patterns;
++      for (const auto& extension : file_types.extensions[i]) {
++        if (!extension.empty()) {
++          filter.extensions.push_back(extension);
++          patterns.push_back("*." + extension);
++        }
++      }
++      if (filter.extensions.empty()) {
++        continue;
++      }
++      if (i < file_types.extension_description_overrides.size()) {
++        filter.name =
++            base::UTF16ToUTF8(file_types.extension_description_overrides[i]);
++      }
++      if (filter.name.empty()) {
++        filter.name = base::JoinString(patterns, ",");
++      }
++      // `index` counts from 1.
++      if (static_cast<int>(i) == index - 1) {
++        filters.insert(filters.begin(), std::move(filter));
++      } else {
++        filters.push_back(std::move(filter));
++      }
++    }
++    return filters;
++  }
+ 
+-  void Cancel() {
+-    if (listener_) {
++  void Chosen(Type type, int index, std::optional<base::FilePath> path) {
++    owner_.RemoveAll();
++    if (!listener_) {
++      return;
++    }
++    if (!path) {
+       listener_->FileSelectionCanceled();
++      return;
+     }
++    SelectedFileInfo file(*path);
++    if (type == SELECT_OPEN_MULTI_FILE) {
++      listener_->MultiFilesSelected({file});
++      return;
++    }
++    listener_->FileSelected(file, index);
+   }
++
++  // The window whose dialog is shown.
++  aura::WindowTracker owner_;
+ };
+ 
+ }  // namespace

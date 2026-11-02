@@ -226,7 +226,7 @@ a Unix and its C library gives Chromium what it expects:
 | PartitionAlloc | POSIX pages, in V8's sandbox through lent reservations | POSIX |
 | Windows | A native Ozone platform, under desktop Aura ([chrome](../chrome/README.md#how-it-is-ported)) | Fuchsia's use of desktop Aura |
 | Fonts | The OS's font manager, through Skia alone | Fuchsia |
-| Crash capture | None | Proposed: Crashpad's Fuchsia backend, over [exception channels](../../DesktopOS/kernel/exceptions.md) |
+| Crash capture | The OS's [crash reporter](../../DesktopOS/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
 | Sandbox | None | Proposed: a [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, as [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/sandbox/policy/fuchsia/) grants each child only the services it may use |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
@@ -278,7 +278,7 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 | 2. Runtime primitives | V8's JIT and WebAssembly; memory protection, aligned reservations, threads, timers, nonblocking streams, child exit and IPC | `d8`'s JIT compiles and runs code on both, WebAssembly traps out-of-bounds loads (through the trap handler on x86_64, by checks in code on aarch64), and mjsunit passes but for the tests [v8](../v8/README.md#what-was-tried) names. Whether the V8 sandbox gets its full reservation has not been checked, and test262 has not been run |
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([results](#results)) |
 | 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([chrome](../chrome/README.md#results)) |
-| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. No sandbox, and none of the integration the [chrome limitations](../chrome/README.md#limitations) name |
+| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [chrome limitations](../chrome/README.md#limitations) name |
 | 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)); the rest not started |
 
 ## Next steps
@@ -309,27 +309,19 @@ left these, which come before the rest:
 
 ### 2. Desktop integration
 
-What the browser goes without ([chrome limitations](../chrome/README.md#limitations)). Most of it
-is port work over services the OS already has:
+The clipboard, file dialogs, opening files and links in other programs and crash reports go
+through the OS's services ([chrome](../chrome/README.md#how-it-is-ported)). Taking an intent is
+port work alone: the browser would declare `http` and `https` and take the URL it is opened with
+([intents](../../DesktopOS/services/open.md#intents)), and a later one would reach the running
+browser through the process singleton, so other programs open web pages in it. The rest of what
+the browser goes without ([chrome limitations](../chrome/README.md#limitations)) needs the OS
+first, then the Ozone platform:
 
-- **The clipboard**, Ozone's, over the compositor's `Window.writeClipboard` and
-  `Window.readClipboard` ([clipboard](../../DesktopOS/services/windows.md#clipboard)), with
-  `text/plain` and `text/html`. The compositor holds 32 KiB at most, which is too little for a
-  copied image.
-- **File dialogs**, Chromium's `SelectFileDialog` over the Open service's file dialog, the
-  powerbox, drawn in a dialog of the browser's window
-  ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)).
-- **Opening downloads and links in other programs** through the
-  [Open service](../../DesktopOS/services/open.md), which the manifest then declares (`open`).
-- **Crash reports.** A Crashpad backend modeled on Fuchsia's, catching a child's exceptions from
-  the browser over [exception channels](../../DesktopOS/kernel/exceptions.md) and writing
-  minidumps, with symbols kept from the build for `llvm-symbolizer`. Until then, a process with
-  no handler of its own is reported by the OS's
-  [crash reporter](../../DesktopOS/services/crashreporter.md), which logs its threads' frames and
-  writes a minidump.
-
-Other parts need the OS first, then the Ozone platform:
-
+- a clipboard that holds more than 32 KiB, for copied images, and tells a program when another
+  writes;
+- folder choice and several files in the OS's file dialog, and for a download saved outside the
+  downloads folder either a way to give a program the folder of a file it saves or, in the port
+  alone, Chromium writing such a download in place rather than beside its final name;
 - dead keys and input methods ([keyboard text](../../DesktopOS/services/windows.md#keyboard-text));
 - nested popups, for submenus and a tooltip over a menu, and more than one popup per window
   ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups));

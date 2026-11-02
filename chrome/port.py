@@ -10,11 +10,13 @@ BUNDLE = "Chromium"
 # V8 compiles JavaScript and WebAssembly to machine code.
 JIT = True
 
-# Pages from the network, a window to show them in, the audio service to play their sound, and the statistics service,
-# which statvfs asks for a volume's free space.
-USES = ["windows", "network:local", "network:internet", "audio", "stats"]
+# Pages from the network, a window to show them in, the audio service to play their sound, the statistics service,
+# which statvfs asks for a volume's free space, and the Open service, which shows file dialogs and opens downloads,
+# folders and links in other programs.
+USES = ["windows", "network:local", "network:internet", "audio", "stats", "open"]
 
-# Where downloads go, which the browser makes if it is not there. It has no file dialog to ask for anywhere else.
+# Where downloads go, which the browser makes if it is not there. A file chosen in a file dialog is added to what it
+# sees as the person chooses it.
 FILES = {"/Home/Downloads": "write"}
 
 APPLICATION = {
