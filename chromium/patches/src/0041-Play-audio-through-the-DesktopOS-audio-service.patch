@@ -1,0 +1,820 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 14:53:27 -0500
+Subject: [PATCH 41/41] Play audio through the DesktopOS audio service
+
+media/audio's DesktopOS backend was the fake audio manager, so pages played to
+nothing. AudioManagerDesktopOS now opens an output stream per Chromium stream
+on the OS's audio service, which mixes it with other programs' and converts its
+rate; each stream's thread asks the source for audio as the service finishes
+reading each submitted buffer. Input stays silence: the OS records no sound.
+---
+ media/audio/BUILD.gn                          |  14 +-
+ .../desktopos/audio_manager_desktopos.cc      | 141 +++++-
+ .../audio/desktopos/audio_manager_desktopos.h |  61 +++
+ .../audio_output_stream_desktopos.cc          | 404 ++++++++++++++++++
+ .../desktopos/audio_output_stream_desktopos.h | 131 ++++++
+ 5 files changed, 744 insertions(+), 7 deletions(-)
+ create mode 100644 media/audio/desktopos/audio_manager_desktopos.h
+ create mode 100644 media/audio/desktopos/audio_output_stream_desktopos.cc
+ create mode 100644 media/audio/desktopos/audio_output_stream_desktopos.h
+
+diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
+index a6c95a2b35..0ae77706c0 100644
+--- a/media/audio/BUILD.gn
++++ b/media/audio/BUILD.gn
+@@ -295,7 +295,19 @@ source_set("audio") {
+   }
+ 
+   if (is_desktopos) {
+-    sources += [ "desktopos/audio_manager_desktopos.cc" ]
++    sources += [
++      "desktopos/audio_manager_desktopos.cc",
++      "desktopos/audio_manager_desktopos.h",
++      "desktopos/audio_output_stream_desktopos.cc",
++      "desktopos/audio_output_stream_desktopos.h",
++    ]
++
++    # The audio service's protocol, and the OS libraries under it, from the
++    # SDK.
++    libs += [
++      "capnp-playback",
++      "base-cpp",
++    ]
+   }
+ 
+   if (use_alsa) {
+diff --git a/media/audio/desktopos/audio_manager_desktopos.cc b/media/audio/desktopos/audio_manager_desktopos.cc
+index ae967b4f85..2df98fbc9f 100644
+--- a/media/audio/desktopos/audio_manager_desktopos.cc
++++ b/media/audio/desktopos/audio_manager_desktopos.cc
+@@ -2,20 +2,149 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "media/audio/desktopos/audio_manager_desktopos.h"
++
++#include <algorithm>
++#include <cstdint>
+ #include <memory>
++#include <utility>
+ 
+-#include "media/audio/audio_manager.h"
+-#include "media/audio/fake_audio_manager.h"
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "media/audio/audio_device_description.h"
++#include "media/audio/desktopos/audio_output_stream_desktopos.h"
++#include "media/audio/fake_audio_input_stream.h"
++#include "media/base/audio_parameters.h"
++#include "media/base/audio_timestamp_helper.h"
++#include "media/base/channel_layout.h"
+ 
+ namespace media {
+ 
+-// There is no backend over the DesktopOS audio service yet, so output is
+-// played to nothing and input is silence, as on Linux without an audio system.
++namespace {
++
++// The service converts any rate it takes to its device's, which it chooses
++// as 48 kHz when the device has it.
++constexpr int kDefaultSampleRate = 48000;
++constexpr int kMinSampleRate = 8000;
++constexpr int kMaxSampleRate = 192000;
++
++// Buffers of 10 ms by default, and of up to as many frames as the service
++// takes in one submission.
++constexpr base::TimeDelta kDefaultBufferPeriod = base::Milliseconds(10);
++
++int FramesFor(base::TimeDelta period, int sample_rate) {
++  return static_cast<int>(
++      std::min<int64_t>(AudioOutputStreamDesktopOS::kMaxFramesPerBuffer,
++                        AudioTimestampHelper::TimeToFrames(period, sample_rate)));
++}
++
++}  // namespace
++
++AudioManagerDesktopOS::AudioManagerDesktopOS(
++    std::unique_ptr<AudioThread> audio_thread,
++    AudioLogFactory* audio_log_factory)
++    : AudioManagerBase(std::move(audio_thread), audio_log_factory) {}
++
++AudioManagerDesktopOS::~AudioManagerDesktopOS() = default;
++
++// Whether the service has a device is known only by configuring a stream, so
++// there is said to be one; a stream that cannot open falls back to playing
++// to nothing.
++bool AudioManagerDesktopOS::HasAudioOutputDevices() {
++  return true;
++}
++
++bool AudioManagerDesktopOS::HasAudioInputDevices() {
++  return false;
++}
++
++bool AudioManagerDesktopOS::GetAudioOutputDeviceNames(
++    AudioDeviceNames* device_names) {
++  *device_names = {AudioDeviceName::CreateDefault()};
++  return true;
++}
++
++AudioParameters AudioManagerDesktopOS::GetInputStreamParameters(
++    const std::string& device_id) {
++  return AudioParameters(
++      AudioParameters::AUDIO_PCM_LOW_LATENCY, ChannelLayoutConfig::Stereo(),
++      kDefaultSampleRate, FramesFor(kDefaultBufferPeriod, kDefaultSampleRate));
++}
++
++const std::string_view AudioManagerDesktopOS::GetName() {
++  return "DesktopOS";
++}
++
++AudioOutputStream* AudioManagerDesktopOS::MakeLinearOutputStream(
++    const AudioParameters& params,
++    const LogCallback& log_callback) {
++  DCHECK_EQ(AudioParameters::AUDIO_PCM_LINEAR, params.format());
++  return new AudioOutputStreamDesktopOS(this, params);
++}
++
++AudioOutputStream* AudioManagerDesktopOS::MakeLowLatencyOutputStream(
++    const AudioParameters& params,
++    const std::string& device_id,
++    const LogCallback& log_callback) {
++  DCHECK_EQ(AudioParameters::AUDIO_PCM_LOW_LATENCY, params.format());
++  if (!AudioDeviceDescription::IsDefaultDevice(device_id)) {
++    LOG(ERROR) << "DesktopOS has only the default audio output, not "
++               << device_id;
++    return nullptr;
++  }
++  return new AudioOutputStreamDesktopOS(this, params);
++}
++
++AudioInputStream* AudioManagerDesktopOS::MakeLinearInputStream(
++    const AudioParameters& params,
++    const std::string& device_id,
++    const LogCallback& log_callback) {
++  return FakeAudioInputStream::MakeFakeStream(this, params);
++}
++
++AudioInputStream* AudioManagerDesktopOS::MakeLowLatencyInputStream(
++    const AudioParameters& params,
++    const std::string& device_id,
++    const LogCallback& log_callback) {
++  return FakeAudioInputStream::MakeFakeStream(this, params);
++}
++
++// The service plays one or two channels at any rate it takes, so a source's
++// rate is kept, its buffer size kept within what the service takes, and more
++// than two channels mixed down to two.
++AudioParameters AudioManagerDesktopOS::GetPreferredOutputStreamParameters(
++    const std::string& output_device_id,
++    const AudioParameters& input_params) {
++  int sample_rate = kDefaultSampleRate;
++  ChannelLayoutConfig channel_layout_config = ChannelLayoutConfig::Stereo();
++  int min_frames = FramesFor(kDefaultBufferPeriod, sample_rate);
++  int buffer_size = min_frames;
++  if (input_params.IsValid()) {
++    if (input_params.sample_rate() >= kMinSampleRate &&
++        input_params.sample_rate() <= kMaxSampleRate) {
++      sample_rate = input_params.sample_rate();
++    }
++    if (input_params.channels() == 1) {
++      channel_layout_config = ChannelLayoutConfig::Mono();
++    }
++    min_frames = FramesFor(kDefaultBufferPeriod, sample_rate);
++    buffer_size =
++        std::clamp(input_params.frames_per_buffer(), min_frames,
++                   AudioOutputStreamDesktopOS::kMaxFramesPerBuffer);
++  }
++
++  return AudioParameters(
++      AudioParameters::AUDIO_PCM_LOW_LATENCY, channel_layout_config,
++      sample_rate, buffer_size,
++      AudioParameters::HardwareCapabilities(
++          min_frames, AudioOutputStreamDesktopOS::kMaxFramesPerBuffer));
++}
++
+ std::unique_ptr<AudioManager> CreateAudioManager(
+     std::unique_ptr<AudioThread> audio_thread,
+     AudioLogFactory* audio_log_factory) {
+-  return std::make_unique<FakeAudioManager>(std::move(audio_thread),
+-                                            audio_log_factory);
++  return std::make_unique<AudioManagerDesktopOS>(std::move(audio_thread),
++                                                 audio_log_factory);
+ }
+ 
+ }  // namespace media
+diff --git a/media/audio/desktopos/audio_manager_desktopos.h b/media/audio/desktopos/audio_manager_desktopos.h
+new file mode 100644
+index 0000000000..a5182bda73
+--- /dev/null
++++ b/media/audio/desktopos/audio_manager_desktopos.h
+@@ -0,0 +1,61 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_AUDIO_DESKTOPOS_AUDIO_MANAGER_DESKTOPOS_H_
++#define MEDIA_AUDIO_DESKTOPOS_AUDIO_MANAGER_DESKTOPOS_H_
++
++#include <memory>
++#include <string>
++#include <string_view>
++
++#include "media/audio/audio_manager_base.h"
++
++namespace media {
++
++// Output through the DesktopOS audio service, which plays to its one device.
++// The OS records no sound, so input is silence, as with no microphone.
++class AudioManagerDesktopOS : public AudioManagerBase {
++ public:
++  AudioManagerDesktopOS(std::unique_ptr<AudioThread> audio_thread,
++                        AudioLogFactory* audio_log_factory);
++
++  AudioManagerDesktopOS(const AudioManagerDesktopOS&) = delete;
++  AudioManagerDesktopOS& operator=(const AudioManagerDesktopOS&) = delete;
++
++  ~AudioManagerDesktopOS() override;
++
++  // AudioManager:
++  bool HasAudioOutputDevices() override;
++  bool HasAudioInputDevices() override;
++  bool GetAudioOutputDeviceNames(AudioDeviceNames* device_names) override;
++  AudioParameters GetInputStreamParameters(
++      const std::string& device_id) override;
++  const std::string_view GetName() override;
++
++  // AudioManagerBase:
++  AudioOutputStream* MakeLinearOutputStream(
++      const AudioParameters& params,
++      const LogCallback& log_callback) override;
++  AudioOutputStream* MakeLowLatencyOutputStream(
++      const AudioParameters& params,
++      const std::string& device_id,
++      const LogCallback& log_callback) override;
++  AudioInputStream* MakeLinearInputStream(
++      const AudioParameters& params,
++      const std::string& device_id,
++      const LogCallback& log_callback) override;
++  AudioInputStream* MakeLowLatencyInputStream(
++      const AudioParameters& params,
++      const std::string& device_id,
++      const LogCallback& log_callback) override;
++
++ protected:
++  AudioParameters GetPreferredOutputStreamParameters(
++      const std::string& output_device_id,
++      const AudioParameters& input_params) override;
++};
++
++}  // namespace media
++
++#endif  // MEDIA_AUDIO_DESKTOPOS_AUDIO_MANAGER_DESKTOPOS_H_
+diff --git a/media/audio/desktopos/audio_output_stream_desktopos.cc b/media/audio/desktopos/audio_output_stream_desktopos.cc
+new file mode 100644
+index 0000000000..a0150bec2b
+--- /dev/null
++++ b/media/audio/desktopos/audio_output_stream_desktopos.cc
+@@ -0,0 +1,404 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/audio/desktopos/audio_output_stream_desktopos.h"
++
++#include <base/registry.h>
++#include <base/system/object.h>
++#include <base/system/vmar.h>
++
++#include <algorithm>
++#include <atomic>
++#include <cmath>
++#include <utility>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "media/audio/audio_manager_base.h"
++#include "media/base/audio_bus.h"
++#include "media/base/audio_glitch_info.h"
++#include "media/base/audio_sample_types.h"
++#include "media/base/audio_timestamp_helper.h"
++
++namespace media {
++
++namespace {
++
++// How many periods the service queues with the device ahead of what plays.
++// It keeps up to four (services/audio.md#mixing-and-pacing), so a buffer it
++// has finished reading plays about this many periods later.
++constexpr uint64_t kDevicePeriods = 4;
++
++// The service's samples are signed 16-bit, interleaved.
++constexpr size_t kBytesPerSample = sizeof(int16_t);
++
++bool Succeeded(desktop::SystemCallError error) {
++  return error == desktop::SystemCallError::kSuccess;
++}
++
++}  // namespace
++
++AudioOutputStreamDesktopOS::AudioOutputStreamDesktopOS(
++    AudioManagerBase* manager,
++    const AudioParameters& params)
++    : manager_(manager),
++      params_(params),
++      connected_(base::WaitableEvent::ResetPolicy::MANUAL,
++                 base::WaitableEvent::InitialState::NOT_SIGNALED) {}
++
++AudioOutputStreamDesktopOS::~AudioOutputStreamDesktopOS() {
++  DCHECK(thread_.is_null());
++}
++
++bool AudioOutputStreamDesktopOS::Open() {
++  // The service takes one or two channels, at least one buffer of them in
++  // each submission.
++  if (params_.channels() < 1 || params_.channels() > 2 ||
++      params_.frames_per_buffer() > kMaxFramesPerBuffer) {
++    LOG(ERROR) << "DesktopOS audio cannot play "
++               << params_.AsHumanReadableString();
++    return false;
++  }
++
++  executor_ = std::make_unique<desktop::base::Executor>();
++  if (!executor_->valid()) {
++    LOG(ERROR) << "Cannot make an executor for a DesktopOS audio stream.";
++    executor_.reset();
++    return false;
++  }
++  if (!base::PlatformThread::CreateWithType(
++          0, this, &thread_, base::ThreadType::kRealtimeAudio)) {
++    LOG(ERROR) << "Cannot start a DesktopOS audio stream's thread.";
++    executor_.reset();
++    return false;
++  }
++  connected_.Wait();
++  return opened_;
++}
++
++void AudioOutputStreamDesktopOS::Start(AudioSourceCallback* callback) {
++  DCHECK(callback);
++  {
++    base::AutoLock lock(lock_);
++    callback_ = callback;
++  }
++  executor_->post([this] {
++    playing_ = true;
++    StartProducing();
++  });
++}
++
++void AudioOutputStreamDesktopOS::Stop() {
++  {
++    base::AutoLock lock(lock_);
++    callback_ = nullptr;
++  }
++  executor_->post([this] { playing_ = false; });
++}
++
++// What is queued plays out; the service has no way to take back a stream's
++// submissions short of stopping the stream.
++void AudioOutputStreamDesktopOS::Flush() {}
++
++void AudioOutputStreamDesktopOS::SetVolume(double volume) {
++  volume_ = std::clamp(volume, 0.0, 1.0);
++  if (!opened_) {
++    return;
++  }
++  const auto gain = static_cast<uint32_t>(std::lround(volume_ * 65536.0));
++  executor_->post([this, gain] {
++    if (active_) {
++      executor_->spawn(SendVolume(gain));
++    }
++  });
++}
++
++void AudioOutputStreamDesktopOS::GetVolume(double* volume) {
++  *volume = volume_;
++}
++
++void AudioOutputStreamDesktopOS::Close() {
++  if (!thread_.is_null()) {
++    executor_->post([this] { executor_->spawn(Finish()); });
++    base::PlatformThread::Join(thread_);
++    thread_ = base::PlatformThreadHandle();
++  }
++  executor_.reset();
++  // Deletes this.
++  manager_->ReleaseOutputStream(this);
++}
++
++void AudioOutputStreamDesktopOS::ThreadMain() {
++  base::PlatformThread::SetName("DesktopOSAudio");
++  executor_->spawn(Run());
++  executor_->run();
++  // Fail every call still outstanding, then let the coroutines waiting for
++  // them finish while the connection and pool they use still exist.
++  active_ = false;
++  if (transport_) {
++    transport_->close();
++  }
++  executor_->drain();
++  pending_.clear();
++  audio_.reset();
++  transport_.reset();
++  pool_ = nullptr;
++  mapping_ = {};
++  pages_ = {};
++}
++
++desktop::base::Task AudioOutputStreamDesktopOS::Run() {
++  opened_ = co_await Connect();
++  connected_.Signal();
++  if (!opened_) {
++    executor_->stop();
++  }
++}
++
++desktop::base::Async<bool> AudioOutputStreamDesktopOS::Connect() {
++  auto opened = co_await desktop::base::openService(*executor_, "audio");
++  if (!opened.ok()) {
++    LOG(ERROR) << "Cannot open DesktopOS's audio service.";
++    co_return false;
++  }
++  transport_ = std::make_unique<desktop::base::rpc::Client>(
++      *executor_, opened.handles.service.take(),
++      desktop::rpc::Audio::kInterfaceId);
++  audio_ = std::make_unique<desktop::rpc::Audio::Client>(*transport_);
++  transport_->start();
++
++  auto configure = audio_->configureRequest();
++  configure.setSampleRate(static_cast<uint32_t>(params_.sample_rate()));
++  configure.setChannels(static_cast<uint32_t>(params_.channels()));
++  auto configured = co_await configure.send();
++  if (!configured.ok()) {
++    // kNotFound is a machine with no output device.
++    LOG(ERROR) << "DesktopOS's audio service refused a stream of "
++               << params_.AsHumanReadableString() << " (error "
++               << static_cast<int>(configured.status()) << ")";
++    co_return false;
++  }
++  configured_ = true;
++  pages_ = desktop::base::Pageset{configured.handles.pages.release()};
++  const auto results = configured.results();
++  output_rate_ = results.getOutputRate();
++  output_period_frames_ = results.getOutputPeriodFrames();
++
++  // Enough submissions to keep two of the service's periods of input ahead
++  // of its mixer, and one more than a period needs, since a period can begin
++  // partway into one. A submission holds as many of the source's buffers as
++  // it takes for that to fit in the service's queue.
++  const uint64_t rate = static_cast<uint64_t>(params_.sample_rate());
++  const uint64_t frames = static_cast<uint64_t>(params_.frames_per_buffer());
++  if (!output_rate_ || !output_period_frames_ || !results.getQueueBuffers()) {
++    LOG(ERROR) << "DesktopOS's audio service reported no output period.";
++    co_return false;
++  }
++  const uint64_t period =
++      (output_period_frames_ * rate + output_rate_ - 1) / output_rate_;
++  const uint64_t target = 2 * period;
++  depth_ = 0;
++  for (uint64_t count = 1; count * frames <= results.getMaxFrames();
++       ++count) {
++    const uint64_t submission = count * frames;
++    const uint64_t depth =
++        std::max((target + submission - 1) / submission,
++                 1 + (period + submission - 1) / submission);
++    if (depth <= results.getQueueBuffers()) {
++      buffers_per_submission_ = static_cast<int>(count);
++      depth_ = static_cast<size_t>(depth);
++      break;
++    }
++  }
++  if (!depth_) {
++    LOG(ERROR) << "DesktopOS's audio service cannot queue enough buffers of "
++               << frames << " frames.";
++    co_return false;
++  }
++
++  desktop::ObjectInfo info{};
++  if (!Succeeded(desktop::base::objectInfo(pages_.handle(), &info)) ||
++      info.type != desktop::ObjectType::kPageset || !info.pageset.size) {
++    LOG(ERROR) << "DesktopOS's audio service sent no buffer pool.";
++    co_return false;
++  }
++  pool_size_ = info.pageset.size;
++  uintptr_t start = 0;
++  desktop::VmarHandle vmar;
++  if (!Succeeded(desktop::base::vmarReserve(desktop::kCurrentAddressSpace,
++                                            pool_size_, 0, &start, &vmar))) {
++    LOG(ERROR) << "Cannot reserve addresses for a DesktopOS audio pool.";
++    co_return false;
++  }
++  mapping_ = desktop::base::Vmar(
++      desktop::base::VmarRef(vmar, start, static_cast<size_t>(pool_size_)));
++  desktop::VmarMapRequest request{};
++  request.vmar = vmar;
++  request.requestedStart = start;
++  request.size = static_cast<size_t>(pool_size_);
++  request.protection = desktop::MemoryPermissions::kReadWrite;
++  request.maximumProtection = desktop::MemoryPermissions::kReadWrite;
++  request.cache = desktop::MemoryCache::kWriteBack;
++  request.pageset = pages_.handle();
++  uintptr_t mapped = 0;
++  if (!Succeeded(desktop::base::vmarMap(&request, &mapped))) {
++    LOG(ERROR) << "Cannot map a DesktopOS audio pool.";
++    co_return false;
++  }
++  pool_ = reinterpret_cast<uint8_t*>(mapped);
++
++  {
++    base::AutoLock lock(lock_);
++    audio_bus_ = AudioBus::Create(params_);
++  }
++  active_ = true;
++  co_return true;
++}
++
++void AudioOutputStreamDesktopOS::StartProducing() {
++  if (active_ && playing_ && !producing_) {
++    producing_ = true;
++    executor_->spawn(Produce());
++  }
++}
++
++desktop::base::Task AudioOutputStreamDesktopOS::Produce() {
++  while (active_ && playing_ && pending_.size() < depth_) {
++    if (!co_await Enqueue()) {
++      break;
++    }
++  }
++  // Each submission the service finishes reading makes room for another,
++  // until the stream stops; then what is queued plays out.
++  while (!pending_.empty()) {
++    auto consumed = co_await pending_.front();
++    pending_.pop_front();
++    if (!active_) {
++      continue;
++    }
++    if (!consumed.ok()) {
++      Fail("a submission failed");
++      continue;
++    }
++    while (active_ && playing_ && pending_.size() < depth_) {
++      if (!co_await Enqueue()) {
++        break;
++      }
++    }
++  }
++  producing_ = false;
++  // A Start that came while the last submissions played out found this
++  // running and left the refilling to it.
++  StartProducing();
++}
++
++desktop::base::Async<bool> AudioOutputStreamDesktopOS::Enqueue() {
++  auto acquired = co_await audio_->acquireRequest().send();
++  if (!active_) {
++    co_return false;
++  }
++  if (!acquired.ok()) {
++    // kNotReady is a full pool, which the depth is chosen to avoid.
++    Fail("cannot acquire a buffer");
++    co_return false;
++  }
++  const auto lease = acquired.results();
++  const uint64_t frames = static_cast<uint64_t>(params_.frames_per_buffer()) *
++                          buffers_per_submission_;
++  const uint64_t bytes = frames * params_.channels() * kBytesPerSample;
++  const uint64_t offset = lease.getOffset();
++  if (lease.getCapacityFrames() < frames || offset > pool_size_ ||
++      bytes > pool_size_ - offset) {
++    Fail("the service leased a buffer too small");
++    co_return false;
++  }
++
++  // What is queued ahead of this submission, in the stream's frames.
++  const uint64_t ahead = pending_.size() * frames;
++  auto* pcm = reinterpret_cast<int16_t*>(UNSAFE_BUFFERS(pool_.get() + offset));
++  if (!playing_ || !Render(pcm, DelayBehind(ahead))) {
++    // The source is gone: Stop has been called, and what it posted has not
++    // run yet.
++    playing_ = false;
++    auto discard = audio_->discardRequest();
++    discard.setBuffer(lease.getBuffer());
++    discard.setLease(lease.getLease());
++    (void)co_await discard.send();
++    co_return false;
++  }
++  // The service reads the buffer through its own mapping once submitted.
++  std::atomic_thread_fence(std::memory_order_release);
++  auto submit = audio_->submitRequest();
++  submit.setBuffer(lease.getBuffer());
++  submit.setLease(lease.getLease());
++  submit.setFrames(static_cast<uint32_t>(frames));
++  pending_.push_back(submit.send());
++  co_return true;
++}
++
++bool AudioOutputStreamDesktopOS::Render(int16_t* pcm, base::TimeDelta delay) {
++  base::AutoLock lock(lock_);
++  if (!callback_) {
++    return false;
++  }
++  const int frames = params_.frames_per_buffer();
++  const size_t samples = static_cast<size_t>(frames) * params_.channels();
++  for (int i = 0; i < buffers_per_submission_; ++i) {
++    const base::TimeDelta ahead =
++        delay + AudioTimestampHelper::FramesToTime(frames * i,
++                                                   params_.sample_rate());
++    const int filled = callback_->OnMoreData(
++        AudioOutputStream::BoundedDelay(ahead), base::TimeTicks::Now(), {},
++        audio_bus_.get());
++    if (filled < frames) {
++      audio_bus_->ZeroFramesPartial(filled, frames - filled);
++    }
++    audio_bus_->ToInterleaved<SignedInt16SampleTypeTraits>(
++        UNSAFE_BUFFERS(base::span(pcm + samples * i, samples)));
++  }
++  return true;
++}
++
++base::TimeDelta AudioOutputStreamDesktopOS::DelayBehind(
++    uint64_t frames) const {
++  return AudioTimestampHelper::FramesToTime(frames, params_.sample_rate()) +
++         AudioTimestampHelper::FramesToTime(
++             kDevicePeriods * output_period_frames_, output_rate_);
++}
++
++desktop::base::Task AudioOutputStreamDesktopOS::SendVolume(uint32_t gain) {
++  auto request = audio_->volumeRequest();
++  request.setGain(gain);
++  auto sent = co_await request.send();
++  if (active_ && !sent.ok()) {
++    LOG(WARNING) << "DesktopOS's audio service refused a stream's volume.";
++  }
++}
++
++desktop::base::Task AudioOutputStreamDesktopOS::Finish() {
++  const bool was_active = active_;
++  active_ = false;
++  playing_ = false;
++  if (was_active && configured_ && transport_ && !transport_->finished()) {
++    (void)co_await audio_->stopRequest().send();
++  }
++  configured_ = false;
++  executor_->stop();
++}
++
++void AudioOutputStreamDesktopOS::Fail(const char* message) {
++  LOG(ERROR) << "DesktopOS audio stream stopped: " << message;
++  active_ = false;
++  if (transport_) {
++    transport_->close();
++  }
++  base::AutoLock lock(lock_);
++  if (callback_) {
++    callback_->OnError(AudioSourceCallback::ErrorType::kUnknown);
++  }
++}
++
++}  // namespace media
+diff --git a/media/audio/desktopos/audio_output_stream_desktopos.h b/media/audio/desktopos/audio_output_stream_desktopos.h
+new file mode 100644
+index 0000000000..fd807e46ee
+--- /dev/null
++++ b/media/audio/desktopos/audio_output_stream_desktopos.h
+@@ -0,0 +1,131 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_AUDIO_DESKTOPOS_AUDIO_OUTPUT_STREAM_DESKTOPOS_H_
++#define MEDIA_AUDIO_DESKTOPOS_AUDIO_OUTPUT_STREAM_DESKTOPOS_H_
++
++#include <base/async.h>
++#include <base/executor.h>
++#include <base/pageset.h>
++#include <base/rpc/client.h>
++#include <base/vmar.h>
++#include <playback.rpc.h>
++
++#include <cstdint>
++#include <deque>
++#include <memory>
++
++#include "base/memory/raw_ptr.h"
++#include "base/synchronization/lock.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/thread_annotations.h"
++#include "base/threading/platform_thread.h"
++#include "base/time/time.h"
++#include "media/audio/audio_io.h"
++#include "media/base/audio_parameters.h"
++
++namespace media {
++
++class AudioBus;
++class AudioManagerBase;
++
++// A stream played through the DesktopOS audio service, which mixes it with
++// every other program's and converts its rate to the device's. Each stream is
++// a connection of its own, with a thread of its own running the connection's
++// executor. The source is asked for audio when the service finishes reading a
++// submitted buffer, so the service's mixer paces it.
++class AudioOutputStreamDesktopOS : public AudioOutputStream,
++                                   public base::PlatformThread::Delegate {
++ public:
++  // The most frames one submission holds, which is the most a stream's
++  // buffer can hold.
++  static constexpr int kMaxFramesPerBuffer = 1024;
++
++  // The manager must outlive the stream.
++  AudioOutputStreamDesktopOS(AudioManagerBase* manager,
++                             const AudioParameters& params);
++
++  AudioOutputStreamDesktopOS(const AudioOutputStreamDesktopOS&) = delete;
++  AudioOutputStreamDesktopOS& operator=(const AudioOutputStreamDesktopOS&) =
++      delete;
++
++  // AudioOutputStream:
++  bool Open() override;
++  void Start(AudioSourceCallback* callback) override;
++  void Stop() override;
++  void Flush() override;
++  void SetVolume(double volume) override;
++  void GetVolume(double* volume) override;
++  void Close() override;
++
++ private:
++  ~AudioOutputStreamDesktopOS() override;
++
++  // base::PlatformThread::Delegate:
++  void ThreadMain() override;
++
++  // On the stream's thread.
++  desktop::base::Task Run();
++  desktop::base::Async<bool> Connect();
++  // Starts Produce unless it is running or the stream is stopped.
++  void StartProducing();
++  desktop::base::Task Produce();
++  desktop::base::Async<bool> Enqueue();
++  desktop::base::Task Finish();
++  desktop::base::Task SendVolume(uint32_t gain);
++  // Fills a submission at `pcm` from the source, which is asked for audio
++  // `delay` ahead of what it is given now. False when the stream is stopped.
++  bool Render(int16_t* pcm, base::TimeDelta delay);
++  // Stops the stream for good and tells the source.
++  void Fail(const char* message);
++  // How far ahead of playback a submission that waits behind `frames` input
++  // frames is.
++  base::TimeDelta DelayBehind(uint64_t frames) const;
++
++  const raw_ptr<AudioManagerBase> manager_;
++  const AudioParameters params_;
++
++  base::PlatformThreadHandle thread_;
++  // Signaled once Connect has finished, either way, on the stream's thread.
++  base::WaitableEvent connected_;
++  bool opened_ = false;
++
++  // The source while started. The stream's thread holds the lock while it asks
++  // for audio, so nothing is asked of a source once Stop returns.
++  base::Lock lock_;
++  raw_ptr<AudioSourceCallback> callback_ GUARDED_BY(lock_) = nullptr;
++  std::unique_ptr<AudioBus> audio_bus_ GUARDED_BY(lock_);
++
++  // The last volume set, on the manager's thread.
++  double volume_ = 1.0;
++
++  // Everything below belongs to the stream's thread.
++  std::unique_ptr<desktop::base::Executor> executor_;
++  std::unique_ptr<desktop::base::rpc::Client> transport_;
++  std::unique_ptr<desktop::rpc::Audio::Client> audio_;
++  desktop::base::Pageset pages_;
++  desktop::base::Vmar mapping_;
++  raw_ptr<uint8_t, AllowPtrArithmetic> pool_ = nullptr;
++  uint64_t pool_size_ = 0;
++  // How many of the source's buffers one submission holds, and how many
++  // submissions are kept queued with the service.
++  int buffers_per_submission_ = 1;
++  size_t depth_ = 0;
++  // The service's output rate and period, from which the device's queue is
++  // estimated.
++  uint32_t output_rate_ = 0;
++  uint32_t output_period_frames_ = 0;
++  // Submissions the service has not finished reading, oldest first.
++  std::deque<desktop::rpc::Audio::SubmitSend> pending_;
++  // Whether the source is to be asked for more, whether Produce is running,
++  // and whether the connection still works.
++  bool playing_ = false;
++  bool producing_ = false;
++  bool active_ = false;
++  bool configured_ = false;
++};
++
++}  // namespace media
++
++#endif  // MEDIA_AUDIO_DESKTOPOS_AUDIO_OUTPUT_STREAM_DESKTOPOS_H_

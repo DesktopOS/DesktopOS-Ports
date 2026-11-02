@@ -10,9 +10,9 @@ BUNDLE = "Chromium"
 # V8 compiles JavaScript and WebAssembly to machine code.
 JIT = True
 
-# Pages from the network, a window to show them in, and the statistics service, which statvfs asks for a volume's
-# free space.
-USES = ["windows", "network:local", "network:internet", "stats"]
+# Pages from the network, a window to show them in, the audio service to play their sound, and the statistics service,
+# which statvfs asks for a volume's free space.
+USES = ["windows", "network:local", "network:internet", "audio", "stats"]
 
 # Where downloads go, which the browser makes if it is not there. It has no file dialog to ask for anywhere else.
 FILES = {"/Home/Downloads": "write"}

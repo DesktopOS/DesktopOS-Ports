@@ -27,7 +27,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, stats, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, stats, jit, Downloads
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
 
@@ -140,6 +140,17 @@ the hand, and elements styled `grab`, `grabbing`, `not-allowed`, `move`, `crossh
 another element under a still pointer, the cursor stayed the previous element's until the pointer
 moved.
 
+On 2026-11-02, on aarch64 under Hypervisor.framework, with QEMU's virtio sound device writing to
+a WAV file on the Mac, in the production images of DesktopOS `665070277` with a bundle built
+against its SDK (recorded as `665070277c38-dirty`): the review sheet listed "Play and record
+sound", and the browser, opened from the launcher, played a `file:` page's sound after a click on
+it. A Web Audio oscillator at 440 Hz played for its 4 seconds, then an `<audio>` element its 3
+seconds of an 880 Hz WAV file, decoded by FFmpeg, and the element's `ended` event fired. The tab
+showed its speaker while the sound played. In the WAV file each tone had the level the page gave
+it times the OS's master volume (75%, −12.5 dB), with no gap: every 5 ms of both tones reached
+the full level. The AudioContext's rate was 48 kHz. Latency and audio-video synchronization were
+not measured. x86_64's bundle was built and not run.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -199,6 +210,20 @@ where DesktopOS is like it and Linux where it is a Unix:
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
   against the Chrome Root Store alone, and network changes are not followed: the connection's type
   is always unknown, which Chromium and pages take as online.
+- **Sound.** Chromium's audio manager plays each of its output streams through the OS's
+  [audio service](../../DesktopOS/services/audio.md), on a connection and a thread of its own,
+  as signed 16-bit samples at the stream's own rate, one or two channels, which the service mixes
+  with other programs' sound and converts to the device's rate. The service's finishing reading a
+  submitted buffer is what asks the page for more, so its mixer paces the stream. Chromium mixes
+  more channels down to two first. Its buffers are 10 ms by default and at most 1,024 frames; the
+  stream gathers small ones into each submission, so that two of the service's periods stay
+  queued. Chromium's volume is the stream's gain; the OS's master volume applies on top. The
+  delay reported to the page is what is queued with the service plus four of the device's
+  periods, the most the service keeps queued, an estimate rather than a measurement. A stream that
+  cannot open, as on a machine with no sound device, plays to nothing instead. The browser
+  process holds the streams, since Chromium's audio service runs inside it as on Fuchsia, and the
+  manifest declares `audio`. There is one output, the service's, and no input: capture is
+  silence.
 - **Cameras.** There are none: the video capture service lists no devices and opens none, since
   DesktopOS has no camera driver.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are the system's, in
@@ -273,8 +298,10 @@ checked in a running browser.
 - **Popups.** The compositor has no nested popups, so a popup opened from a popup, such as a
   submenu or a tooltip over a menu, is not shown, and a window has one popup at a time. Menus
   have no outline, so a white menu over a white page shows only its items.
-- **Audio** plays to nothing, and capture is silence: there is no Chromium backend over the
-  OS's audio service.
+- **Sound** has one output, the OS's, and no input: capture is silence, since DesktopOS records
+  no sound. The delay the browser reports for synchronizing sound with video is an estimate
+  ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with
+  the audio service, which plays out.
 - **Opening files and links.** Opening a download, showing it in its folder and opening a link in
   another program do nothing: DesktopOS's Open service is not used yet.
 - **Web apps** install into the browser only. DesktopOS has no way for a program to add a launcher

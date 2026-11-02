@@ -279,7 +279,7 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([results](#results)) |
 | 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([chrome](../chrome/README.md#results)) |
 | 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. No sandbox, and none of the integration the [chrome limitations](../chrome/README.md#limitations) name |
-| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Not started |
+| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)); the rest not started |
 
 ## Next steps
 
@@ -321,12 +321,12 @@ is port work over services the OS already has:
   ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)).
 - **Opening downloads and links in other programs** through the
   [Open service](../../DesktopOS/services/open.md), which the manifest then declares (`open`).
-- **Audio playback**, a `media/audio` backend over the [audio service](../../DesktopOS/services/audio.md).
-  FFmpeg and WebRTC already build.
 - **Crash reports.** A Crashpad backend modeled on Fuchsia's, catching a child's exceptions from
   the browser over [exception channels](../../DesktopOS/kernel/exceptions.md) and writing
-  minidumps, with symbols kept from the build for `llvm-symbolizer`. The OS has no crash service
-  that writes dumps; the Loader's log is the record until then.
+  minidumps, with symbols kept from the build for `llvm-symbolizer`. Until then, a process with
+  no handler of its own is reported by the OS's
+  [crash reporter](../../DesktopOS/services/crashreporter.md), which logs its threads' frames and
+  writes a minidump.
 
 Other parts need the OS first, then the Ozone platform:
 
@@ -390,15 +390,16 @@ software buffer.
 
 ### 5. Media and the rest
 
-Video and audio playback through FFmpeg once audio plays; capture once the OS records sound and
-has cameras, with permission prompts. Then accessibility, printing and PDF (built off now), and
-the locales other than American English (118 MB, built but not staged).
+Video playback through FFmpeg, which already decodes a page's audio
+([chrome](../chrome/README.md#results)); capture once the OS records sound and has cameras, with
+permission prompts. Then accessibility, printing and PDF (built off now), and the locales other
+than American English (118 MB, built but not staged).
 
 ### Staying current
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (49, in 12 repositories), the standard library's rules regenerated with
+onto it (55, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not
