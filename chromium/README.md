@@ -51,9 +51,9 @@ base_unittests/icudtl.dat          ICU's data
 base_unittests/base, mojo, gen ... test data, at the paths the tests look for it
 ```
 
-The staging follows GN's `.runtime_deps` for each test, less the Python runners. A DesktopOS
-test's source and generated data roots are the directory it runs from, as a Fuchsia test's are
-its package.
+The staging, `port.stage_gn_tests`, follows GN's `.runtime_deps` for each test, less the Python
+runners. A DesktopOS test's source and generated data roots are the directory it runs from, as a
+Fuchsia test's are its package.
 
 For a QEMU run, with the machine stopped, `./ports.py install chromium --arch <arch>` puts the
 bundle in the production build's data volume as `/User/Apps/base_unittests`, growing the volume to

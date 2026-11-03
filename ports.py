@@ -48,6 +48,9 @@ DEPOT_TOOLS_REVISION = "472f417d5fd8729a823254281151537d3730e8c6"
 # What a patched repository of a gclient checkout is reset to: the revision gclient checked out.
 GCLIENT_UPSTREAM = "ports-upstream"
 GCLIENT_BRANCH = "desktopos"
+# Runtime dependencies of a Chromium test that run it on a build machine, not here: Python test runners, their
+# configuration, and the wrapper scripts in bin/.
+GN_TEST_RUNNERS = ("../../testing/", "../../build/util/", "../../vpython.toml", "bin/")
 # The compiler cache GN builds use when ccache is installed, shared by every port and architecture.
 CCACHE = ROOT / "build" / "ccache"
 # Crubit, which generates the C++ bindings to Rust that Chromium calls Rust through, where a Chromium checkout has it
@@ -997,6 +1000,44 @@ class Port:
         shutil.rmtree(self.bundle, ignore_errors=True)
         staged.rename(self.bundle)
         print(f"ports: staged {self.bundle.relative_to(ROOT)} against {self.sdk.description['commit']}")
+
+    def stage_gn_tests(self, tests: list[str]) -> None:
+        """Stages `tests`, programs a gclient port's GN build linked, as the bundle, the first as its program and the
+        others beside it, with what GN lists as their runtime dependencies in <test>.runtime_deps: shared libraries
+        they link in Libraries, where the Loader finds a soname, and those they load by path beside them; other
+        programs and data from the build directory, and data from the source tree, at the same paths, since a
+        DesktopOS test's source and generated data roots are the directory it runs from. Left out are the Python
+        runners and their configuration, which run tests on a build machine, and the Rust tests GN runs through
+        wrappers (bin/run_<test>)."""
+        readelf = Path(self.sdk.description["tools"]["objcopy"]["resolved"]).with_name("llvm-readelf")
+        linked = set()
+        for test in tests:
+            listing = run([readelf, "--needed-libs", self.build / test], capture_output=True, text=True).stdout
+            linked.update(line.strip() for line in listing.splitlines()[1:] if line.strip() not in ("", "]"))
+        libraries, files = [], {}
+        for test in tests:
+            entries = (self.build / f"{test}.runtime_deps").read_text().split()
+            wrapped = {entry.removeprefix("bin/run_") for entry in entries if entry.startswith("bin/run_")} - set(tests)
+            for entry in entries:
+                if entry.startswith(GN_TEST_RUNNERS) or entry.endswith(".py"):
+                    continue
+                path = self.build / entry
+                if entry.startswith("./"):
+                    name = entry[2:]
+                    if name.endswith(".so") and name in linked:
+                        libraries.append(self.split(name))
+                    elif name.endswith(".so") or (name != tests[0] and name not in wrapped):
+                        files[name] = self.build / self.split(name)
+                    continue
+                relative = Path(entry.removeprefix("../../"))
+                if path.is_dir():
+                    for item in sorted(path.rglob("*")):
+                        if item.is_file():
+                            files[str(relative / item.relative_to(path))] = item
+                else:
+                    files[str(relative)] = path
+        files["Licenses/Chromium.txt"] = self.source / "LICENSE"
+        self.stage(self.split(tests[0]), libraries=sorted(set(libraries)), files=files)
 
     def application(self) -> dict | None:
         """The recipe's APPLICATION, the manifest's launcher entries, checked for what the OS's parser

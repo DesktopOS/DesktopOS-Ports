@@ -1,8 +1,5 @@
 """Chromium's base and Mojo, the third step of the Chromium port, as their unit tests. See README.md."""
 
-import subprocess
-from pathlib import Path
-
 # Chromium 156.0.8078.47, checked out with gclient.
 GCLIENT = {
     "name": "src",
@@ -45,10 +42,6 @@ APPLICATION = None
 # The bundle's program is the first; the others are programs beside it.
 TESTS = ["base_unittests", "mojo_unittests"]
 
-# Runtime dependencies GN lists that are for running the tests on a build machine, not here: the Python test
-# runners and their configuration.
-NOT_STAGED = ("../../testing/", "../../build/util/", "../../vpython.toml")
-
 
 def build(port):
     port.gn(
@@ -66,43 +59,4 @@ def build(port):
         },
     )
 
-    # A library a test program links goes in Libraries, where the Loader finds a soname. One nothing links is a
-    # helper a test loads by path from its own directory (NativeLibraryTest, ImmediateCrashTest), so it goes there.
-    readelf = Path(port.sdk.description["tools"]["objcopy"]["resolved"]).with_name("llvm-readelf")
-    linked = set()
-    for test in TESTS:
-        listing = subprocess.run(
-            [readelf, "--needed-libs", port.build / test], capture_output=True, text=True, check=True
-        ).stdout
-        linked.update(line.strip() for line in listing.splitlines()[1:] if line.strip() not in ("", "]"))
-
-    # The tests' runtime dependencies, as GN lists them: programs and libraries from the build directory, and data
-    # from the build directory (gen/) and the source tree (../../), which the bundle holds at the same paths, since
-    # a DesktopOS test's source and generated data roots are the directory it runs from. The Rust tests
-    # base_unittests depends on run through wrappers (bin/run_<test>) and are left out; the tests themselves have
-    # wrappers too, but are staged.
-    libraries, files = [], {}
-    for test in TESTS:
-        entries = (port.build / f"{test}.runtime_deps").read_text().split()
-        wrapped = {entry.removeprefix("bin/run_") for entry in entries if entry.startswith("bin/run_")} - set(TESTS)
-        for entry in entries:
-            if entry.startswith(NOT_STAGED) or entry.startswith("bin/"):
-                continue
-            path = port.build / entry
-            if entry.startswith("./"):
-                name = entry[2:]
-                if name.endswith(".so") and name in linked:
-                    libraries.append(port.split(name))
-                elif name.endswith(".so") or (name not in TESTS[:1] and name not in wrapped):
-                    files[name] = port.build / port.split(name)
-                continue
-            relative = Path(entry.removeprefix("../../"))
-            if path.is_dir():
-                for item in sorted(path.rglob("*")):
-                    if item.is_file():
-                        files[str(relative / item.relative_to(path))] = item
-            else:
-                files[str(relative)] = path
-
-    files["Licenses/Chromium.txt"] = port.source / "LICENSE"
-    port.stage(port.split(TESTS[0]), libraries=sorted(set(libraries)), files=files)
+    port.stage_gn_tests(TESTS)

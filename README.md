@@ -130,6 +130,11 @@ provides:
   and returns the directory its release programs are in. See [Rust ports](#rust-ports).
 - `port.gn(targets, args={...})` builds a gclient port's GN targets for DesktopOS and returns the
   build directory. See [gclient ports](#gclient-ports).
+- `port.stage_gn_tests(tests)` stages test programs a GN build linked as the bundle, the first as
+  its program and the others beside it, with what each test's `.runtime_deps` lists: libraries it
+  links in `Libraries`, those it loads by path beside it, and data at its path in the build
+  directory or the source tree, less the Python test runners and the Rust tests GN runs through
+  wrappers.
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
   `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT`, `FILES` and
