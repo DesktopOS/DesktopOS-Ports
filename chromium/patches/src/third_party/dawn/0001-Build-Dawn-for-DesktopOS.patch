@@ -5,17 +5,28 @@ Subject: [PATCH] Build Dawn for DesktopOS
 
 DesktopOS is a POSIX platform of its own to Dawn. A program's path is
 the AT_EXECFN its auxiliary vector carries, and a module's, the one
-dladdr reports. SwiftShader, which does not build for DesktopOS, is off
-there, as on Android and iOS.
+dladdr reports. Chromium draws in software on DesktopOS, so the Vulkan
+backend is built only when dawn_enable_vulkan asks for it, as Dawn's
+end-to-end tests do. It opens the system's libvulkan.so.1 by name
+alone, which DesktopOS's loader resolves in the bundle's Libraries and
+then the system's, rather than in the module's and executable's
+directories as well, each of which the loader would log as a path it
+could not open. SwiftShader, which does not build for DesktopOS, is off
+there, as on Android and iOS, and so is RenderDoc's in-process capture,
+whose API has no DesktopOS build. None of the Vulkan backend's external
+memory and semaphore services is built for it.
 ---
- scripts/dawn_features.gni       |  3 ++-
- src/dawn/common/BUILD.gn        |  2 +-
- src/dawn/common/SystemUtils.cpp | 17 ++++++++++++++++-
- src/utils/platform.h            |  8 ++++++++
- 4 files changed, 27 insertions(+), 3 deletions(-)
+ scripts/dawn_features.gni            |  5 ++++-
+ src/dawn/common/BUILD.gn             |  2 +-
+ src/dawn/common/SystemUtils.cpp      | 17 ++++++++++++++++-
+ src/dawn/native/BUILD.gn             |  6 ++++--
+ src/dawn/native/Instance.cpp         |  6 +++++-
+ src/dawn/native/vulkan/BackendVk.cpp |  2 ++
+ src/utils/platform.h                 |  8 ++++++++
+ 7 files changed, 40 insertions(+), 6 deletions(-)
 
 diff --git a/scripts/dawn_features.gni b/scripts/dawn_features.gni
-index 9605846a7..029ff57e3 100644
+index 9605846a7..878928593 100644
 --- a/scripts/dawn_features.gni
 +++ b/scripts/dawn_features.gni
 @@ -87,7 +87,8 @@ if (build_with_chromium) {
@@ -28,6 +39,15 @@ index 9605846a7..029ff57e3 100644
    dawn_use_swiftshader = false
  } else {
    declare_args() {
+@@ -158,6 +159,8 @@ declare_args() {
+ 
+   # Enables the compilation of Dawn's Vulkan backend
+   # Disables vulkan when compiling for UWP, since UWP only supports d3d
++  # DesktopOS's Chromium draws in software, so its Vulkan backend is built only
++  # when asked for, as Dawn's own tests are.
+   dawn_enable_vulkan = dawn_maximal != false || is_linux || is_chromeos ||
+                        (is_win && !dawn_is_winuwp) || is_fuchsia ||
+                        is_android || dawn_use_swiftshader
 diff --git a/src/dawn/common/BUILD.gn b/src/dawn/common/BUILD.gn
 index b940fb13a..f2f244c2c 100644
 --- a/src/dawn/common/BUILD.gn
@@ -83,6 +103,59 @@ index 79b728d3d..9a60ad959 100644
  std::optional<std::string> GetModulePath() {
      static int placeholderSymbol = 0;
      Dl_info dlInfo;
+diff --git a/src/dawn/native/BUILD.gn b/src/dawn/native/BUILD.gn
+index dbc686236..7472b36e3 100644
+--- a/src/dawn/native/BUILD.gn
++++ b/src/dawn/native/BUILD.gn
+@@ -1047,8 +1047,10 @@ source_set("sources") {
+       defines += [ "DAWN_ENABLE_SPIRV_VALIDATION" ]
+     }
+ 
+-    # These backends can make use of RenderDoc's API
+-    if (dawn_enable_d3d12 || (dawn_enable_vulkan && !is_fuchsia)) {
++    # These backends can make use of RenderDoc's API, which has no DesktopOS
++    # build.
++    if (dawn_enable_d3d12 ||
++        (dawn_enable_vulkan && !is_fuchsia && !is_desktopos)) {
+       defines += [ "DAWN_ENABLE_RENDERDOC" ]
+       include_dirs += [ "$dawn_root/third_party/renderdoc" ]
+       sources += [
+diff --git a/src/dawn/native/Instance.cpp b/src/dawn/native/Instance.cpp
+index c7122df07..6a1fa9df0 100644
+--- a/src/dawn/native/Instance.cpp
++++ b/src/dawn/native/Instance.cpp
+@@ -331,13 +331,17 @@ MaybeError InstanceBase::Initialize(const UnpackedPtr<InstanceDescriptor>& descr
+     }
+ 
+     // Default paths to search are next to the shared library, next to the executable, and
+-    // no path (just libvulkan.so).
++    // no path (just libvulkan.so). DesktopOS's loader finds a library by name in the bundle's
++    // Libraries before the system's, and logs each path that cannot be opened, so the name alone
++    // is searched there.
++#if !DAWN_PLATFORM_IS(DESKTOPOS)
+     if (auto p = GetModuleDirectory()) {
+         mRuntimeSearchPaths.push_back(std::move(*p));
+     }
+     if (auto p = GetExecutableDirectory()) {
+         mRuntimeSearchPaths.push_back(std::move(*p));
+     }
++#endif
+     mRuntimeSearchPaths.push_back("");
+ 
+     mInstanceFeatures = {descriptor->requiredFeatures.begin(), descriptor->requiredFeatures.end()};
+diff --git a/src/dawn/native/vulkan/BackendVk.cpp b/src/dawn/native/vulkan/BackendVk.cpp
+index 2f1905056..b77167634 100644
+--- a/src/dawn/native/vulkan/BackendVk.cpp
++++ b/src/dawn/native/vulkan/BackendVk.cpp
+@@ -69,6 +69,8 @@ constexpr char kVulkanLibName[] = "vulkan-1.dll";
+ constexpr char kVulkanLibName[] = "libvulkan.dylib";
+ #elif DAWN_PLATFORM_IS(FUCHSIA)
+ constexpr char kVulkanLibName[] = "libvulkan.so";
++#elif DAWN_PLATFORM_IS(DESKTOPOS)
++constexpr char kVulkanLibName[] = "libvulkan.so.1";
+ #else
+ #error "Unimplemented Vulkan backend platform"
+ #endif
 diff --git a/src/utils/platform.h b/src/utils/platform.h
 index 4dd58a487..264998463 100644
 --- a/src/utils/platform.h

@@ -3,33 +3,102 @@ From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:53:00 -0400
 Subject: [PATCH] Build ANGLE for DesktopOS
 
-DesktopOS is a POSIX platform to ANGLE, with Linux's system utilities.
-It has no GL, Vulkan or WebGPU backend there yet, since Chromium draws
-in software on DesktopOS, so no Vulkan loader is built either.
----
- gni/angle.gni         | 16 ++++++++++------
- src/common/platform.h |  2 +-
- src/libGLESv2.gni     |  2 +-
- 3 files changed, 12 insertions(+), 8 deletions(-)
+DesktopOS is a POSIX platform of its own to ANGLE
+(ANGLE_PLATFORM_DESKTOPOS), with Linux's system utilities, and a
+program's path is the AT_EXECFN of its auxiliary vector. DesktopOS's
+dladdr names an object by its soname, so where it gives no path, a
+module's path is the program's: what a program loads by path is
+installed beside it.
 
+Vulkan is DesktopOS's only graphics API, and Chromium draws in software
+there, so the Vulkan backend is built only when angle_enable_vulkan asks
+for it, as the end-to-end tests do, with angle_shared_libvulkan. It
+opens the system's Vulkan loader, as on Android and Fuchsia, and takes
+the Linux Vulkan displays that need no window system: headless, its
+default, whose windows are VK_EXT_headless_surface's; offscreen, for
+surfaceless contexts; and dma-buf import. System information then comes
+from Vulkan, as on Fuchsia. SwiftShader and the Vulkan validation
+layers, which do not build for DesktopOS, are off, as are the GL and
+WebGPU backends.
+
+The end-to-end tests build for DesktopOS. Their windows are the headless
+display's, and they run the Vulkan configurations other than
+SwiftShader's, as on Fuchsia; DesktopOS is not Ozone to them, though
+Chromium is built for Ozone there. The test runner starts its child
+processes with posix_spawn, since DesktopOS has no fork, and its stack
+traces leave out addr2line, which needs fork and /proc/self/maps.
+---
+ BUILD.gn                                      |  4 ++
+ gni/angle.gni                                 | 28 ++++++++-----
+ src/common/platform.h                         |  3 ++
+ src/common/platform_helpers.h                 |  9 +++++
+ src/common/system_utils_linux.cpp             | 10 +++++
+ src/common/system_utils_posix.cpp             |  9 +++++
+ src/common/vulkan/BUILD.gn                    |  4 +-
+ src/libANGLE/Display.cpp                      |  2 +-
+ src/libANGLE/renderer/vulkan/BUILD.gn         |  2 +-
+ src/libANGLE/renderer/vulkan/DisplayVk_api.h  |  4 +-
+ .../renderer/vulkan/vulkan_backend.gni        |  2 +-
+ src/libGLESv2.gni                             |  2 +-
+ src/tests/BUILD.gn                            |  3 +-
+ .../test_utils/angle_test_instantiate.cpp     | 22 ++++++++++-
+ util/BUILD.gn                                 |  6 +--
+ util/posix/crash_handler_posix.cpp            |  7 +++-
+ util/posix/test_utils_posix.cpp               | 39 +++++++++++++++++++
+ 17 files changed, 131 insertions(+), 25 deletions(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index d6969b4..11e7a5d 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -742,6 +742,10 @@ angle_static_library("angle_gpu_info_util") {
+     deps += [ "$angle_root/src/common/vulkan:angle_vulkan_entry_points" ]
+   }
+ 
++  if (is_desktopos && angle_enable_vulkan) {
++    sources += libangle_gpu_info_util_fuchsia_sources
++  }
++
+   if (is_win) {
+     sources += libangle_gpu_info_util_win_sources
+     if (!angle_is_winuwp) {
 diff --git a/gni/angle.gni b/gni/angle.gni
-index 34451e3..b3fb6ff 100644
+index 34451e3..b082e2a 100644
 --- a/gni/angle.gni
 +++ b/gni/angle.gni
-@@ -186,8 +186,10 @@ declare_args() {
+@@ -89,7 +89,7 @@ if (angle_has_build) {
+ 
+   if (is_chromeos) {
+     angle_vulkan_display_mode = "offscreen"
+-  } else if (is_castos || ozone_platform_headless) {
++  } else if (is_castos || ozone_platform_headless || is_desktopos) {
+     angle_vulkan_display_mode = "headless"
+   }
+ 
+@@ -97,7 +97,7 @@ if (angle_has_build) {
+     angle_use_gbm = ozone_platform_drm
+     angle_use_x11 = ozone_platform_x11 && (is_linux || is_chromeos)
+     angle_use_wayland = ozone_platform_wayland && is_linux && !is_castos
+-    angle_use_vulkan_display = is_linux || is_chromeos
++    angle_use_vulkan_display = is_linux || is_chromeos || is_desktopos
+   }
+ } else {
+   declare_args() {
+@@ -186,8 +186,11 @@ declare_args() {
    }
  
    # Vulkan loader is statically linked on Mac unless the embedder specifies
 -  # otherwise. http://anglebug.com/40096682
 -  angle_shared_libvulkan = !is_mac || angle_shared_libvulkan_on_mac
-+  # otherwise. http://anglebug.com/40096682 DesktopOS has no Vulkan backend
-+  # (see angle_enable_vulkan), so no loader.
++  # otherwise. http://anglebug.com/40096682 DesktopOS builds the Vulkan backend
++  # only when asked for (see angle_enable_vulkan), and a build that asks sets
++  # this too; Chromium would otherwise take a Vulkan loader of its own.
 +  angle_shared_libvulkan =
 +      (!is_mac || angle_shared_libvulkan_on_mac) && !is_desktopos
  
    # There's no "is_winuwp" helper in BUILDCONFIG.gn, so we define one ourselves
    # Windows App SDK is almost UWP but for Win32, so we want all the same things
-@@ -230,7 +232,8 @@ declare_args() {
+@@ -230,8 +233,11 @@ declare_args() {
    angle_enable_gl =
        (ozone_platform_drm || ozone_platform_wayland || !is_linux ||
         ((angle_use_x11 && !is_chromeos) || angle_use_wayland || is_castos)) &&
@@ -37,9 +106,12 @@ index 34451e3..b3fb6ff 100644
 +      !is_fuchsia && !angle_is_winuwp && !is_win_arm64 && !is_ios &&
 +      !is_desktopos
  
++  # DesktopOS's Chromium draws in software, so its Vulkan backend is built only
++  # when asked for, as ANGLE's own tests are.
    angle_enable_vulkan =
        angle_has_build &&
-@@ -252,11 +255,12 @@ declare_args() {
+       ((is_win && !angle_is_winuwp) ||
+@@ -252,11 +258,12 @@ declare_args() {
    # Enables the OpenCL pass-through back end
    angle_enable_cl_passthrough = angle_enable_cl
  
@@ -55,19 +127,194 @@ index 34451e3..b3fb6ff 100644
        (!is_win || is_clang) &&
        (!is_linux || angle_use_x11 || angle_use_wayland) &&
        defined(angle_dawn_dir) && checkout_angle_dawn_deps
+@@ -344,7 +351,8 @@ if (!defined(checkout_angle_mesa)) {
+ declare_args() {
+   # Currently SwiftShader's Vulkan front-end doesn't build on Android.
+   # Disabled by default on MSVC because of compiler warnings/errors.
+-  angle_enable_swiftshader = angle_enable_vulkan && !is_android && is_clang
++  angle_enable_swiftshader =
++      angle_enable_vulkan && !is_android && !is_desktopos && is_clang
+ 
+   # Translator backend support:
+   angle_enable_hlsl = angle_enable_d3d11
+@@ -376,7 +384,7 @@ declare_args() {
+   # https://bugs.chromium.org/p/angleproject/issues/detail?id=8398 for details.
+   angle_enable_vulkan_validation_layers =
+       angle_enable_vulkan && !is_ubsan && !is_tsan && !is_asan &&
+-      angle_debug_layers_enabled &&
++      angle_debug_layers_enabled && !is_desktopos &&
+       (!is_android || (ndk_api_level_at_least_26 && !build_with_chromium))
+   angle_enable_vulkan_api_dump_layer =
+       angle_enable_vulkan && angle_debug_layers_enabled && angle_standalone &&
 diff --git a/src/common/platform.h b/src/common/platform.h
-index cae59a1..e9b1bcc 100644
+index cae59a1..5dc4256 100644
 --- a/src/common/platform.h
 +++ b/src/common/platform.h
-@@ -25,7 +25,7 @@
- #    define ANGLE_PLATFORM_POSIX 1
- #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||              \
+@@ -27,6 +27,9 @@
      defined(__DragonFly__) || defined(__sun) || defined(__GLIBC__) || defined(__GNU__) || \
--    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__)
-+    defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__) || defined(__desktopos__)
+     defined(__QNX__) || defined(__Fuchsia__) || defined(__HAIKU__)
  #    define ANGLE_PLATFORM_POSIX 1
++#elif defined(__desktopos__)
++#    define ANGLE_PLATFORM_DESKTOPOS 1
++#    define ANGLE_PLATFORM_POSIX 1
  #else
  #    error Unsupported platform.
+ #endif
+diff --git a/src/common/platform_helpers.h b/src/common/platform_helpers.h
+index d078be1..0e3042f 100644
+--- a/src/common/platform_helpers.h
++++ b/src/common/platform_helpers.h
+@@ -51,6 +51,15 @@ inline constexpr bool IsFuchsia()
+ #endif
+ }
+ 
++inline constexpr bool IsDesktopOS()
++{
++#if defined(ANGLE_PLATFORM_DESKTOPOS)
++    return true;
++#else
++    return false;
++#endif
++}
++
+ inline constexpr bool IsIOS()
+ {
+ #if ANGLE_PLATFORM_IOS_FAMILY
+diff --git a/src/common/system_utils_linux.cpp b/src/common/system_utils_linux.cpp
+index 8ff5755..5202c21 100644
+--- a/src/common/system_utils_linux.cpp
++++ b/src/common/system_utils_linux.cpp
+@@ -18,10 +18,19 @@
+ 
+ #include <array>
+ 
++#if defined(ANGLE_PLATFORM_DESKTOPOS)
++#    include <sys/auxv.h>
++#endif
++
+ namespace angle
+ {
+ std::string GetExecutablePath()
+ {
++#if defined(ANGLE_PLATFORM_DESKTOPOS)
++    // The path the loader found the program at, since there is no /proc.
++    const char *path = reinterpret_cast<const char *>(getauxval(AT_EXECFN));
++    return path != nullptr ? path : "";
++#else
+     // We cannot use lstat to get the size of /proc/self/exe as it always returns 0
+     // so we just use a big buffer and hope the path fits in it.
+     char path[4096];
+@@ -34,6 +43,7 @@ std::string GetExecutablePath()
+ 
+     ANGLE_UNSAFE_TODO(path[result]) = '\0';
+     return path;
++#endif
+ }
+ 
+ std::string GetExecutableDirectory()
+diff --git a/src/common/system_utils_posix.cpp b/src/common/system_utils_posix.cpp
+index 7b0b868..6b54336 100644
+--- a/src/common/system_utils_posix.cpp
++++ b/src/common/system_utils_posix.cpp
+@@ -58,6 +58,15 @@ std::string GetModulePath(void *moduleOrSymbol)
+     }
+ #endif
+ 
++#ifdef ANGLE_PLATFORM_DESKTOPOS
++    // DesktopOS's dladdr names an object as its loader does, by soname, rather than by path. What
++    // a program loads by path is installed beside it, so the program's path stands in.
++    if (strchr(dlInfo.dli_fname, '/') == nullptr)
++    {
++        return GetExecutablePath();
++    }
++#endif
++
+     return dlInfo.dli_fname;
+ }
+ 
+diff --git a/src/common/vulkan/BUILD.gn b/src/common/vulkan/BUILD.gn
+index aaf4379..d065745 100644
+--- a/src/common/vulkan/BUILD.gn
++++ b/src/common/vulkan/BUILD.gn
+@@ -10,7 +10,7 @@ if (angle_use_wayland) {
+ }
+ 
+ declare_args() {
+-  angle_use_custom_libvulkan = !is_android && !is_fuchsia
++  angle_use_custom_libvulkan = !is_android && !is_fuchsia && !is_desktopos
+ 
+   # On real CrOS devices, we should use the system Vulkan loader. On the
+   # ChromeOS-for-Linux build, we should use the built libvulkan because the
+@@ -123,7 +123,7 @@ if (angle_enable_vulkan) {
+       if (!angle_use_vulkan_null_display) {
+         public_deps += [ "//third_party/fuchsia-sdk/sdk/pkg/vulkan_layers:VkLayer_image_pipe_swapchain" ]
+       }
+-    } else if (!is_android) {
++    } else if (!is_android && !is_desktopos) {
+       if (angle_shared_libvulkan) {
+         data_deps = [ "$angle_vulkan_loader_dir:libvulkan" ]
+       } else {
+diff --git a/src/libANGLE/Display.cpp b/src/libANGLE/Display.cpp
+index 02e0c54..4d8689f 100644
+--- a/src/libANGLE/Display.cpp
++++ b/src/libANGLE/Display.cpp
+@@ -736,7 +736,7 @@ rx::DisplayImpl *CreateDisplayFromAttribs(EGLAttrib displayType,
+                 impl = rx::CreateVulkanWin32Display(state);
+             }
+             break;
+-#    elif defined(ANGLE_PLATFORM_LINUX)
++#    elif defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_DESKTOPOS)
+ #        if defined(ANGLE_USE_GBM)
+             if (platformType == EGL_PLATFORM_GBM_KHR && rx::IsVulkanGbmDisplayAvailable())
+             {
+diff --git a/src/libANGLE/renderer/vulkan/BUILD.gn b/src/libANGLE/renderer/vulkan/BUILD.gn
+index 4eef711..6895d12 100644
+--- a/src/libANGLE/renderer/vulkan/BUILD.gn
++++ b/src/libANGLE/renderer/vulkan/BUILD.gn
+@@ -195,7 +195,7 @@ template("angle_vulkan_backend_template") {
+       data_deps += [ "$angle_root/src/common/vulkan:lunarg_vulkantools" ]
+     }
+ 
+-    if (is_linux || is_chromeos) {
++    if (is_linux || is_chromeos || is_desktopos) {
+       deps += [ "$angle_root/src/common/linux:angle_dma_buf" ]
+       if (angle_use_gbm) {
+         deps += [ "//third_party/minigbm" ]
+diff --git a/src/libANGLE/renderer/vulkan/DisplayVk_api.h b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
+index 56a818c..bc1d6ac 100644
+--- a/src/libANGLE/renderer/vulkan/DisplayVk_api.h
++++ b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
+@@ -23,7 +23,7 @@ bool IsVulkanWin32DisplayAvailable();
+ DisplayImpl *CreateVulkanWin32Display(const egl::DisplayState &state);
+ #endif  // defined(ANGLE_PLATFORM_WINDOWS)
+ 
+-#if defined(ANGLE_PLATFORM_LINUX)
++#if defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_DESKTOPOS)
+ bool IsVulkanWaylandDisplayAvailable();
+ DisplayImpl *CreateVulkanWaylandDisplay(const egl::DisplayState &state);
+ 
+@@ -41,7 +41,7 @@ DisplayImpl *CreateVulkanHeadlessDisplay(const egl::DisplayState &state);
+ 
+ bool IsVulkanOffscreenDisplayAvailable();
+ DisplayImpl *CreateVulkanOffscreenDisplay(const egl::DisplayState &state);
+-#endif  // defined(ANGLE_PLATFORM_LINUX)
++#endif  // defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_DESKTOPOS)
+ 
+ #if defined(ANGLE_PLATFORM_ANDROID)
+ bool IsVulkanAndroidDisplayAvailable();
+diff --git a/src/libANGLE/renderer/vulkan/vulkan_backend.gni b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
+index f29c808..4c22513 100644
+--- a/src/libANGLE/renderer/vulkan/vulkan_backend.gni
++++ b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
+@@ -164,7 +164,7 @@ vulkan_backend_dma_buf_sources = [
+   "linux/headless/WindowSurfaceVkHeadless.h",
+ ]
+ 
+-if (is_linux || is_chromeos) {
++if (is_linux || is_chromeos || is_desktopos) {
+   vulkan_backend_sources += vulkan_backend_dma_buf_sources
+ }
+ 
 diff --git a/src/libGLESv2.gni b/src/libGLESv2.gni
 index 2360cc0..8716d18 100644
 --- a/src/libGLESv2.gni
@@ -81,3 +328,170 @@ index 2360cc0..8716d18 100644
    libangle_common_sources += [
      "src/common/system_utils_linux.cpp",
      "src/common/system_utils_posix.cpp",
+diff --git a/src/tests/BUILD.gn b/src/tests/BUILD.gn
+index 2c4f581..9efa7e0 100644
+--- a/src/tests/BUILD.gn
++++ b/src/tests/BUILD.gn
+@@ -278,7 +278,8 @@ if (is_ios) {
+   }
+ }
+ 
+-if (is_win || is_linux || is_chromeos || is_android || is_fuchsia || is_apple) {
++if (is_win || is_linux || is_chromeos || is_android || is_fuchsia || is_apple ||
++    is_desktopos) {
+   import("angle_end2end_tests.gni")
+ 
+   angle_test("angle_end2end_tests") {
+diff --git a/src/tests/test_utils/angle_test_instantiate.cpp b/src/tests/test_utils/angle_test_instantiate.cpp
+index e46f991..b34d2be 100644
+--- a/src/tests/test_utils/angle_test_instantiate.cpp
++++ b/src/tests/test_utils/angle_test_instantiate.cpp
+@@ -250,7 +250,10 @@ bool IsARM64()
+ 
+ bool IsOzone()
+ {
+-#if defined(USE_OZONE) && (defined(USE_X11) || defined(ANGLE_USE_VULKAN_DISPLAY))
++    // DesktopOS builds Chromium for Ozone, but ANGLE draws there with Vulkan on its headless
++    // display rather than through Ozone.
++#if defined(USE_OZONE) && !defined(ANGLE_PLATFORM_DESKTOPOS) && \
++    (defined(USE_X11) || defined(ANGLE_USE_VULKAN_DISPLAY))
+     // We do not have a proper support for Ozone/Linux yet. Still, we need to figure out how to
+     // properly initialize tests and differentiate between X11 and Wayland. Probably, passing a
+     // command line argument could be sufficient. At the moment, run tests only for X11 backend
+@@ -544,6 +547,23 @@ bool IsConfigAllowlisted(const SystemInfo &systemInfo, const PlatformParameters
+         return (param.getRenderer() == EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE);
+     }
+ 
++    if (IsDesktopOS())
++    {
++        // Vulkan is DesktopOS's only graphics API, and only ANGLE's EGL is built for it.
++        if (param.driver != GLESDriverType::AngleEGL)
++        {
++            return false;
++        }
++
++        // SwiftShader does not build for DesktopOS.
++        if (param.getDeviceType() == EGL_PLATFORM_ANGLE_DEVICE_TYPE_SWIFTSHADER_ANGLE)
++        {
++            return false;
++        }
++
++        return (param.getRenderer() == EGL_PLATFORM_ANGLE_TYPE_VULKAN_ANGLE);
++    }
++
+     if (IsOzone())
+     {
+         // We do not support non-ANGLE bindings on Ozone.
+diff --git a/util/BUILD.gn b/util/BUILD.gn
+index 3196b4b..d833867 100644
+--- a/util/BUILD.gn
++++ b/util/BUILD.gn
+@@ -45,7 +45,7 @@ if (is_win) {
+   }
+ }
+ 
+-if (is_linux) {
++if (is_linux || is_desktopos) {
+   _util_sources += [
+     "display/DisplayPixmap.cpp",
+     "display/DisplayWindow.cpp",
+@@ -83,7 +83,7 @@ if (is_fuchsia) {
+     "fuchsia/ScenicWindow.cpp",
+     "fuchsia/ScenicWindow.h",
+   ]
+-} else if (use_ozone && !(angle_use_x11 || angle_use_wayland)) {
++} else if (use_ozone && !is_desktopos && !(angle_use_x11 || angle_use_wayland)) {
+   # Use X11 impl by default otherwise switch to fake Ozone impl that does not
+   # seem to do anything real.
+   # TODO(msisov): probably, we need to have a proper support for different
+@@ -125,7 +125,7 @@ if (is_android) {
+ }
+ 
+ # Backtrace utils
+-if (is_linux) {
++if (is_linux || is_desktopos) {
+   _util_sources += [ "linux/linux_backtrace.cpp" ]
+ }
+ 
+diff --git a/util/posix/crash_handler_posix.cpp b/util/posix/crash_handler_posix.cpp
+index b05bbc4..d7672ad 100644
+--- a/util/posix/crash_handler_posix.cpp
++++ b/util/posix/crash_handler_posix.cpp
+@@ -149,8 +149,11 @@ static void Handler(int sig)
+ 
+ #    elif defined(ANGLE_PLATFORM_POSIX)
+ 
+-// Can control this at a higher level if required.
+-#        define ANGLE_HAS_ADDR2LINE
++// Can control this at a higher level if required. addr2line runs in a child process forked for
++// it, and reads /proc/self/maps, neither of which DesktopOS has.
++#        if !defined(ANGLE_PLATFORM_DESKTOPOS)
++#            define ANGLE_HAS_ADDR2LINE
++#        endif
+ 
+ #        if defined(ANGLE_HAS_ADDR2LINE)
+ namespace
+diff --git a/util/posix/test_utils_posix.cpp b/util/posix/test_utils_posix.cpp
+index cd7d2ce..520e56c 100644
+--- a/util/posix/test_utils_posix.cpp
++++ b/util/posix/test_utils_posix.cpp
+@@ -35,6 +35,10 @@
+ #    include <sys/resource.h>
+ #endif
+ 
++#if defined(ANGLE_PLATFORM_DESKTOPOS)
++#    include <spawn.h>
++#endif
++
+ #if defined(ANGLE_PLATFORM_MACOS)
+ #    include <crt_externs.h>
+ #endif
+@@ -154,6 +158,40 @@ class PosixProcess : public Process
+             }
+         }
+ 
++#if defined(ANGLE_PLATFORM_DESKTOPOS)
++        // DesktopOS has no fork, so the child is spawned with its output already on the pipes.
++        posix_spawn_file_actions_t actions;
++        posix_spawn_file_actions_init(&actions);
++        if (captureStdout)
++        {
++            posix_spawn_file_actions_adddup2(&actions, mStdoutPipe.fds[1], STDOUT_FILENO);
++        }
++        if (pipeStderrToStdout)
++        {
++            posix_spawn_file_actions_adddup2(&actions, mStdoutPipe.fds[1], STDERR_FILENO);
++        }
++        else if (captureStderr)
++        {
++            posix_spawn_file_actions_adddup2(&actions, mStderrPipe.fds[1], STDERR_FILENO);
++        }
++        std::vector<char *> spawnArgs;
++        for (const char *arg : commandLineArgs)
++        {
++            spawnArgs.push_back(const_cast<char *>(arg));
++        }
++        spawnArgs.push_back(nullptr);
++        int spawned = posix_spawn(&mPID, commandLineArgs[0], &actions, nullptr, spawnArgs.data(),
++                                  environ);
++        posix_spawn_file_actions_destroy(&actions);
++        if (spawned != 0)
++        {
++            std::cerr << "Error calling posix_spawn: " << spawned << "\n";
++            return;
++        }
++
++        mStarted = true;
++        mTimer.start();
++#else
+         mPID = fork();
+         if (mPID < 0)
+         {
+@@ -216,6 +254,7 @@ class PosixProcess : public Process
+             std::cerr << "Error calling evecv: " << errno;
+             _exit(errno);
+         }
++#endif
+         // Parent continues execution.
+         mStdoutPipe.closeEndPoint(1);
+         mStderrPipe.closeEndPoint(1);

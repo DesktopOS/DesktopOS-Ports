@@ -1,11 +1,13 @@
 # chromium
 
-Chromium for DesktopOS. Three ports build from one gclient checkout and one set of patches:
+Chromium for DesktopOS. Five ports build from one gclient checkout and one set of patches:
 
 - this one, which holds the checkout and the patches, and builds Chromium's `base_unittests` and
   `mojo_unittests` as the `base_unittests` bundle;
 - [v8](../v8/README.md), V8's `d8` shell;
-- [chrome](../chrome/README.md), Chromium's browser, `//chrome:chrome`, as the `Chromium` bundle.
+- [chrome](../chrome/README.md), Chromium's browser, `//chrome:chrome`, as the `Chromium` bundle;
+- [angle](../angle/README.md) and [dawn](../dawn/README.md), the end-to-end tests of ANGLE and
+  Dawn, Chromium's OpenGL ES and WebGPU, over the OS's Vulkan drivers.
 
 Each builds for aarch64 and x86_64. aarch64 is tested first, since QEMU runs it on the Apple
 silicon Mac's own processor. On both, base's and Mojo's tests run with their tests in child
@@ -370,9 +372,14 @@ window protocol would add. Then:
 - Skia's GPU backend over Vulkan, from the [Mesa port](../../DesktopOS/ports/mesa/README.md) (RADV
   on the laptop's AMD GPU, Venus under QEMU's virtio-gpu), presenting through
   `VK_DESKTOP_window_surface` ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu));
-- ANGLE for WebGL and Dawn for WebGPU, which already build ([patches/src/third_party](patches/src/third_party)),
-  run first as their own end-to-end tests over RADV and Venus, so Mesa is checked before the
-  GPU process depends on it.
+- ANGLE for WebGL and Dawn for WebGPU. Chromium builds both without their Vulkan backends for now;
+  the [angle](../angle/README.md) and [dawn](../dawn/README.md) ports build those backends with
+  their end-to-end tests, to check Mesa before the GPU process depends on it. Over Venus under UTM
+  on 2026-11-03, most of the tests that ran passed, and each run stopped where the OS's virtio-gpu
+  driver stops answering once the host has lost six Venus contexts
+  ([Dawn's results](../dawn/README.md#results)). RADV has not been tried. Dawn builds none of its
+  Vulkan external memory or semaphore services for DesktopOS, which a GPU process sharing images
+  with the compositor would need.
 
 The compositor takes a buffer drawn on the GPU as opaque ([limits](../../DesktopOS/services/windows.md#limits)),
 so a translucent window, such as a menu with rounded corners, would need that changed or keep a
