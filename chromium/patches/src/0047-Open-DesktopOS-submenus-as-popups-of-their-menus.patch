@@ -1,0 +1,370 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 20:16:02 -0500
+Subject: [PATCH 47/47] Open DesktopOS submenus as popups of their menus
+
+A popup of an interactive popup, such as a submenu, or a menu or a
+tooltip of a bubble, is now the compositor's popup of that popup rather
+than a window never shown. Chromium's bounds and anchors are relative to
+the top-level window, so a popup's are taken relative to where its owner
+is, and its own place is kept relative to the top-level window.
+
+A submenu opens right or left of the item it is from, on the side
+Chromium's anchor asks for, level with the item and lifted by the little
+Chromium leaves so its first item lines up; the compositor flips it and
+holds it inside the screen, which Chromium cannot see. A submenu asked
+for before its menu has opened waits for the menu. A menu's keys go up
+the chain of owners to the first window that keeps its own, and only the
+top-level window is activated.
+---
+ .../desktopos/desktopos_connection.cc         | 22 ++++-
+ .../platform/desktopos/desktopos_connection.h | 25 ++++-
+ .../platform/desktopos/desktopos_window.cc    | 91 +++++++++++++++----
+ .../platform/desktopos/desktopos_window.h     | 25 +++--
+ 4 files changed, 127 insertions(+), 36 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index b56d3a0980..41f86d9148 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -120,6 +120,7 @@ void DesktopOSWindowConnection::Close() {
+   stopping_ = true;
+   DesktopOSConnection::Get().windows_.erase(widget_);
+   CancelFileDialog();
++  Answered();
+   window_.stop();
+   DesktopOSConnection::Get().executor().spawn(Finish());
+ }
+@@ -371,13 +372,16 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+   if (!popup_) {
+     opened = co_await window_.open(title_.c_str());
+   } else if (DesktopOSWindowConnection* owner =
+-                 DesktopOSConnection::Get().Find(popup_->owner);
+-             owner && owner->open_) {
++                 DesktopOSConnection::Get().Find(popup_->owner)) {
+     // The owner finishes closing only once the call has returned.
+     ++owner->running_;
+-    opened = co_await owner->window_.openPopup(window_, popup_->anchor,
+-                                               popup_->width, popup_->height,
+-                                               &granted_, popup_->tooltip);
++    // A submenu can be asked for before the menu it belongs to has opened.
++    co_await OpenAnswered{owner};
++    if (owner->open_ && !owner->stopping_) {
++      opened = co_await owner->window_.openPopup(
++          window_, popup_->anchor, popup_->width, popup_->height, &granted_,
++          popup_->tooltip, popup_->placement);
++    }
+     --owner->running_;
+   }
+   if (!stopping_) {
+@@ -397,9 +401,17 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+       DesktopOSConnection::Get().executor().spawn(FollowConfiguration());
+     }
+   }
++  Answered();
+   --running_;
+ }
+ 
++void DesktopOSWindowConnection::Answered() {
++  answered_ = true;
++  for (std::coroutine_handle<> waiter : std::exchange(awaiting_answer_, {})) {
++    DesktopOSConnection::Get().executor().ready(waiter);
++  }
++}
++
+ desktop::base::Task DesktopOSWindowConnection::ReadInput() {
+   while (!stopping_) {
+     std::vector<desktop::window::Event> events;
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index b9ea0a2bde..125affc80a 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -9,6 +9,7 @@
+ #include <base/rpc/client.h>
+ #include <window/window.h>
+ 
++#include <coroutine>
+ #include <cstdint>
+ #include <deque>
+ #include <functional>
+@@ -78,8 +79,9 @@ class DesktopOSConnection {
+ // window that has reopened its popup ignores what the closed one sent late.
+ class DesktopOSWindowConnection {
+  public:
+-  // An anchored popup of another window: where it goes and how big it is, in
+-  // the owner's logical units.
++  // An anchored popup of another window, which may itself be a popup: where it
++  // goes and how big it is, in the owner's logical units, and which side of the
++  // anchor it opens on.
+   struct PopupRequest {
+     gfx::AcceleratedWidget owner = gfx::kNullAcceleratedWidget;
+     desktop::window::PopupArea anchor;
+@@ -87,6 +89,8 @@ class DesktopOSWindowConnection {
+     uint32_t height = 0;
+     // Passive: no focus or pointer input.
+     bool tooltip = false;
++    desktop::window::PopupPlacement placement =
++        desktop::window::PopupPlacement::kBelow;
+   };
+ 
+   // A frame Viz drew: its pixels, which the canvas does not touch again until
+@@ -168,7 +172,20 @@ class DesktopOSWindowConnection {
+                             base::WeakPtr<DesktopOSWindow> window);
+   ~DesktopOSWindowConnection();
+ 
++  // Waits for a window to have an answer to opening it, or to be closing, so
++  // that a popup of a popup asked for at once waits for its owner.
++  struct OpenAnswered {
++    DesktopOSWindowConnection* window;
++    bool await_ready() const { return window->answered_ || window->stopping_; }
++    void await_suspend(std::coroutine_handle<> waiter) {
++      window->awaiting_answer_.push_back(waiter);
++    }
++    void await_resume() const {}
++  };
++
+   desktop::base::Task Start();
++  // Resumes the popups waiting for this window's answer to opening.
++  void Answered();
+   desktop::base::Task ReadInput();
+   desktop::base::Task FollowConfiguration();
+   desktop::base::Task Commit(Presentation presentation);
+@@ -193,6 +210,10 @@ class DesktopOSWindowConnection {
+   desktop::window::Window window_;
+   std::string title_;
+   bool open_ = false;
++  // Whether opening has been answered, and the popups of this window waiting
++  // for it to be (OpenAnswered).
++  bool answered_ = false;
++  std::vector<std::coroutine_handle<>> awaiting_answer_;
+   bool stopping_ = false;
+   // Coroutines of this window that have not finished; Close waits for none.
+   int running_ = 0;
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 6a9a172174..f11a294ca0 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -283,6 +283,10 @@ std::string CursorName(mojom::CursorType type) {
+   }
+ }
+ 
++// The most a submenu is raised above the item it is from, in logical units, so
++// its first item lines up with it: a menu's top border and padding.
++constexpr int kMostSubmenuLift = 32;
++
+ gfx::AcceleratedWidget NextWidget() {
+   static gfx::AcceleratedWidget next = 1;
+   return next++;
+@@ -318,7 +322,8 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+     bounds_ = gfx::Rect(properties.bounds.size());
+   } else {
+     DesktopOSWindow* owner = ForWidget(properties.parent_widget);
+-    if (!owner || owner->kind_ != Kind::kTiled ||
++    if (!owner ||
++        (owner->kind_ != Kind::kTiled && owner->kind_ != Kind::kPopup) ||
+         properties.type == PlatformWindowType::kDrag) {
+       kind_ = Kind::kHidden;
+     } else if (properties.type == PlatformWindowType::kTooltip) {
+@@ -371,18 +376,51 @@ void DesktopOSWindow::OpenConnection() {
+     if (!owner) {
+       return;
+     }
+-    // In the owner's logical units. A popup's anchor is the rectangle it was
+-    // opened from, such as a <select> element, or else a strip along its top
+-    // edge, since the compositor puts a popup below its anchor if it fits.
++    // In the owner's logical units, relative to where the owner is, since
++    // Chromium's bounds and anchors are relative to the top-level window. A
++    // popup's anchor is the rectangle it was opened from, such as a <select>
++    // element, or else a strip along its top edge, since the compositor puts a
++    // popup below its anchor if it fits.
+     const float scale = owner->scale_;
++    const gfx::Vector2d offset = owner->origin_.OffsetFromOrigin();
+     requested_ = bounds_;
+-    const gfx::Rect logical = gfx::ScaleToEnclosingRect(bounds_, 1.0f / scale);
++    const gfx::Rect logical =
++        gfx::ScaleToEnclosingRect(bounds_, 1.0f / scale) - offset;
+     gfx::Rect anchor(logical.x(), std::max(logical.y() - 1, 0),
+                      logical.width(), 1);
++    auto placement = desktop::window::PopupPlacement::kBelow;
+     if (kind_ == Kind::kPopup) {
+       if (auto owned = delegate_->GetOwnedWindowAnchorAndRectInDIP()) {
+         anchor = gfx::ScaleToEnclosingRect(
+-            delegate_->ConvertRectToPixels(owned->anchor_rect), 1.0f / scale);
++                     delegate_->ConvertRectToPixels(owned->anchor_rect),
++                     1.0f / scale) -
++                 offset;
++        // A submenu goes beside the item it is from, on the side Chromium
++        // chose, level with the item, or as much higher as Chromium puts it so
++        // that its first item lines up with that one. Chromium also moves a
++        // submenu to fit the window, which it takes for the screen; where it
++        // goes then is left to the compositor, which knows the screen.
++        switch (owned->anchor_position) {
++          case OwnedWindowAnchorPosition::kTopRight:
++          case OwnedWindowAnchorPosition::kRight:
++            placement = desktop::window::PopupPlacement::kRight;
++            break;
++          case OwnedWindowAnchorPosition::kTopLeft:
++          case OwnedWindowAnchorPosition::kLeft:
++            placement = desktop::window::PopupPlacement::kLeft;
++            break;
++          default:
++            break;
++        }
++        if (placement != desktop::window::PopupPlacement::kBelow) {
++          const int lift = anchor.y() - logical.y();
++          const int top =
++              lift >= 0 && lift <= kMostSubmenuLift ? logical.y() : anchor.y();
++          const int owner_height =
++              std::max(static_cast<int>(owner->bounds_.height() / scale), 1);
++          anchor.set_y(std::clamp(top, 0, owner_height - 1));
++          anchor.set_height(1);
++        }
+       }
+     }
+     popup = DesktopOSWindowConnection::PopupRequest{
+@@ -395,6 +433,7 @@ void DesktopOSWindow::OpenConnection() {
+         .width = static_cast<uint32_t>(std::max(logical.width(), 1)),
+         .height = static_cast<uint32_t>(std::max(logical.height(), 1)),
+         .tooltip = kind_ == Kind::kTooltip,
++        .placement = placement,
+     };
+     if (kind_ == Kind::kPopup) {
+       holds_owner_ = true;
+@@ -441,8 +480,22 @@ void DesktopOSWindow::PopupClosed() {
+                                 weak_factory_.GetWeakPtr()));
+ }
+ 
++DesktopOSWindow* DesktopOSWindow::KeyTarget() {
++  DesktopOSWindow* target = this;
++  // Bounded by the number of windows, as a chain of owners is.
++  for (size_t steps = 0; target->keys_to_owner_ && steps < Windows().size();
++       ++steps) {
++    target = ForWidget(target->owner_);
++    if (!target) {
++      return nullptr;
++    }
++  }
++  return target;
++}
++
+ void DesktopOSWindow::UpdateActivation() {
+-  if (closed_) {
++  // Only a top-level window is activated; a popup that owns a popup is not.
++  if (closed_ || kind_ != Kind::kTiled) {
+     return;
+   }
+   const bool active = focused_ || popups_ > 0;
+@@ -490,13 +543,17 @@ void DesktopOSWindow::OnConfigured(
+     }
+     return;
+   }
++  // The compositor gives a popup's place relative to its owner, which may be a
++  // popup itself.
+   origin_ = origin;
+   DesktopOSWindow* owner = ForWidget(owner_);
++  if (owner) {
++    origin_ += owner->origin_.OffsetFromOrigin();
++  }
+   const float owner_scale = owner ? owner->scale_ : scale_;
+-  bounds_ = gfx::Rect(gfx::ToRoundedPoint(gfx::ScalePoint(
+-                          gfx::PointF(origin), owner_scale)),
+-                      gfx::Size(configuration.pixelWidth(),
+-                                configuration.pixelHeight()));
++  bounds_ = gfx::Rect(
++      gfx::ToRoundedPoint(gfx::ScalePoint(gfx::PointF(origin_), owner_scale)),
++      gfx::Size(configuration.pixelWidth(), configuration.pixelHeight()));
+   delegate_->OnBoundsChanged({/*origin changed=*/true});
+   // A frame Viz drew before the popup opened went nowhere.
+   delegate_->OnDamageRect(gfx::Rect(bounds_.size()));
+@@ -528,10 +585,8 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+     }
+     switch (event.kind) {
+       case desktop::window::Input::kKey:
+-        if (!keys_to_owner_) {
+-          DispatchKey(event);
+-        } else if (DesktopOSWindow* owner = ForWidget(owner_)) {
+-          owner->DispatchKey(event);
++        if (DesktopOSWindow* target = KeyTarget()) {
++          target->DispatchKey(event);
+         }
+         break;
+       case desktop::window::Input::kMotion:
+@@ -558,10 +613,8 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+             event.kind == desktop::window::Input::kCopy  ? DomCode::US_C
+             : event.kind == desktop::window::Input::kCut ? DomCode::US_X
+                                                          : DomCode::US_V;
+-        if (!keys_to_owner_) {
+-          DispatchEditRequest(code);
+-        } else if (DesktopOSWindow* owner = ForWidget(owner_)) {
+-          owner->DispatchEditRequest(code);
++        if (DesktopOSWindow* target = KeyTarget()) {
++          target->DispatchEditRequest(code);
+         }
+         break;
+       }
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 4c76900b41..4d4bc96397 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -30,9 +30,10 @@ class DesktopOSWindowConnection;
+ // A Chromium window as a DesktopOS window. A top-level window is tiled: the
+ // compositor places it, sizes it and draws its frame, so its bounds are its
+ // content's size at the origin, and Chromium draws no frame of its own. A
+-// menu, popup, bubble or tooltip of a top-level window is an anchored popup of
+-// that window, open while it is shown, at bounds relative to the window's
+-// origin, since the screen is the window's (DesktopOSScreen). Lives on the UI
++// menu, popup, bubble or tooltip is an anchored popup of the window it belongs
++// to, open while it is shown, and a submenu, or a menu or tooltip of a bubble,
++// is a popup of that popup. Its bounds are relative to the top-level window's
++// origin, since the screen is that window's (DesktopOSScreen). Lives on the UI
+ // thread; its compositor window lives on the connection's thread
+ // (DesktopOSConnection).
+ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+@@ -102,8 +103,8 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+     kPopup,
+     // Takes no input.
+     kTooltip,
+-    // Never shown: a drag image, or a popup of something other than a tiled
+-    // window, since the compositor has no nested popups.
++    // Never shown: a drag image, or a popup of a window that cannot own one, a
++    // tooltip or another hidden window.
+     kHidden,
+   };
+ 
+@@ -114,8 +115,11 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   // each time it is shown, since a popup cannot be moved or resized.
+   void OpenConnection();
+   void CloseConnection();
++  // The window a popup's keys go to: its own, or for a menu or a web popup the
++  // first window it belongs to that keeps its own.
++  DesktopOSWindow* KeyTarget();
+   // An interactive popup this window owns opened or closed. While one is
+-  // open, the window stays active, since the popup has its focus.
++  // open, a top-level window stays active, since the popup has its focus.
+   void PopupOpened();
+   void PopupClosed();
+   void UpdateActivation();
+@@ -141,10 +145,11 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   const raw_ptr<PlatformWindowDelegate> delegate_;
+   const gfx::AcceleratedWidget widget_;
+   Kind kind_ = Kind::kTiled;
+-  // A popup's owner, a tiled window.
++  // A popup's owner, a tiled window or an interactive popup.
+   gfx::AcceleratedWidget owner_ = gfx::kNullAcceleratedWidget;
+-  // A menu's or a web popup's keys go to its owner, where Chromium looks for
+-  // them: a page forwards them to its popup, and menus watch every window's.
++  // A menu's or a web popup's keys go to its owner, or up the chain of owners
++  // to the first that keeps its own, where Chromium looks for them: a page
++  // forwards them to its popup, and menus watch every window's.
+   bool keys_to_owner_ = false;
+   // Whether what is beneath shows through where Chromium draws nothing, as
+   // around a menu's rounded corners.
+@@ -156,7 +161,7 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   // The bounds a popup was last opened with, which the compositor may have
+   // moved or shrunk.
+   gfx::Rect requested_;
+-  // Where the compositor put a popup, in its owner's logical units.
++  // Where the compositor put a popup, in the top-level window's logical units.
+   gfx::Point origin_;
+   // Pixels per logical unit.
+   float scale_ = 1.0f;

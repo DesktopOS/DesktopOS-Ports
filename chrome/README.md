@@ -183,6 +183,25 @@ for the rest. The review sheet asked again, for "Open applications and files".
 
 x86_64's bundle was built and not run.
 
+Later on 2026-11-02 submenus and fullscreen were tried on aarch64, the same way, at 1280x800 with
+a scale of 2, in the production images of DesktopOS `047062135` with a bundle built against the
+export of its tree before that commit (recorded as `bd4aca5d6215-dirty`).
+
+- **Submenus.** In the browser's menu, against the screen's right edge, pointing at History opened
+  its submenu on the menu's left, moved up to fit the screen, and pointing at a "3 tabs" item in it
+  opened a third menu right of that item and level with it, since its left had no room. Escape
+  closed only the third. Clicking New tab in the first menu while the second was open opened a tab
+  and closed both. A page's `<select>` list still opened below it and took the arrow keys and Enter.
+- **Fullscreen.** F11 covered the display, panel and frame included, and Super+Enter brought back
+  the window and the browser's tab strip and toolbar; Super+Enter on the window put the browser in
+  its own fullscreen. A page's button calling `document.body.requestFullscreen()` covered the
+  display, after a reload too, and Esc or Super+Enter ended it. Before the browser's window host
+  followed the compositor, Super+Enter left the page fullscreen inside the restored window. With
+  the machine stopped while the browser was fullscreen, the next run's window opened fullscreen, as
+  the compositor remembers for any application, and the browser in its own fullscreen.
+
+x86_64's bundle was built, against the SDK of `047062135`, and not run.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -208,16 +227,25 @@ where DesktopOS is like it and Linux where it is a Unix:
   over desktop Aura and `DesktopWindowTreeHostPlatform`, as on Fuchsia. A browser window is an
   ordinary window of the Ozone platform, in a frame the compositor draws with the title, the
   icon and the buttons. The browser draws the tab strip and toolbar inside it, with no caption
-  buttons or frame edge of its own, and has no system menu. Fullscreen is a state of the platform
-  window alone, changed as soon as Chromium asks, as Views expects; the compositor's window keeps
-  its place.
-- **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the tiled
-  window that owns it, open while Chromium shows it, at its bounds relative to that window and
-  below the rectangle it was opened from when Chromium gives one; the compositor may move it to
-  fit. A popup cannot be moved or resized, so one given new bounds opens again. A menu's or a
-  `<select>` list's keys go to its owner, where Chromium looks for them, and the owner stays
-  active while its popup has the focus. A press that dismisses a popup is dropped with its
-  release. A window Chromium asks to be translucent, such as a menu with rounded corners, is.
+  buttons or frame edge of its own, and has no system menu. Fullscreen is the compositor's
+  ([fullscreen](../../DesktopOS/services/windows.md#layout-and-decorations)): Chromium's request
+  changes the platform window's state at once, as Views expects, and asks the compositor, whose
+  answer and then configuration decide from there. The browser's window host follows a change the
+  compositor makes, as Linux's follows a window manager's, so Super+Enter takes a fullscreen page
+  out of fullscreen with the window, and a window the compositor opens fullscreen, as it does where
+  the browser's last window closed fullscreen, is in the browser's fullscreen.
+- **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the window
+  that owns it: the tiled window, or for a submenu, or a menu or tooltip of a bubble, the popup it
+  belongs to ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups)). It is open
+  while Chromium shows it, at its bounds relative to the top-level window, below the rectangle it
+  was opened from when Chromium gives one, or for a submenu beside its item on the side Chromium
+  asks for; the compositor may move it to fit, or flip a submenu to the other side. A popup cannot
+  be moved or resized, so one given new bounds opens again. A menu's or a `<select>` list's keys
+  go up its chain of owners to the first window that keeps its own, where Chromium looks for them,
+  and the top-level window stays active while one of its popups has the focus. A press on the
+  top-level window that dismisses its popups is dropped with its release; a press on a menu with
+  its submenu open reaches the menu, which closes the submenu itself. A window Chromium asks to be
+  translucent, such as a menu with rounded corners, is.
 - **Drawing** is in software. The platform's canvas keeps Viz's frame in a bitmap and copies what
   changed into the window's buffer, redrawing what a reused buffer lacks from its age and a history
   of damage. One frame is in flight at a time, acknowledged once the compositor has it. Only the
@@ -370,13 +398,11 @@ checked in a running browser.
   to fail the same way. Tokens the Open service gives for a chosen file are not kept, so the file
   is the browser's only until it ends: the next run's downloads list shows a page saved that way as
   "Deleted", and a page's file handle does not last to the next run.
-- **Fullscreen** is within the window. A page's fullscreen, or the browser's (F11), hides the tab
-  strip and toolbar and gives the page the whole window, which the compositor's own fullscreen,
-  Super+Enter, can make fill the screen. The compositor takes no request from a program to enter fullscreen once its window
-  is open ([windows](../../DesktopOS/services/windows.md)).
-- **Popups.** The compositor has no nested popups, so a popup opened from a popup, such as a
-  submenu or a tooltip over a menu, is not shown, and a window has one popup at a time. Menus
-  have no outline, so a white menu over a white page shows only its items.
+- **Popups.** A window has one menu, list or bubble open at a time, and one tooltip besides, so a
+  second bubble of the browser window closes the first. Chromium places menus within the window,
+  which it takes for the screen, and the compositor holds them within the screen, so a menu taller
+  than the window is cut off at the window's bottom with a scroll arrow. Menus have no outline, so a
+  white menu over a white page shows only its items.
 - **Sound** has one output, the OS's, and no input: capture is silence, since DesktopOS records
   no sound. The delay the browser reports for synchronizing sound with video is an estimate
   ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with

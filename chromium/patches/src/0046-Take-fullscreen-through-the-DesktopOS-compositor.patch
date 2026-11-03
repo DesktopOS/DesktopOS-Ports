@@ -1,0 +1,273 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 2 Nov 2026 20:16:00 -0500
+Subject: [PATCH 46/47] Take fullscreen through the DesktopOS compositor
+
+SetFullscreen asks the compositor for fullscreen (Window.setFullscreen),
+so a page's or the browser's fullscreen covers the display rather than
+the window. The platform window's state changes at once, as Views
+expects; the compositor's answer, then whether its configuration says
+the window is fullscreen, decide from there. The browser's window host
+follows a change the compositor makes, as Linux's follows a window
+manager's, so Super+Enter takes a fullscreen page out of fullscreen with
+the window, and puts the browser in its own fullscreen.
+---
+ ...wser_desktop_window_tree_host_desktopos.cc | 48 ++++++++++++++++--
+ .../desktopos/desktopos_connection.cc         | 22 ++++++++
+ .../platform/desktopos/desktopos_connection.h |  4 ++
+ .../platform/desktopos/desktopos_window.cc    | 50 ++++++++++++++++---
+ .../platform/desktopos/desktopos_window.h     | 12 ++++-
+ 5 files changed, 124 insertions(+), 12 deletions(-)
+
+diff --git a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc
+index d4352e9925..f88e751b93 100644
+--- a/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc
++++ b/chrome/browser/ui/views/frame/browser_desktop_window_tree_host_desktopos.cc
+@@ -2,29 +2,67 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include "base/feature_list.h"
++#include "base/memory/raw_ptr.h"
+ #include "chrome/browser/ui/views/frame/browser_desktop_window_tree_host.h"
++#include "chrome/browser/ui/views/frame/browser_view.h"
++#include "ui/base/ui_base_features.h"
++#include "ui/platform_window/platform_window_delegate.h"
+ #include "ui/views/widget/desktop_aura/desktop_window_tree_host_platform.h"
+ 
+ namespace {
+ 
+ // A browser window is an ordinary window of the Ozone platform. The OS's
+ // compositor draws its frame and shows its menus, so it has no system menu of
+-// its own.
++// its own. The compositor also takes the window in and out of fullscreen when a
++// person asks, which the browser follows, as it follows a window manager on
++// Linux.
+ class BrowserDesktopWindowTreeHostDesktopOS
+     : public BrowserDesktopWindowTreeHost,
+       public views::DesktopWindowTreeHostPlatform {
+  public:
+   BrowserDesktopWindowTreeHostDesktopOS(
+       views::internal::NativeWidgetDelegate* native_widget_delegate,
+-      views::DesktopNativeWidgetAura* desktop_native_widget_aura)
++      views::DesktopNativeWidgetAura* desktop_native_widget_aura,
++      BrowserView* browser_view)
+       : views::DesktopWindowTreeHostPlatform(native_widget_delegate,
+-                                             desktop_native_widget_aura) {}
++                                             desktop_native_widget_aura),
++        browser_view_(browser_view) {}
+ 
+   // BrowserDesktopWindowTreeHost:
+   views::DesktopWindowTreeHost* AsDesktopWindowTreeHost() override {
+     return this;
+   }
+   bool UsesNativeSystemMenu() const override { return false; }
++
++  // views::DesktopWindowTreeHostPlatform:
++  void ClientDestroyedWidget() override {
++    browser_view_ = nullptr;
++    views::DesktopWindowTreeHostPlatform::ClientDestroyedWidget();
++  }
++  void OnWindowStateChanged(ui::PlatformWindowState old_state,
++                            ui::PlatformWindowState new_state) override {
++    views::DesktopWindowTreeHostPlatform::OnWindowStateChanged(old_state,
++                                                               new_state);
++    const bool fullscreen_changed =
++        old_state != new_state &&
++        (old_state == ui::PlatformWindowState::kFullScreen ||
++         new_state == ui::PlatformWindowState::kFullScreen);
++    if (!browser_view_ || !fullscreen_changed) {
++      return;
++    }
++    // A change the browser asked for is already being processed, which makes
++    // this do nothing; one the compositor made, as for Super+Enter, takes a
++    // fullscreen tab out of fullscreen with the window, or puts the browser in
++    // fullscreen.
++    browser_view_->FullscreenStateChanging();
++    if (base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
++      browser_view_->FullscreenStateChanged();
++    }
++  }
++
++ private:
++  raw_ptr<BrowserView> browser_view_;
+ };
+ 
+ }  // namespace
+@@ -36,6 +74,6 @@ BrowserDesktopWindowTreeHost::CreateBrowserDesktopWindowTreeHost(
+     views::DesktopNativeWidgetAura* desktop_native_widget_aura,
+     BrowserView* browser_view,
+     BrowserWidget* browser_widget) {
+-  return new BrowserDesktopWindowTreeHostDesktopOS(native_widget_delegate,
+-                                                   desktop_native_widget_aura);
++  return new BrowserDesktopWindowTreeHostDesktopOS(
++      native_widget_delegate, desktop_native_widget_aura, browser_view);
+ }
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 8cd1c7a461..b56d3a0980 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -153,6 +153,28 @@ void DesktopOSWindowConnection::SetTitle(std::string title) {
+       }(this, std::move(title)));
+ }
+ 
++void DesktopOSWindowConnection::SetFullscreen(
++    bool fullscreen,
++    base::OnceCallback<void(std::optional<bool>)> done) {
++  if (stopping_ || !open_) {
++    std::move(done).Run(std::nullopt);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self, bool fullscreen,
++         base::OnceCallback<void(std::optional<bool>)> done)
++          -> desktop::base::Task {
++        bool now = false;
++        if (co_await self->window_.setFullscreen(fullscreen, &now)) {
++          std::move(done).Run(now);
++        } else {
++          std::move(done).Run(std::nullopt);
++        }
++        --self->running_;
++      }(this, fullscreen, std::move(done)));
++}
++
+ void DesktopOSWindowConnection::SetCursor(std::string name) {
+   if (stopping_ || !open_) {
+     return;
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index c2975f4d86..b9ea0a2bde 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -119,6 +119,10 @@ class DesktopOSWindowConnection {
+ 
+   // Changes the caption, or sets the one the window opens with.
+   void SetTitle(std::string title);
++  // Asks for the window to enter or leave fullscreen. `done` runs here with
++  // whether it is fullscreen afterwards, or nothing if the compositor refused.
++  void SetFullscreen(bool fullscreen,
++                     base::OnceCallback<void(std::optional<bool>)> done);
+   // A cursor by name in the Cursors icon set; empty is the arrow.
+   void SetCursor(std::string name);
+   // A cursor picture: premultiplied 0xAARRGGBB pixels, rows packed.
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 6a557f2cdc..6a9a172174 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -482,7 +482,12 @@ void DesktopOSWindow::OnConfigured(
+     }
+     bounds_ =
+         gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
++    auto weak = weak_factory_.GetWeakPtr();
+     delegate_->OnBoundsChanged({/*origin changed=*/false});
++    if (weak && !closed_) {
++      configured_fullscreen_ = configuration.fullscreen;
++      FollowFullscreen(configured_fullscreen_);
++    }
+     return;
+   }
+   origin_ = origin;
+@@ -884,17 +889,48 @@ bool DesktopOSWindow::HasCapture() const {
+   return g_capture == this;
+ }
+ 
+-// Fullscreen within the window. The compositor makes a window fullscreen only
+-// when a person asks, with Super+Enter or the caption's button, so Chromium
+-// gives the page or the browser the whole window, which Super+Enter can then
+-// make the whole screen. Views expects the state to have changed when this
+-// returns.
++// The compositor's fullscreen, which Super+Enter also enters and leaves: the
++// window covers the display without its frame. Views expects the state to
++// have changed when this returns, so it changes at once; the compositor's
++// answer, then its configuration, decide from there, so a person taking the
++// window out with Super+Enter takes the page or the browser out of fullscreen.
+ void DesktopOSWindow::SetFullscreen(bool fullscreen,
+                                     int64_t target_display_id) {
+   if (kind_ != Kind::kTiled || (fullscreen && !delegate_->CanFullscreen())) {
+     return;
+   }
+ 
++  SetState(fullscreen ? PlatformWindowState::kFullScreen
++                      : PlatformWindowState::kNormal);
++  ++fullscreen_requests_;
++  auto answered =
++      std::make_shared<base::OnceCallback<void(std::optional<bool>)>>(
++          base::BindPostTask(
++              base::SequencedTaskRunner::GetCurrentDefault(),
++              base::BindOnce(&DesktopOSWindow::OnFullscreenAnswered,
++                             weak_factory_.GetWeakPtr())));
++  DesktopOSConnection::Get().Post([widget = widget_, fullscreen, answered] {
++    if (auto* connection = DesktopOSConnection::Get().Find(widget)) {
++      connection->SetFullscreen(fullscreen, std::move(*answered));
++    } else {
++      std::move(*answered).Run(std::nullopt);
++    }
++  });
++}
++
++void DesktopOSWindow::OnFullscreenAnswered(std::optional<bool> fullscreen) {
++  --fullscreen_requests_;
++  if (closed_) {
++    return;
++  }
++  // A refused request changed nothing, so the configuration stands.
++  FollowFullscreen(fullscreen.value_or(configured_fullscreen_));
++}
++
++void DesktopOSWindow::FollowFullscreen(bool fullscreen) {
++  if (fullscreen_requests_ > 0) {
++    return;
++  }
+   SetState(fullscreen ? PlatformWindowState::kFullScreen
+                       : PlatformWindowState::kNormal);
+ }
+@@ -904,7 +940,9 @@ void DesktopOSWindow::Maximize() {}
+ void DesktopOSWindow::Minimize() {}
+ 
+ void DesktopOSWindow::Restore() {
+-  SetState(PlatformWindowState::kNormal);
++  if (state_ == PlatformWindowState::kFullScreen) {
++    SetFullscreen(false, display::kInvalidDisplayId);
++  }
+ }
+ 
+ PlatformWindowState DesktopOSWindow::GetPlatformWindowState() const {
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index d7d3681369..4c76900b41 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -53,6 +53,9 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   void OnInput(uint32_t serial, std::vector<desktop::window::Event> events);
+   // The compositor window failed or went away.
+   void OnLost(uint32_t serial);
++  // A request to enter or leave fullscreen was answered: with whether the
++  // window is fullscreen, or nothing if the compositor refused it.
++  void OnFullscreenAnswered(std::optional<bool> fullscreen);
+ 
+   // PlatformWindow:
+   void Show(bool inactive) override;
+@@ -118,6 +121,9 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   void UpdateActivation();
+   // Records `state` and tells the delegate, if it changed.
+   void SetState(PlatformWindowState state);
++  // Follows the compositor's word on whether the window is fullscreen, unless
++  // a request is on its way, whose answer is newer.
++  void FollowFullscreen(bool fullscreen);
+ 
+   void DispatchKey(const desktop::window::Event& event);
+   // Super+C, X or V, which the compositor sends as editing requests rather
+@@ -161,8 +167,12 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   bool active_ = false;
+   bool focused_ = false;
+   bool closed_ = false;
+-  // Normal, or fullscreen within the window (SetFullscreen).
++  // Normal, or fullscreen, as Chromium last asked or the compositor last said.
+   PlatformWindowState state_ = PlatformWindowState::kNormal;
++  // Fullscreen requests not yet answered, and whether the compositor's
++  // configuration last said the window is fullscreen.
++  int fullscreen_requests_ = 0;
++  bool configured_fullscreen_ = false;
+   // Whether a compositor window is open or opening, and the serial of the
+   // latest one.
+   bool open_ = false;
