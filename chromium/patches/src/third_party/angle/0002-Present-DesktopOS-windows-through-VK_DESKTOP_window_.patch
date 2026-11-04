@@ -1,0 +1,439 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 11:40:03 -0500
+Subject: [PATCH 2/2] Present DesktopOS windows through
+ VK_DESKTOP_window_surface
+
+A DesktopOS display, the default on DesktopOS (angle_vulkan_display_mode
+"desktopos"), has window surfaces whose native window is a channel to a
+DesktopOS window, as Window.connect gives one: each is
+VK_DESKTOP_window_surface's, sized by the compositor, and only its
+B8G8R8A8 configs draw into windows. Where the system's Vulkan loader
+offers no such extension, as under Venus, the display has no window
+surfaces and works as the offscreen one does. A caller that asks for
+the headless display, as the end-to-end tests do with their own display
+mode, still gets it.
+---
+ BUILD.gn                                      |   2 +
+ gni/angle.gni                                 |  11 +-
+ src/libANGLE/Display.cpp                      |   7 +
+ src/libANGLE/renderer/vulkan/DisplayVk_api.h  |   5 +
+ .../vulkan/desktopos/DisplayVkDesktopOS.cpp   | 132 ++++++++++++++++++
+ .../vulkan/desktopos/DisplayVkDesktopOS.h     |  44 ++++++
+ .../desktopos/WindowSurfaceVkDesktopOS.cpp    |  78 +++++++++++
+ .../desktopos/WindowSurfaceVkDesktopOS.h      |  34 +++++
+ .../renderer/vulkan/vulkan_backend.gni        |   9 ++
+ 9 files changed, 319 insertions(+), 3 deletions(-)
+ create mode 100644 src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
+ create mode 100644 src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h
+ create mode 100644 src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp
+ create mode 100644 src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 11e7a5d..029e12f 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -282,6 +282,8 @@ config("internal_config") {
+       defines += [ "ANGLE_VULKAN_DISPLAY_MODE_HEADLESS" ]
+     } else if (angle_vulkan_display_mode == "offscreen") {
+       defines += [ "ANGLE_VULKAN_DISPLAY_MODE_OFFSCREEN" ]
++    } else if (angle_vulkan_display_mode == "desktopos") {
++      defines += [ "ANGLE_VULKAN_DISPLAY_MODE_DESKTOPOS" ]
+     } else {
+       assert(false)
+     }
+diff --git a/gni/angle.gni b/gni/angle.gni
+index 9dddc34..f018991 100644
+--- a/gni/angle.gni
++++ b/gni/angle.gni
+@@ -24,8 +24,13 @@ declare_args() {
+   angle_extract_native_libs = false
+ 
+   # Display mode for ANGLE vulkan display, could be 'simple' or 'headless',
+-  # default is 'simple'.
+-  angle_vulkan_display_mode = "simple"
++  # default is 'simple'. DesktopOS's default is 'desktopos', whose windows are
++  # DesktopOS windows.
++  if (is_desktopos) {
++    angle_vulkan_display_mode = "desktopos"
++  } else {
++    angle_vulkan_display_mode = "simple"
++  }
+ 
+   # Defaults to capture building to $root_out_dir/angle_libs/with_capture.
+   # Switch on to build capture to $root_out_dir.
+@@ -89,7 +94,7 @@ if (angle_has_build) {
+ 
+   if (is_chromeos) {
+     angle_vulkan_display_mode = "offscreen"
+-  } else if (is_castos || ozone_platform_headless || is_desktopos) {
++  } else if (is_castos || ozone_platform_headless) {
+     angle_vulkan_display_mode = "headless"
+   }
+ 
+diff --git a/src/libANGLE/Display.cpp b/src/libANGLE/Display.cpp
+index 4d8689f..fc43690 100644
+--- a/src/libANGLE/Display.cpp
++++ b/src/libANGLE/Display.cpp
+@@ -775,6 +775,13 @@ rx::DisplayImpl *CreateDisplayFromAttribs(EGLAttrib displayType,
+             {
+                 impl = rx::CreateVulkanHeadlessDisplay(state);
+             }
++#            if defined(ANGLE_PLATFORM_DESKTOPOS) && defined(ANGLE_VULKAN_DISPLAY_MODE_DESKTOPOS)
++            // DesktopOS's own windows, unless the caller asks for another display.
++            else if (platformType == 0 && rx::IsVulkanDesktopOSDisplayAvailable())
++            {
++                impl = rx::CreateVulkanDesktopOSDisplay(state);
++            }
++#            endif
+             else if (rx::IsVulkanOffscreenDisplayAvailable())
+             {
+                 impl = rx::CreateVulkanOffscreenDisplay(state);
+diff --git a/src/libANGLE/renderer/vulkan/DisplayVk_api.h b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
+index bc1d6ac..e04ae05 100644
+--- a/src/libANGLE/renderer/vulkan/DisplayVk_api.h
++++ b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
+@@ -43,6 +43,11 @@ bool IsVulkanOffscreenDisplayAvailable();
+ DisplayImpl *CreateVulkanOffscreenDisplay(const egl::DisplayState &state);
+ #endif  // defined(ANGLE_PLATFORM_LINUX) || defined(ANGLE_PLATFORM_DESKTOPOS)
+ 
++#if defined(ANGLE_PLATFORM_DESKTOPOS)
++bool IsVulkanDesktopOSDisplayAvailable();
++DisplayImpl *CreateVulkanDesktopOSDisplay(const egl::DisplayState &state);
++#endif  // defined(ANGLE_PLATFORM_DESKTOPOS)
++
+ #if defined(ANGLE_PLATFORM_ANDROID)
+ bool IsVulkanAndroidDisplayAvailable();
+ DisplayImpl *CreateVulkanAndroidDisplay(const egl::DisplayState &state);
+diff --git a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
+new file mode 100644
+index 0000000..50f30e4
+--- /dev/null
++++ b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
+@@ -0,0 +1,132 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// DisplayVkDesktopOS.cpp:
++//    Implements the class methods for DisplayVkDesktopOS.
++//
++
++#include "libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h"
++
++#include <string_view>
++#include <vector>
++
++#include "common/system_utils.h"
++#include "common/vulkan/libvulkan_loader.h"
++#include "common/vulkan/vk_headers.h"
++#include "libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h"
++#include "libANGLE/renderer/vulkan/vk_caps_utils.h"
++#include "libANGLE/renderer/vulkan/vk_renderer.h"
++
++#include <vulkan/vulkan_desktop.h>
++
++namespace rx
++{
++
++namespace
++{
++
++// Asks the system's Vulkan loader for its instance extensions, before the renderer opens it: the
++// window-system extension the display names must be offered, or the instance is not made at all.
++bool HasWindowSurfaceExtension()
++{
++    void *library = angle::vk::OpenLibVulkan();
++    if (library == nullptr)
++    {
++        return false;
++    }
++    bool found = false;
++    auto getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
++        angle::GetLibrarySymbol(library, "vkGetInstanceProcAddr"));
++    auto enumerate =
++        getInstanceProcAddr != nullptr
++            ? reinterpret_cast<PFN_vkEnumerateInstanceExtensionProperties>(
++                  getInstanceProcAddr(VK_NULL_HANDLE, "vkEnumerateInstanceExtensionProperties"))
++            : nullptr;
++    uint32_t count = 0;
++    if (enumerate != nullptr && enumerate(nullptr, &count, nullptr) == VK_SUCCESS)
++    {
++        std::vector<VkExtensionProperties> extensions(count);
++        if (enumerate(nullptr, &count, extensions.data()) == VK_SUCCESS)
++        {
++            for (uint32_t index = 0; index < count && !found; ++index)
++            {
++                found = std::string_view(extensions[index].extensionName) ==
++                        VK_DESKTOP_WINDOW_SURFACE_EXTENSION_NAME;
++            }
++        }
++    }
++    angle::CloseSystemLibrary(library);
++    return found;
++}
++
++}  // namespace
++
++DisplayVkDesktopOS::DisplayVkDesktopOS(const egl::DisplayState &state)
++    : DisplayVkLinux(state), mHasWindows(HasWindowSurfaceExtension())
++{}
++
++bool DisplayVkDesktopOS::isValidNativeWindow(EGLNativeWindowType window) const
++{
++    return mHasWindows && window != 0;
++}
++
++SurfaceImpl *DisplayVkDesktopOS::createWindowSurfaceVk(const egl::SurfaceState &state,
++                                                       EGLNativeWindowType window)
++{
++    return new WindowSurfaceVkDesktopOS(state, window);
++}
++
++egl::ConfigSet DisplayVkDesktopOS::generateConfigs()
++{
++    std::vector<GLenum> colorFormats;
++    constexpr GLenum kDesiredColorFormats[] = {GL_RGBA8, GL_BGRA8_EXT, GL_RGB565,
++                                               GL_RGB8,  GL_RGB10_A2,  GL_RGBA16F};
++    for (GLenum glFormat : kDesiredColorFormats)
++    {
++        VkFormat vkFormat =
++            mRenderer->getFormat(glFormat).getActualRenderableImageVkFormat(mRenderer);
++        ASSERT(vkFormat != VK_FORMAT_UNDEFINED);
++        angle::FormatID actualFormatID = vk::GetFormatIDFromVkFormat(vkFormat);
++        if (mRenderer->hasImageFormatFeatureBits(
++                actualFormatID, VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT |
++                                    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
++                                    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT |
++                                    VK_FORMAT_FEATURE_TRANSFER_SRC_BIT |
++                                    VK_FORMAT_FEATURE_TRANSFER_DST_BIT))
++        {
++            colorFormats.push_back(glFormat);
++        }
++    }
++
++    return egl_vk::GenerateConfigs(colorFormats.data(), colorFormats.size(),
++                                   egl_vk::kConfigDepthStencilFormats,
++                                   ArraySize(egl_vk::kConfigDepthStencilFormats), this);
++}
++
++void DisplayVkDesktopOS::checkConfigSupport(egl::Config *config)
++{
++    // A DesktopOS window's buffers are 32-bit pixels, blue in the lowest byte.
++    if (!mHasWindows || config->renderTargetFormat != GL_BGRA8_EXT)
++    {
++        config->surfaceType &= ~EGL_WINDOW_BIT;
++    }
++}
++
++const char *DisplayVkDesktopOS::getWSIExtension() const
++{
++    return mHasWindows ? VK_DESKTOP_WINDOW_SURFACE_EXTENSION_NAME : nullptr;
++}
++
++bool IsVulkanDesktopOSDisplayAvailable()
++{
++    return true;
++}
++
++DisplayImpl *CreateVulkanDesktopOSDisplay(const egl::DisplayState &state)
++{
++    return new DisplayVkDesktopOS(state);
++}
++
++}  // namespace rx
+diff --git a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h
+new file mode 100644
+index 0000000..46c0c25
+--- /dev/null
++++ b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h
+@@ -0,0 +1,44 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// DisplayVkDesktopOS.h:
++//    Defines the class interface for DisplayVkDesktopOS, implementing DisplayVk for DesktopOS.
++//
++
++#ifndef LIBANGLE_RENDERER_VULKAN_DESKTOPOS_DISPLAYVKDESKTOPOS_H_
++#define LIBANGLE_RENDERER_VULKAN_DESKTOPOS_DISPLAYVKDESKTOPOS_H_
++
++#include "libANGLE/renderer/vulkan/linux/DisplayVkLinux.h"
++
++namespace rx
++{
++
++// A display whose windows are DesktopOS windows, presented through VK_DESKTOP_window_surface. The
++// native window is a channel to the window (Window.connect in DesktopOS's window protocol), which
++// stays the caller's and must stay open until the surface is destroyed. Where the system's Vulkan
++// offers no window surfaces, as under Venus, the display has pbuffers and surfaceless contexts only.
++class DisplayVkDesktopOS : public DisplayVkLinux
++{
++  public:
++    DisplayVkDesktopOS(const egl::DisplayState &state);
++
++    bool isValidNativeWindow(EGLNativeWindowType window) const override;
++
++    SurfaceImpl *createWindowSurfaceVk(const egl::SurfaceState &state,
++                                       EGLNativeWindowType window) override;
++
++    egl::ConfigSet generateConfigs() override;
++    void checkConfigSupport(egl::Config *config) override;
++
++    const char *getWSIExtension() const override;
++
++  private:
++    // Whether the system's Vulkan loader offers VK_DESKTOP_window_surface.
++    const bool mHasWindows;
++};
++
++}  // namespace rx
++
++#endif  // LIBANGLE_RENDERER_VULKAN_DESKTOPOS_DISPLAYVKDESKTOPOS_H_
+diff --git a/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp
+new file mode 100644
+index 0000000..c39b4bc
+--- /dev/null
++++ b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp
+@@ -0,0 +1,78 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// WindowSurfaceVkDesktopOS.cpp:
++//    Implements the class methods for WindowSurfaceVkDesktopOS.
++//
++
++#include "libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h"
++
++#include <cstdint>
++#include <type_traits>
++
++#include "libANGLE/renderer/vulkan/vk_renderer.h"
++
++#include <vulkan/vulkan_desktop.h>
++
++namespace rx
++{
++
++namespace
++{
++
++// The channel's handle, which the native window type holds as an integer or a pointer.
++template <typename Window>
++uint64_t ChannelOf(Window window)
++{
++    if constexpr (std::is_pointer_v<Window>)
++    {
++        return reinterpret_cast<uintptr_t>(window);
++    }
++    else
++    {
++        return static_cast<uint64_t>(window);
++    }
++}
++
++}  // namespace
++
++WindowSurfaceVkDesktopOS::WindowSurfaceVkDesktopOS(const egl::SurfaceState &surfaceState,
++                                                   EGLNativeWindowType window)
++    : WindowSurfaceVk(surfaceState, window)
++{}
++
++WindowSurfaceVkDesktopOS::~WindowSurfaceVkDesktopOS() {}
++
++angle::Result WindowSurfaceVkDesktopOS::createSurfaceVk(vk::ErrorContext *context)
++{
++    vk::Renderer *renderer = context->getRenderer();
++    ASSERT(renderer != nullptr);
++    VkInstance instance = renderer->getInstance();
++
++    // The extension's function is not one of the loader's generated entry points.
++    auto createWindowSurface = reinterpret_cast<PFN_vkCreateWindowSurfaceDESKTOP>(
++        VK_CALL(vkGetInstanceProcAddr, instance, "vkCreateWindowSurfaceDESKTOP"));
++    ANGLE_VK_CHECK(context, createWindowSurface != nullptr, VK_ERROR_EXTENSION_NOT_PRESENT);
++
++    VkWindowSurfaceCreateInfoDESKTOP createInfo = {};
++    createInfo.sType  = VK_STRUCTURE_TYPE_WINDOW_SURFACE_CREATE_INFO_DESKTOP;
++    createInfo.window = ChannelOf(mNativeWindowType);
++    ANGLE_VK_TRY(context, createWindowSurface(instance, &createInfo, nullptr, &mSurface));
++    return angle::Result::Continue;
++}
++
++angle::Result WindowSurfaceVkDesktopOS::getCurrentWindowSize(vk::ErrorContext *context,
++                                                             gl::Extents *extentsOut) const
++{
++    vk::Renderer *renderer                 = context->getRenderer();
++    const VkPhysicalDevice &physicalDevice = renderer->getPhysicalDevice();
++    VkSurfaceCapabilitiesKHR surfaceCaps;
++    ANGLE_VK_TRY(context, VK_CALL(vkGetPhysicalDeviceSurfaceCapabilitiesKHR, physicalDevice,
++                                  mSurface, &surfaceCaps));
++    *extentsOut = gl::Extents(surfaceCaps.currentExtent.width, surfaceCaps.currentExtent.height, 1);
++    return angle::Result::Continue;
++}
++
++}  // namespace rx
+diff --git a/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h
+new file mode 100644
+index 0000000..eb9d67a
+--- /dev/null
++++ b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h
+@@ -0,0 +1,34 @@
++//
++// Copyright 2026 The ANGLE Project Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++//
++// WindowSurfaceVkDesktopOS.h:
++//    Defines the class interface for WindowSurfaceVkDesktopOS, implementing WindowSurfaceVk.
++//
++
++#ifndef LIBANGLE_RENDERER_VULKAN_DESKTOPOS_WINDOWSURFACEVKDESKTOPOS_H_
++#define LIBANGLE_RENDERER_VULKAN_DESKTOPOS_WINDOWSURFACEVKDESKTOPOS_H_
++
++#include "libANGLE/renderer/vulkan/SurfaceVk.h"
++
++namespace rx
++{
++
++// A DesktopOS window, through VK_DESKTOP_window_surface. Its size is the window's, which the
++// compositor chooses: a swapchain made for another size is out of date and is made again.
++class WindowSurfaceVkDesktopOS final : public WindowSurfaceVk
++{
++  public:
++    WindowSurfaceVkDesktopOS(const egl::SurfaceState &surfaceState, EGLNativeWindowType window);
++    ~WindowSurfaceVkDesktopOS() final;
++
++  private:
++    angle::Result createSurfaceVk(vk::ErrorContext *context) override;
++    angle::Result getCurrentWindowSize(vk::ErrorContext *context,
++                                       gl::Extents *extentsOut) const override;
++};
++
++}  // namespace rx
++
++#endif  // LIBANGLE_RENDERER_VULKAN_DESKTOPOS_WINDOWSURFACEVKDESKTOPOS_H_
+diff --git a/src/libANGLE/renderer/vulkan/vulkan_backend.gni b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
+index 4c22513..5195ef4 100644
+--- a/src/libANGLE/renderer/vulkan/vulkan_backend.gni
++++ b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
+@@ -168,6 +168,15 @@ if (is_linux || is_chromeos || is_desktopos) {
+   vulkan_backend_sources += vulkan_backend_dma_buf_sources
+ }
+ 
++if (is_desktopos) {
++  vulkan_backend_sources += [
++    "desktopos/DisplayVkDesktopOS.cpp",
++    "desktopos/DisplayVkDesktopOS.h",
++    "desktopos/WindowSurfaceVkDesktopOS.cpp",
++    "desktopos/WindowSurfaceVkDesktopOS.h",
++  ]
++}
++
+ if (is_android) {
+   vulkan_backend_sources += [
+     "android/AHBFunctions.cpp",

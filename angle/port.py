@@ -20,6 +20,9 @@ def build(port):
             "is_component_build": False,
             "symbol_level": 1,
             "enable_nocompile_tests": False,
+            # The tests' windows are the headless display's, VK_EXT_headless_surface's, rather than the DesktopOS
+            # windows the display has by default.
+            "angle_vulkan_display_mode": "headless",
         },
     )
     port.stage_gn_tests([BUNDLE])

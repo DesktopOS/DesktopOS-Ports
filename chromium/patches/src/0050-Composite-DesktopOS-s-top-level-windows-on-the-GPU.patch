@@ -1,0 +1,408 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 11:40:05 -0500
+Subject: [PATCH 50/50] Composite DesktopOS's top-level windows on the GPU
+
+Viz composites an opaque top-level window on the GPU, through ANGLE's
+DesktopOS window surface: the GPU process asks its presenter for the
+window for another channel to it, waiting for the browser to give one,
+and the EGL surface presents on that channel. Menus, bubbles and other
+popups, tooltips and translucent windows go on compositing in software,
+since a buffer drawn on the GPU is opaque to the compositor and a popup
+is opened anew each time it is shown. The browser no longer turns GPU
+compositing off; where a window gets no GPU surface, as where the
+system's Vulkan offers no window surfaces, Viz turns it off itself. The
+GPU service takes the browser's channels on a thread of its own, since a
+window's GPU surface waits on the GPU's main thread.
+---
+ chrome/app/chrome_main_delegate.cc            | 14 -----
+ .../platform/desktopos/desktopos_presenter.cc | 59 ++++++++++++++++++
+ .../platform/desktopos/desktopos_presenter.h  | 24 +++++++
+ .../desktopos/desktopos_surface_factory.cc    | 62 +++++++++++++++++--
+ .../desktopos/desktopos_surface_factory.h     | 11 ++--
+ .../desktopos/ozone_platform_desktopos.cc     | 10 ++-
+ .../desktop_window_tree_host_platform.cc      | 16 ++++-
+ 7 files changed, 166 insertions(+), 30 deletions(-)
+
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 9ce1289da4..0a6518f4da 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1180,20 +1180,6 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+   ash::BootTimesRecorder::Get()->SaveChromeMainStats();
+ #endif
+ 
+-#if BUILDFLAG(IS_DESKTOPOS)
+-  // Viz composites in software, in the GPU process, into the windows the
+-  // browser process opens and gives it channels to: no GL or Vulkan surface
+-  // draws into a window yet. The GPU is for WebGL.
+-  {
+-    base::CommandLine* browser_command_line =
+-        base::CommandLine::ForCurrentProcess();
+-    if (browser_command_line->GetSwitchValueASCII(switches::kProcessType)
+-            .empty()) {
+-      browser_command_line->AppendSwitch(switches::kDisableGpuCompositing);
+-    }
+-  }
+-#endif  // BUILDFLAG(IS_DESKTOPOS)
+-
+ #if !defined(BUILDING_CHROME_RENDERER)
+   const base::CommandLine& command_line =
+       *base::CommandLine::ForCurrentProcess();
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.cc b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+index c26658d1c1..87327854c5 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.cc
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+@@ -10,6 +10,7 @@
+ #include <utility>
+ 
+ #include "base/logging.h"
++#include "base/synchronization/waitable_event.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ 
+ namespace ui {
+@@ -36,12 +37,44 @@ constexpr int kMostTurnsToFinish = 1000;
+ 
+ }  // namespace
+ 
++struct DesktopOSPresenters::ConnectRequest {
++  // Signaled once `channel` is set, valid or not.
++  base::WaitableEvent done;
++  desktop::base::Channel channel;
++};
++
+ // static
+ DesktopOSPresenters& DesktopOSPresenters::Get() {
+   static base::NoDestructor<DesktopOSPresenters> presenters;
+   return *presenters;
+ }
+ 
++// static
++desktop::base::Channel DesktopOSPresenters::Connect(
++    gfx::AcceleratedWidget widget,
++    base::TimeDelta timeout) {
++  // Shared with the executor, which may answer after the wait has ended; the
++  // channel then closes with the request.
++  auto request = std::make_shared<ConnectRequest>();
++  DesktopOSConnection::Get().Post([widget, request] {
++    DesktopOSPresenters::Get().Serve(widget, request);
++  });
++  if (!request->done.TimedWait(timeout)) {
++    return desktop::base::Channel();
++  }
++  return std::move(request->channel);
++}
++
++void DesktopOSPresenters::Serve(gfx::AcceleratedWidget widget,
++                                std::shared_ptr<ConnectRequest> request) {
++  auto found = presenters_.find(widget);
++  if (found != presenters_.end() && found->second->ready()) {
++    found->second->Connect(std::move(request));
++  } else {
++    connecting_[widget].push_back(std::move(request));
++  }
++}
++
+ DesktopOSPresenters::DesktopOSPresenters() = default;
+ 
+ void DesktopOSPresenters::Attach(gfx::AcceleratedWidget widget,
+@@ -88,6 +121,15 @@ void DesktopOSPresenters::Ready(DesktopOSPresenter* presenter) {
+     waiting_.erase(waiting);
+     presenter->Present(std::move(presentation));
+   }
++  if (auto connecting = connecting_.find(presenter->widget());
++      connecting != connecting_.end()) {
++    std::vector<std::shared_ptr<ConnectRequest>> requests =
++        std::move(connecting->second);
++    connecting_.erase(connecting);
++    for (auto& request : requests) {
++      presenter->Connect(std::move(request));
++    }
++  }
+ }
+ 
+ void DesktopOSPresenters::Ended(DesktopOSPresenter* presenter) {
+@@ -150,6 +192,23 @@ void DesktopOSPresenter::Present(DesktopOSPresentation presentation) {
+   DesktopOSConnection::Get().executor().spawn(Commit(std::move(presentation)));
+ }
+ 
++void DesktopOSPresenter::Connect(
++    std::shared_ptr<DesktopOSPresenters::ConnectRequest> request) {
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSPresenter* self,
++         std::shared_ptr<DesktopOSPresenters::ConnectRequest> request)
++          -> desktop::base::Task {
++        request->channel = co_await self->window_.connect();
++        if (!request->channel.valid() && !self->stopping_) {
++          LOG(ERROR) << "The compositor refused another channel to a "
++                        "DesktopOS window.";
++        }
++        request->done.Signal();
++        --self->running_;
++      }(this, std::move(request)));
++}
++
+ desktop::base::Task DesktopOSPresenter::Run(desktop::base::Channel channel) {
+   // Configuration comes with the channel: the window's size, scale and
+   // generation, shared with the browser's own channel to it.
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.h b/ui/ozone/platform/desktopos/desktopos_presenter.h
+index 74f5a8d1e3..141e74304b 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.h
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.h
+@@ -12,9 +12,12 @@
+ #include <cstdint>
+ #include <deque>
+ #include <map>
++#include <memory>
++#include <vector>
+ 
+ #include "base/functional/callback.h"
+ #include "base/no_destructor.h"
++#include "base/time/time.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
+@@ -40,10 +43,19 @@ struct DesktopOSPresentation {
+ // the GPU in the browser process, the browser gives itself channels the same
+ // way. A frame for a window no channel reaches yet, or whose channel ended,
+ // waits for the next one, since Viz draws nothing more until it is answered.
++// A window Viz composites on the GPU is drawn through a channel of its own
++// instead (Connect), on which ANGLE's window surface presents.
+ class DesktopOSPresenters {
+  public:
+   static DesktopOSPresenters& Get();
+ 
++  // From any thread but the executor's: another channel to `widget`'s window,
++  // made once the browser has given this process one, for a GPU surface to
++  // present on. Waits for it, and gives an invalid channel if none came within
++  // `timeout`.
++  static desktop::base::Channel Connect(gfx::AcceleratedWidget widget,
++                                        base::TimeDelta timeout);
++
+   DesktopOSPresenters(const DesktopOSPresenters&) = delete;
+   DesktopOSPresenters& operator=(const DesktopOSPresenters&) = delete;
+ 
+@@ -61,6 +73,9 @@ class DesktopOSPresenters {
+   friend class base::NoDestructor<DesktopOSPresenters>;
+   friend class DesktopOSPresenter;
+ 
++  // A Connect waiting for its channel.
++  struct ConnectRequest;
++
+   DesktopOSPresenters();
+   ~DesktopOSPresenters() = delete;
+ 
+@@ -70,9 +85,16 @@ class DesktopOSPresenters {
+   void Ended(DesktopOSPresenter* presenter);
+   void Requeue(gfx::AcceleratedWidget widget,
+                DesktopOSPresentation presentation);
++  // Has `widget`'s presenter make the channel `request` waits for, now or once
++  // it is ready.
++  void Serve(gfx::AcceleratedWidget widget,
++             std::shared_ptr<ConnectRequest> request);
+ 
+   std::map<gfx::AcceleratedWidget, DesktopOSPresenter*> presenters_;
+   std::map<gfx::AcceleratedWidget, DesktopOSPresentation> waiting_;
++  std::map<gfx::AcceleratedWidget,
++           std::vector<std::shared_ptr<ConnectRequest>>>
++      connecting_;
+ };
+ 
+ // One window's frames, committed through a channel to it. Lives from Attach
+@@ -91,6 +113,8 @@ class DesktopOSPresenter {
+ 
+   // Copies a frame into a window buffer and commits it. One at a time.
+   void Present(DesktopOSPresentation presentation);
++  // Makes another channel to the window for `request`.
++  void Connect(std::shared_ptr<DesktopOSPresenters::ConnectRequest> request);
+ 
+   gfx::AcceleratedWidget widget() const { return widget_; }
+   // Whether frames can be given to Present.
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index 54103ef863..4f147fba0f 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -4,13 +4,19 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
+ 
++#include <base/channel.h>
++
++#include <cstdint>
+ #include <memory>
++#include <type_traits>
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/memory/weak_ptr.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
+ #include "skia/ext/legacy_display_globals.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "third_party/skia/include/core/SkCanvas.h"
+@@ -115,10 +121,48 @@ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+   base::WeakPtrFactory<DesktopOSCanvas> weak_factory_{this};
+ };
+ 
+-// ANGLE, linked into Chromium, on its Vulkan backend: the headless display,
+-// which needs no window system. Its contexts draw into pbuffers or no surface,
+-// for WebGL and the GPU service's own work; Viz composites in software, so no
+-// GL surface draws into a window.
++// How long a window's GPU surface waits for the browser to give this process a
++// channel to the window. The browser gives one as soon as the compositor has
++// opened the window, which is usually before Viz asks for the surface.
++constexpr base::TimeDelta kChannelWait = base::Seconds(10);
++
++// A channel's handle as EGL's native window type, an integer or a pointer.
++template <typename Window = EGLNativeWindowType>
++Window NativeWindowOf(const desktop::base::Channel& channel) {
++  const uint64_t handle = static_cast<uint64_t>(channel.handle());
++  if constexpr (std::is_pointer_v<Window>) {
++    return reinterpret_cast<Window>(static_cast<uintptr_t>(handle));
++  } else {
++    return static_cast<Window>(handle);
++  }
++}
++
++// A window Viz composites on the GPU: ANGLE's DesktopOS window surface, which
++// presents through VK_DESKTOP_window_surface on a channel to the window of its
++// own. The channel stays open, and unused, until the EGL surface is destroyed.
++class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
++ public:
++  DesktopOSGLSurface(gl::GLDisplayEGL* display, desktop::base::Channel channel)
++      : NativeViewGLSurfaceEGL(display, NativeWindowOf(channel), nullptr),
++        channel_(std::move(channel)) {}
++
++  DesktopOSGLSurface(const DesktopOSGLSurface&) = delete;
++  DesktopOSGLSurface& operator=(const DesktopOSGLSurface&) = delete;
++
++ private:
++  ~DesktopOSGLSurface() override {
++    // Before the channel closes.
++    Destroy();
++  }
++
++  desktop::base::Channel channel_;
++};
++
++// ANGLE, linked into Chromium, on its Vulkan backend, through its DesktopOS
++// display. Its contexts draw into pbuffers or no surface, for WebGL and the GPU
++// service's own work, and into a window that Viz composites on the GPU. A
++// window that gets no GPU surface, as where the system's Vulkan offers no
++// window surfaces, leaves Viz compositing every window in software.
+ class GLOzoneEGLDesktopOS : public GLOzoneEGL {
+  public:
+   GLOzoneEGLDesktopOS() = default;
+@@ -132,7 +176,15 @@ class GLOzoneEGLDesktopOS : public GLOzoneEGL {
+   scoped_refptr<gl::GLSurface> CreateViewGLSurface(
+       gl::GLDisplay* display,
+       gfx::AcceleratedWidget window) override {
+-    return nullptr;
++    desktop::base::Channel channel =
++        DesktopOSPresenters::Connect(window, kChannelWait);
++    if (!channel.valid()) {
++      LOG(ERROR) << "No channel to a DesktopOS window reached the GPU process "
++                    "for its GPU surface.";
++      return nullptr;
++    }
++    return gl::InitializeGLSurface(base::MakeRefCounted<DesktopOSGLSurface>(
++        display->GetAs<gl::GLDisplayEGL>(), std::move(channel)));
+   }
+   scoped_refptr<gl::GLSurface> CreateOffscreenGLSurface(
+       gl::GLDisplay* display,
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.h b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+index d9f466d97d..a93485eb8b 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.h
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+@@ -11,11 +11,12 @@
+ 
+ namespace ui {
+ 
+-// Viz's output into DesktopOS windows, and GL for the GPU service. Chromium
+-// composites in software: each window's frames go through a canvas that copies
+-// them into the window's buffers, through the channel to it the browser gave
+-// this process (DesktopOSPresenters). GL is ANGLE over the system's Vulkan
+-// driver, offscreen only, for WebGL; no GL surface draws into a window.
++// Viz's output into DesktopOS windows, and GL for the GPU service. GL is ANGLE
++// over the system's Vulkan driver. A window Viz composites on the GPU is drawn
++// through ANGLE's window surface, on a channel to the window of its own; one it
++// composites in software goes through a canvas that copies each frame into the
++// window's buffers, through the channel to it the browser gave this process
++// (DesktopOSPresenters).
+ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+  public:
+   DesktopOSSurfaceFactory();
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index c64f148962..b091d4c51b 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -8,7 +8,7 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/no_destructor.h"
+-#include "base/task/single_thread_task_runner.h"
++#include "base/threading/thread.h"
+ #include "mojo/public/cpp/bindings/binder_map.h"
+ #include "ui/base/cursor/cursor_factory.h"
+ #include "ui/base/ime/input_method_minimal.h"
+@@ -119,17 +119,20 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+     if (!surface_factory_) {
+       surface_factory_ = std::make_unique<DesktopOSSurfaceFactory>();
+     }
+-    gpu_service_ = std::make_unique<DesktopOSGpuService>();
+   }
+ 
++  // The service takes the browser's channels on a thread of its own, since a
++  // window's GPU surface waits for its channel on the GPU's main thread.
+   void AddInterfaces(mojo::BinderMap* binders) override {
+     if (!gpu_service_) {
++      gpu_service_thread_ = std::make_unique<base::Thread>("DesktopOSGpuService");
++      CHECK(gpu_service_thread_->Start());
+       gpu_service_ = std::make_unique<DesktopOSGpuService>();
+     }
+     binders->Add<mojom::DesktopOSGpuService>(
+         base::BindRepeating(&DesktopOSGpuService::Bind,
+                             base::Unretained(gpu_service_.get())),
+-        base::SingleThreadTaskRunner::GetCurrentDefault());
++        gpu_service_thread_->task_runner());
+   }
+ 
+  private:
+@@ -141,6 +144,7 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+   std::unique_ptr<CursorFactory> cursor_factory_;
+   std::unique_ptr<DesktopOSClipboard> clipboard_;
+   std::unique_ptr<DesktopOSGpuHost> gpu_platform_support_host_;
++  std::unique_ptr<base::Thread> gpu_service_thread_;
+   std::unique_ptr<DesktopOSGpuService> gpu_service_;
+ };
+ 
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index 0bad350768..f40adc86d6 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -305,9 +305,19 @@ void DesktopWindowTreeHostPlatform::Init(const Widget::InitParams& params) {
+ 
+   // Disable compositing on tooltips as a workaround for
+   // https://crbug.com/442111.
+-  CreateCompositor(params.force_software_compositing ||
+-                       params.type == Widget::InitParams::TYPE_TOOLTIP,
+-                   begin_frame_source != nullptr);
++  bool force_software_compositing =
++      params.force_software_compositing ||
++      params.type == Widget::InitParams::TYPE_TOOLTIP;
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS composites on the GPU only an opaque top-level window: a buffer
++  // drawn on the GPU is opaque to its compositor, and a menu, bubble or other
++  // popup is opened anew each time it is shown, which a GPU surface would have
++  // to follow.
++  force_software_compositing |=
++      params.type != Widget::InitParams::TYPE_WINDOW ||
++      params.opacity == Widget::InitParams::WindowOpacity::kTranslucent;
++#endif
++  CreateCompositor(force_software_compositing, begin_frame_source != nullptr);
+ 
+   if (begin_frame_source) {
+     begin_frame_adapter_ = std::make_unique<ui::ExternalBeginFrameAdapter>(

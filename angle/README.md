@@ -98,9 +98,14 @@ The change is one patch to ANGLE,
   Linux's system utilities. A program's path is its `AT_EXECFN`. The OS's `dladdr` names an object
   by its soname, not its path, so where it gives no path a module's directory is the program's:
   what a program loads by path is installed beside it, as these tests' libraries are.
-- **Vulkan.** The backend opens the system's Vulkan loader, as on Android and Fuchsia, and takes the
-  Linux Vulkan displays that need no window system: headless, the default, whose windows are
-  `VK_EXT_headless_surface`'s; offscreen, for surfaceless contexts; and dma-buf import. System
+- **Vulkan.** The backend opens the system's Vulkan loader, as on Android and Fuchsia. Its default
+  display is DesktopOS's own, whose windows are DesktopOS windows, a channel to one standing for the
+  native window, presented through `VK_DESKTOP_window_surface`
+  ([the Mesa port](../../DesktopOS/ports/mesa/README.md#windows)) where the loader offers it; the
+  browser draws its windows through it. It also takes the Linux Vulkan displays that need no window
+  system: headless, whose windows are `VK_EXT_headless_surface`'s, and which these tests ask for
+  (`angle_vulkan_display_mode` in [port.py](port.py)); offscreen, for surfaceless contexts; and
+  dma-buf import. System
   information comes from Vulkan, as on Fuchsia. SwiftShader and the Vulkan validation layers, which
   do not build for DesktopOS, are off, as are the GL and WebGPU backends.
 - **The tests.** Their windows are the headless display's, as on a Linux machine with neither X11

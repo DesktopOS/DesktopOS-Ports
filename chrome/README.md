@@ -286,27 +286,35 @@ where DesktopOS is like it and Linux where it is a Unix:
   top-level window that dismisses its popups is dropped with its release; a press on a menu with
   its submenu open reaches the menu, which closes the submenu itself. A window Chromium asks to be
   translucent, such as a menu with rounded corners, is.
-- **Drawing** is in software, by Viz in the GPU process: the browser turns on
-  `--disable-gpu-compositing` for itself, so Viz composites in software and pages rasterize in
-  software. The browser process opens every compositor window and gives the GPU process a channel of its own to each
-  (`Window.connect`, [buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)),
-  wrapped in a handle descriptor for Mojo, through an interface the Ozone platform adds to the GPU
-  process. The platform's canvas keeps Viz's frame in a bitmap and copies what changed into a
-  buffer it acquires on that channel, redrawing what a reused buffer lacks from its age and a
-  history of damage. One frame is in flight at a time, acknowledged once the compositor has it. A
-  frame for a window no channel reaches yet, or whose channel has ended, waits for the next one: a
-  GPU process started again after a crash is given a new channel to every open window, and a popup
-  opened again gives one for its new compositor window.
-- **The GPU** is for WebGL. GL is ANGLE, linked into Chromium, on its Vulkan backend over the
-  system's Vulkan loader and driver (the [Mesa port](../../DesktopOS/ports/mesa/README.md): RADV on
-  the laptop's AMD GPU, Venus under UTM), through ANGLE's headless display; the manifest declares
-  `devices:gpu`, which the review sheet asks for with its caution. GL is offscreen only: the GPU
-  process's contexts draw into pbuffers or no surface, never into a window, and a WebGL canvas's
-  frames are read back for Viz to composite in software. The GPU process asks for OpenGL ES 3.0.
-  Where it cannot have it, as with no Vulkan device or one on which ANGLE offers only ES 2, it ends
-  at startup and Chromium carries on as it would with `--disable-gpu`: WebGL is unavailable and
-  everything else draws as before. ANGLE's system
-  information lists the Vulkan driver's devices, as on Fuchsia. WebGPU is not built.
+- **Drawing** is by Viz in the GPU process. The browser process opens every compositor window and
+  gives the GPU process a channel of its own to each (`Window.connect`,
+  [buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), wrapped in
+  a handle descriptor for Mojo, through an interface the Ozone platform adds to the GPU process,
+  which takes them on a thread of its own. A GPU process started again after a crash is given a new
+  channel to every open window, and a popup opened again gives one for its new compositor window.
+  An opaque top-level window, such as a browser window, Viz composites on the GPU where it can: the
+  GPU process asks for another channel to the window, waiting for the browser's if it has not come
+  yet, and ANGLE's DesktopOS window surface presents on it, through Mesa's
+  `VK_DESKTOP_window_surface` ([windows](../../DesktopOS/ports/mesa/README.md#windows)), which
+  the OS offers where the compositor composes on the AMD GPU. Menus, bubbles and other popups,
+  tooltips and translucent windows Viz composites in software, since a buffer drawn on the GPU is
+  opaque to the compositor and a popup is opened anew each time it is shown. So does every window
+  where a window cannot have a GPU surface, as where no Vulkan driver offers window surfaces: Viz
+  then turns GPU compositing off. A window composited in software is drawn through the platform's
+  canvas, which keeps Viz's frame in a bitmap and copies what changed into a buffer it acquires on
+  the channel the browser gave, redrawing what a reused buffer lacks from its age and a history of
+  damage. One frame is in flight at a time, acknowledged once the compositor has it. A frame for a
+  window no channel reaches yet, or whose channel has ended, waits for the next one.
+- **The GPU.** GL is ANGLE, linked into Chromium, on its Vulkan backend over the system's Vulkan
+  loader and driver (the [Mesa port](../../DesktopOS/ports/mesa/README.md): RADV on the laptop's
+  AMD GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares
+  `devices:gpu`, which the review sheet asks for with its caution. The GPU process asks for OpenGL
+  ES 3.0. Where it cannot have it, as with no Vulkan device or one on which ANGLE offers only ES 2,
+  it ends at startup and Chromium carries on as it would with `--disable-gpu`: WebGL is unavailable
+  and everything draws in software. Where it can, WebGL draws on the GPU, and so does Chromium's
+  compositing and rasterization of the windows Viz composites on the GPU; a WebGL canvas in a window
+  composited in software has its frames read back. ANGLE's system information lists the Vulkan
+  driver's devices, as on Fuchsia. WebGPU is not built.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
   the key's character, through Ozone's minimal input method. Super+C, X and V, which the compositor
   sends as editing requests rather than keys, arrive as Control with the key, which is what
@@ -437,10 +445,11 @@ checked in a running browser.
 - **No sandbox.** Every child runs with the browser's authority. Confining renderers is a
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
-- **The GPU draws only WebGL.** Viz composites and pages rasterize in software, and a WebGL canvas's
-  frames are read back from the GPU for that. WebGPU is not built. WebGL needs a Vulkan device on
+- **The GPU.** Only opaque top-level windows are composited on the GPU; popups, menus, bubbles,
+  tooltips and translucent windows are composited in software ([drawing](#how-it-is-ported)).
+  Compositing on the GPU has not been tried. WebGPU is not built. The GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
-  MoltenVK driver it uses ([GPU](#how-it-is-ported)). It runs on the laptop's RADV.
+  MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.

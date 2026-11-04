@@ -375,21 +375,18 @@ Then:
 - a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
   KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE maps
   ([chrome](../chrome/README.md#results));
-- Skia's GPU backend over Vulkan for compositing and rasterization, from the
-  [Mesa port](../../DesktopOS/ports/mesa/README.md), presenting through
-  `VK_DESKTOP_window_surface` ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu))
-  on the channel the GPU process already has to each window. The OS offers window surfaces only
-  where the compositor composes on the AMD GPU, so under QEMU and UTM Viz would go on compositing
-  in software;
+- compositing and rasterization on the GPU, which Viz does over ANGLE for opaque top-level windows,
+  presenting through `VK_DESKTOP_window_surface`
+  ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), untried:
+  the OS offers window surfaces only where the compositor composes on the AMD GPU, so under QEMU
+  and UTM Viz goes on compositing in software. Popups and translucent windows composite in software
+  everywhere, until the compositor takes buffers drawn on the GPU with alpha and the GPU process
+  follows a popup's new compositor window each time it opens;
 - Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
   its Vulkan backend with its end-to-end tests, of which 9,536 of 10,291 passed over Venus under
   UTM on 2026-11-04 and 558 were skipped ([Dawn's results](../dawn/README.md#results)). RADV has
   not been tried. Dawn builds none of its Vulkan external memory or semaphore services for
   DesktopOS, which a GPU process sharing images with the compositor would need.
-
-The compositor takes a buffer drawn on the GPU as opaque ([limits](../../DesktopOS/services/windows.md#limits)),
-so a translucent window, such as a menu with rounded corners, would need that changed or keep a
-software buffer.
 
 ### 5. Media and the rest
 
@@ -402,7 +399,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (63, in 12 repositories), the standard library's rules regenerated with
+onto it (65, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not
