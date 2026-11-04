@@ -379,8 +379,9 @@ Then:
 - compositing and rasterization on the GPU, which Viz does over ANGLE for top-level windows and
   popups, presenting through `VK_DESKTOP_window_surface`
   ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), and which
-  composite and rasterize top-level windows on the laptop ([chrome](../chrome/README.md#results)):
-  popups and translucent windows on the GPU have not been tried there. The OS offers window
+  composite and rasterize top-level windows and popups on the laptop
+  ([chrome](../chrome/README.md#results)), though translucent popups' clear corners there have
+  not been seen yet. The OS offers window
   surfaces only where the compositor composes on the AMD GPU, so under QEMU and UTM Viz goes on
   compositing in software, and tooltips composite in software everywhere, as on every platform;
 - Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
@@ -400,7 +401,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (69, in 12 repositories), the standard library's rules regenerated with
+onto it (70, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not

@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 16:11:19 -0500
+Subject: [PATCH 54/54] Clear translucent DesktopOS windows to transparent
+
+Views makes a window's compositor clear to transparent only when its
+platform window says its contents should be, which a DesktopOS window
+now does when it is translucent. Without it, a menu's compositor cleared
+to the frame's color, and Viz on the GPU, with debug checks on, cleared
+its root pass to blue, which showed around the menu's rounded corners.
+---
+ ui/ozone/platform/desktopos/desktopos_window.cc | 7 +++++++
+ ui/ozone/platform/desktopos/desktopos_window.h  | 1 +
+ 2 files changed, 8 insertions(+)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 4c9d0abf02..c2d19e7309 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -907,6 +907,13 @@ bool DesktopOSWindow::IsVisible() const {
+   return visible_;
+ }
+ 
++// A translucent window's compositor clears to transparent, which shows what
++// is beneath, as around a menu's rounded corners, rather than to the frame's
++// color.
++bool DesktopOSWindow::ShouldWindowContentsBeTransparent() const {
++  return translucent_;
++}
++
+ void DesktopOSWindow::PrepareForShutdown() {}
+ 
+ void DesktopOSWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index cb7709119c..3e4c5bb042 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -85,6 +85,7 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   void ConfineCursorToBounds(const gfx::Rect& bounds) override;
+   void SetRestoredBoundsInDIP(const gfx::Rect& bounds) override;
+   gfx::Rect GetRestoredBoundsInDIP() const override;
++  bool ShouldWindowContentsBeTransparent() const override;
+   void SetWindowIcons(const gfx::ImageSkia& window_icon,
+                       const gfx::ImageSkia& app_icon) override;
+   void SizeConstraintsChanged() override;

@@ -264,6 +264,15 @@ as more was typed, hid on Escape and showed again, placed as before, on the next
 `<select>` list opened, took the arrow keys and Enter, and opened again with the new choice. One
 tooltip moved from the reload button to the back button with new text and a new size.
 
+x86_64's bundle from the same tree (Ports `1489093`) then ran on the laptop, with popups composited
+on the GPU. Menus opened and drew, but the space around the app menu's rounded
+corners was blue. Views makes a window's compositor clear to transparent only when its platform
+window says its contents should be, which DesktopOS's did not, so a translucent menu cleared to
+the frame's color, and Viz on the GPU, with debug checks on, first cleared its root pass to blue to
+show what it had not drawn. With the platform window saying so (Ports `0054` in
+[patches/src](../chromium/patches/src)), the app menu over a black page on aarch64, in software,
+showed black around its corners; the x86_64 build with it has not run on the laptop.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -477,8 +486,8 @@ checked in a running browser.
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
 - **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). Compositing
-  top-level windows and rasterizing on the GPU have run on the laptop; compositing popups there,
-  and translucent windows drawn on the GPU, have not been tried.
+  top-level windows and popups and rasterizing on the GPU have run on the laptop; translucent
+  windows clear around their content there has not been seen.
   WebGPU is not built. The GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
   MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.

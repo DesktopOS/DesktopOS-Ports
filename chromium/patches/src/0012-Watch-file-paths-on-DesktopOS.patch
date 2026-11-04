@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 23 Oct 2026 13:02:29 -0400
-Subject: [PATCH 12/53] Watch file paths on DesktopOS
+Subject: [PATCH 12/54] Watch file paths on DesktopOS
 
 FilePathWatcher was the stub. It now follows the path with the OS's
 desktop::vfs::PathWatch, over Directory.watch: the path's own name, the

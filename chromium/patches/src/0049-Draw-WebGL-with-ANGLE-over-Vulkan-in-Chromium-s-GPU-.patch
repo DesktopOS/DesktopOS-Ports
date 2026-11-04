@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 09:40:57 -0500
-Subject: [PATCH 49/53] Draw WebGL with ANGLE over Vulkan in Chromium's GPU
+Subject: [PATCH 49/54] Draw WebGL with ANGLE over Vulkan in Chromium's GPU
  process on DesktopOS
 
 GL is ANGLE, linked into Chromium, on its Vulkan backend over the
