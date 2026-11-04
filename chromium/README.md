@@ -281,7 +281,7 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([results](#results)) |
 | 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([chrome](../chrome/README.md#results)) |
 | 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [chrome limitations](../chrome/README.md#limitations) name |
-| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)). Viz runs in a GPU process of its own, and WebGL is built over ANGLE's Vulkan backend but has not drawn ([GPU](#4-the-gpu-process-and-acceleration)). The rest not started |
+| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)). Viz runs in a GPU process of its own, and WebGL draws on the laptop's GPU through ANGLE's Vulkan backend ([GPU](#4-the-gpu-process-and-acceleration)). The rest not started |
 
 ## Next steps
 
@@ -368,13 +368,13 @@ region lock, a lazy `MADV_FREE` and large pages.
 Viz draws in software in the GPU process, into the windows the browser process opens and gives it
 channels to, and WebGL draws on the GPU through ANGLE's Vulkan backend, its frames read back for
 Viz ([chrome](../chrome/README.md#how-it-is-ported)). Chromium's GPU process needs OpenGL ES 3.0,
-which ANGLE offers on the laptop's RADV, untried, but not on Venus over UTM's MoltenVK, which lacks
-`VK_EXT_provoking_vertex` ([ANGLE's results](../angle/README.md#results)); so WebGL has not drawn
-yet. Then:
+which ANGLE offers on the laptop's RADV, where WebGL 1 and 2 draw, but not on Venus over UTM's
+MoltenVK, which lacks `VK_EXT_provoking_vertex` ([ANGLE's results](../angle/README.md#results)).
+Then:
 
-- WebGL on the laptop, and a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying it
-  without the laptop: KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE
-  maps ([chrome](../chrome/README.md#results));
+- a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
+  KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE maps
+  ([chrome](../chrome/README.md#results));
 - Skia's GPU backend over Vulkan for compositing and rasterization, from the
   [Mesa port](../../DesktopOS/ports/mesa/README.md), presenting through
   `VK_DESKTOP_window_surface` ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu))

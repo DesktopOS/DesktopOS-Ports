@@ -235,8 +235,12 @@ logging to Chromium's log from a browser started in a Terminal:
   UTM's QEMU), and ANGLE stopped on an assertion in its buffer pool's error path. After two such
   ends the page's contexts were lost; the browser went on.
 
-The bundle has not been run on the laptop, whose RADV is where ANGLE is expected to offer ES 3.0.
-x86_64's bundle was built, against the SDK of `36ca10fcb`, and not run.
+x86_64's bundle, built against the SDK of `36ca10fcb`, ran on the laptop (AMD Picasso, Radeon Vega
+8 graphics, RADV RAVEN) on 2026-11-04, on a production system volume sealed `ddd72c6a7179`: the GPU
+process started on RADV with nothing in the log about it, `chrome://gpu` reported
+WebGL as "Hardware accelerated but at reduced performance", Chromium's words for WebGL drawn on the
+GPU and read back for software compositing, and the spinning cubes of `get.webgl.org` and
+`get.webgl.org/webgl2/` drew. This version's `chrome://gpu` has no line for WebGL 2.
 
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
@@ -436,7 +440,7 @@ checked in a running browser.
 - **The GPU draws only WebGL.** Viz composites and pages rasterize in software, and a WebGL canvas's
   frames are read back from the GPU for that. WebGPU is not built. WebGL needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
-  MoltenVK driver it uses ([GPU](#how-it-is-ported)). It has not been tried on the laptop's RADV.
+  MoltenVK driver it uses ([GPU](#how-it-is-ported)). It runs on the laptop's RADV.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
