@@ -375,9 +375,10 @@ window protocol would add. Then:
 - ANGLE for WebGL and Dawn for WebGPU. Chromium builds both without their Vulkan backends for now;
   the [angle](../angle/README.md) and [dawn](../dawn/README.md) ports build those backends with
   their end-to-end tests, to check Mesa before the GPU process depends on it. Over Venus under UTM
-  on 2026-11-03, most of the tests that ran passed, and each run stopped where the OS's virtio-gpu
-  driver stops answering once the host has lost six Venus contexts
-  ([Dawn's results](../dawn/README.md#results)). RADV has not been tried. Dawn builds none of its
+  on 2026-11-04, both suites ran to the end: 9,536 of Dawn's 10,291 tests passed and 558 were
+  skipped ([Dawn's results](../dawn/README.md#results)), and 1,367 of ANGLE's 1,860 ES 2 tests
+  passed and 260 were skipped, but ANGLE offered no ES 3 context there, which WebGL 2 needs
+  ([ANGLE's results](../angle/README.md#results)). RADV has not been tried. Dawn builds none of its
   Vulkan external memory or semaphore services for DesktopOS, which a GPU process sharing images
   with the compositor would need.
 

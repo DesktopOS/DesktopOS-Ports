@@ -46,35 +46,45 @@ the rest to the launcher's retry pass, which runs them one child at a time.
 
 ## Results
 
-These ran on 2026-11-03 on aarch64, in the UTM machine (UTM 5.0.8, its QEMU `v10.0.12-utm` with
-MoltenVK) on an Apple M4 Mac, in the production images of DesktopOS `e33e8fe8`, with the bundle
+These ran on 2026-11-04 on aarch64, in the UTM machine (UTM 5.0.8, its QEMU `v10.0.12-utm` with
+MoltenVK) on an Apple M4 Mac, in the production images of DesktopOS `a124706ee`, with the bundle
 built against the SDK of `bd4aca5d` (recorded as `bd4aca5d6215-dirty`). Dawn's adapter was
 "Virtio-GPU Venus (Apple M4)", Mesa 26.2.2's Venus.
 
-- **The suite, until the GPU stopped answering.** `./dawn_end2end_tests --backend=vulkan
-  --test-launcher-jobs=2` listed 10,291 tests. 257 ran before the guest's GPU driver stopped
-  answering (below): 243 passed, 8 were skipped by Dawn for features the adapter lacks, 5 crashed
-  and 1 hung. None failed. They cover adapters and devices, bind groups, buffers, buffer mapping
-  and zero initialization, and the first clip-distance tests. The rest did not run.
-- **Crashes.** `BufferViewTest.ArrayLengthFunctions`, `BufferZeroInitTest.ResolveQuerySet` and
-  `ClipDistancesTest.UseClipDistances` with 1 to 4 distances build shaders that MoltenVK cannot
-  compile ("array type 'float[4]' is not assignable" for the clip distances). The host then
-  destroys the test's Venus context, and Venus in the guest aborts the process.
-- **A hang.** `BindGroupTests.MaxBindingsPerBindGroupVisibility_ExternalTexture` runs past the
-  launcher's timeout, also when it runs alone. Why has not been looked into.
-- **The GPU stops answering after the sixth lost context.** In every boot that lost six (the run
-  above, two shorter runs of the crashing tests, one of them without the clip-distance test the
-  others lost sixth, and [ANGLE's run](../angle/README.md#results)), the sixth Venus context the
-  host destroyed left its process waiting, and every later process waited at its first submission,
-  with the host idle. A boot that lost one carried on. The cause, read from the OS's virtio-gpu
-  driver and not confirmed by instrumenting it: the driver holds a control-queue slot for each
-  fenced submission until the host answers it, up to a fixed limit; the host never answers a
-  destroyed context's submissions, so each loss keeps its slots, and the context is never closed
-  either, since closing waits for them. A boot can therefore run tests only until a handful of
-  shaders have failed on the host, so the whole suite cannot run there yet.
+- **The whole suite.** `./dawn_end2end_tests --backend=vulkan --test-launcher-jobs=2
+  --test-launcher-batch-limit=10` ran all 10,291 tests it listed, in 2 hours 50 minutes: 9,536
+  passed, 558 were skipped by Dawn for features the adapter lacks, 81 failed, 99 crashed, 14 timed
+  out and 3 failed on exit. These are the launcher's results after its retry pass, which ran the
+  301 tests that had not passed, or had not run because their batch crashed, again one per
+  process.
+- **Failures.** All 81 read back wrong values: 34 depth and depth-stencil copies
+  (`DepthCopyTests`, `DepthStencilCopyTests`), 24 immediate-data tests, 10 resource-table tests,
+  and 13 sampling, multisampling and depth tests (`TextureSampleCompare2DTest`,
+  `DawnLoadResolveTextureTest`, `FragDepthTests`, `MultisampledSamplingTest`,
+  `MultisampledInterpolationTest`, `ReadWriteStorageTextureTests`, `SubgroupSizeControlTests`).
+  Whether Venus, MoltenVK or Metal gets them wrong has not been looked into.
+- **Crashes.** Every crashed test's process aborted (signal 6): 42 workgroup atomic arrays
+  (`ShaderAtomicTests.WorkgroupAtomicArray`), 21 timestamp-query tests, 13 compute memory-layout
+  tests (`ComputeLayoutMemoryBufferTests`), all 8 `ClipDistancesTest.UseClipDistances`, 8
+  resource-table tests, and 7 others, among them `BufferViewTest.ArrayLengthFunctions` and
+  `BufferZeroInitTest.ResolveQuerySet`. For those two and the clip distances with 1 to 4
+  distances, the host's log on 2026-11-03 showed MoltenVK failing to compile the test's shader
+  ("array type 'float[4]' is not assignable" for the clip distances), after which the host ends
+  the test's Venus context and Venus in the guest aborts the process. This run's host log was not
+  kept, so that the rest crash the same way is assumed.
+- **Timeouts and failures on exit.** 14 tests ran past the launcher's timeout: 5 resource-table
+  tests, 4 `QueueWriteTextureTests.VaryingArrayBytesPerRow`, 3 texture copies,
+  `MultithreadTests.T2BThenMapInParallel` and
+  `BindGroupTests.MaxBindingsPerBindGroupVisibility_ExternalTexture`, which also does when it runs
+  alone. Whether the others hang or are only slow has not been looked into. 3 tests passed or were
+  skipped and their process then aborted in teardown.
+- **Ended contexts.** The host ends a Venus context whose commands it cannot carry out, and on
+  macOS its virglrenderer does not notice that by itself; the OS's UTM launcher makes it notice
+  ([A crashed render worker](../../DesktopOS/tools/utm/README.md#a-crashed-render-worker)), without
+  which every program after about the sixth ended context waits forever at its first submission.
+  This run's 129 aborts, retries included, did not stop it.
 
-A check on 2026-11-03 with the bundle as now built (`--gtest_filter='BasicTests.*:BufferTests.*'`)
-passed all 14 tests. RADV on the laptop and x86_64 in the OS have not been tried.
+RADV on the laptop and x86_64 in the OS have not been tried.
 
 ## How it is ported
 
