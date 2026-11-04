@@ -43,7 +43,7 @@ index 11e7a5d..029e12f 100644
        assert(false)
      }
 diff --git a/gni/angle.gni b/gni/angle.gni
-index 9dddc34..f018991 100644
+index 9dddc34..c9eb462 100644
 --- a/gni/angle.gni
 +++ b/gni/angle.gni
 @@ -24,8 +24,13 @@ declare_args() {
@@ -67,7 +67,7 @@ index 9dddc34..f018991 100644
    if (is_chromeos) {
      angle_vulkan_display_mode = "offscreen"
 -  } else if (is_castos || ozone_platform_headless || is_desktopos) {
-+  } else if (is_castos || ozone_platform_headless) {
++  } else if ((is_castos || ozone_platform_headless) && !is_desktopos) {
      angle_vulkan_display_mode = "headless"
    }
  
