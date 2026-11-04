@@ -32,7 +32,7 @@ renderer linked into the program rather than loaded at run time, with upstream's
 libjpeg-turbo. Upstream's CMake and Makefile choose only SDL, X11 or Win32 for the window, input
 and sound, so the recipe has its own Meson build, and [src](src) replaces that layer:
 
-- [platform.c](src/platform.c) has the engine's hooks: the Vulkan loader, `libvulkan.so.1`,
+- [platform.c](src/platform.c) has the engine's hooks: the Vulkan loader, `libvulkan.so`,
   opened at run time; the window surface; input; the clipboard; and the sound device.
 - [window.cpp](src/window.cpp) runs the window on a thread of its own, translating its input into
   Quake's key numbers and queueing it for the engine's frame, and serves capture and clipboard

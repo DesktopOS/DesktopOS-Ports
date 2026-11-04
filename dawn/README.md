@@ -17,7 +17,7 @@ aarch64 and x86_64.
 
 GN loads only `//third_party/dawn/src/dawn/tests:dawn_end2end_tests` and what it depends on. The
 build is in `build/gclient/chromium/src/out/dawn-<arch>`, with `dawn_enable_vulkan` set, since Dawn
-leaves its Vulkan backend out on DesktopOS by default while Chromium draws in software. It stages
+leaves its Vulkan backend out on DesktopOS by default while Chromium builds no WebGPU. It stages
 `out/<arch>/dawn_end2end_tests`:
 
 ```
@@ -91,7 +91,7 @@ RADV on the laptop and x86_64 in the OS have not been tried.
 The change is one patch to Dawn,
 [src/third_party/dawn](../chromium/patches/src/third_party/dawn). DesktopOS is a POSIX platform of
 its own to Dawn (`DAWN_PLATFORM_IS(DESKTOPOS)`). Its Vulkan backend opens the system's
-`libvulkan.so.1` by name alone, which the Loader resolves in the bundle's `Libraries` and then the
+`libvulkan.so` by name alone, which the Loader resolves in the bundle's `Libraries` and then the
 system's; the module's and the executable's directories are not searched, since the Loader logs
 every path it cannot open. A program's path is its `AT_EXECFN`. SwiftShader and RenderDoc's
 in-process capture, neither of which builds for DesktopOS, are off. The port's

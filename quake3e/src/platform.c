@@ -108,11 +108,11 @@ void VKimp_Init( glconfig_t *config )
 
 	if ( !vulkan_library )
 	{
-		vulkan_library = Sys_LoadLibrary( "libvulkan.so.1" );
+		vulkan_library = Sys_LoadLibrary( "libvulkan.so" );
 		if ( vulkan_library )
 			get_instance_proc_addr = (PFN_vkGetInstanceProcAddr) Sys_LoadFunction( vulkan_library, "vkGetInstanceProcAddr" );
 		if ( !get_instance_proc_addr )
-			Com_Error( ERR_FATAL, "VKimp_Init: could not load the Vulkan loader, libvulkan.so.1" );
+			Com_Error( ERR_FATAL, "VKimp_Init: could not load the Vulkan loader, libvulkan.so" );
 	}
 
 	if ( desktop_window_open( cl_title[0] ? cl_title : window_title, r_fullscreen->integer ) != 0 )

@@ -7,7 +7,7 @@ DesktopOS is a POSIX platform of its own to Dawn. A program's path is
 the AT_EXECFN its auxiliary vector carries, and a module's, the one
 dladdr reports. Chromium draws in software on DesktopOS, so the Vulkan
 backend is built only when dawn_enable_vulkan asks for it, as Dawn's
-end-to-end tests do. It opens the system's libvulkan.so.1 by name
+end-to-end tests do. It opens the system's libvulkan.so by name
 alone, which DesktopOS's loader resolves in the bundle's Libraries and
 then the system's, rather than in the module's and executable's
 directories as well, each of which the loader would log as a path it
@@ -144,7 +144,7 @@ index c7122df07..6a1fa9df0 100644
  
      mInstanceFeatures = {descriptor->requiredFeatures.begin(), descriptor->requiredFeatures.end()};
 diff --git a/src/dawn/native/vulkan/BackendVk.cpp b/src/dawn/native/vulkan/BackendVk.cpp
-index 2f1905056..b77167634 100644
+index 2f1905056..4baf1f137 100644
 --- a/src/dawn/native/vulkan/BackendVk.cpp
 +++ b/src/dawn/native/vulkan/BackendVk.cpp
 @@ -69,6 +69,8 @@ constexpr char kVulkanLibName[] = "vulkan-1.dll";
@@ -152,7 +152,7 @@ index 2f1905056..b77167634 100644
  #elif DAWN_PLATFORM_IS(FUCHSIA)
  constexpr char kVulkanLibName[] = "libvulkan.so";
 +#elif DAWN_PLATFORM_IS(DESKTOPOS)
-+constexpr char kVulkanLibName[] = "libvulkan.so.1";
++constexpr char kVulkanLibName[] = "libvulkan.so";
  #else
  #error "Unimplemented Vulkan backend platform"
  #endif
