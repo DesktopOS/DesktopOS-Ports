@@ -365,9 +365,8 @@ region lock, a lazy `MADV_FREE` and large pages.
 
 ### 4. The GPU process and acceleration
 
-Viz draws in software in the browser process, the only one with a connection to the compositor. A
-GPU process needs one of its own, or a way to present into a window the browser opened, which the
-window protocol would add. Then:
+Viz draws in software in the GPU process, into the windows the browser process opens and gives it
+channels to ([chrome](../chrome/README.md#how-it-is-ported)). Then:
 
 - Skia's GPU backend over Vulkan, from the [Mesa port](../../DesktopOS/ports/mesa/README.md) (RADV
   on the laptop's AMD GPU, Venus under QEMU's virtio-gpu), presenting through
@@ -397,7 +396,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (55, in 12 repositories), the standard library's rules regenerated with
+onto it (62, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not

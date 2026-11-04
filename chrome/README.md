@@ -202,6 +202,16 @@ export of its tree before that commit (recorded as `bd4aca5d6215-dirty`).
 
 x86_64's bundle was built, against the SDK of `047062135`, and not run.
 
+On 2026-11-04 Viz ran in a GPU process of its own, on aarch64 under Hypervisor.framework with 4 GB
+and no window, driven by DesktopOS's `tools/drive.py` at 1280x800 from the launcher, in the
+production images of DesktopOS `98932ba99` with a bundle built against the SDK of `a124706ee`
+(recorded as `a124706eeffa-dirty`). The new tab page, `chrome://gpu`, which reported canvas,
+compositing and rasterization as software only, and `example.com` drew in the window, and the app
+menu and the "Restore pages?" bubble in their popups; `ps` listed eight Chromium processes.
+`chrome://gpucrash` ended the GPU process, which the crash reporter logged as a helper's crash, with
+nothing on the desktop, and the browser started another: `example.com` then loaded and drew, and the
+app menu opened and drew. x86_64's bundle was built, against the SDK of `98932ba99`, and not run.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -246,11 +256,17 @@ where DesktopOS is like it and Linux where it is a Unix:
   top-level window that dismisses its popups is dropped with its release; a press on a menu with
   its submenu open reaches the menu, which closes the submenu itself. A window Chromium asks to be
   translucent, such as a menu with rounded corners, is.
-- **Drawing** is in software. The platform's canvas keeps Viz's frame in a bitmap and copies what
-  changed into the window's buffer, redrawing what a reused buffer lacks from its age and a history
-  of damage. One frame is in flight at a time, acknowledged once the compositor has it. Only the
-  browser process has a connection to the compositor, so Viz runs there: the browser turns on
-  `--in-process-gpu` and `--disable-gpu` for itself.
+- **Drawing** is in software, by Viz in the GPU process: the browser turns on `--disable-gpu` for
+  itself, so the GPU process composites in software, as Chromium's display compositor. The browser
+  process opens every compositor window and gives the GPU process a channel of its own to each
+  (`Window.connect`, [buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)),
+  wrapped in a handle descriptor for Mojo, through an interface the Ozone platform adds to the GPU
+  process. The platform's canvas keeps Viz's frame in a bitmap and copies what changed into a
+  buffer it acquires on that channel, redrawing what a reused buffer lacks from its age and a
+  history of damage. One frame is in flight at a time, acknowledged once the compositor has it. A
+  frame for a window no channel reaches yet, or whose channel has ended, waits for the next one: a
+  GPU process started again after a crash is given a new channel to every open window, and a popup
+  opened again gives one for its new compositor window.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
   the key's character, through Ozone's minimal input method. Super+C, X and V, which the compositor
   sends as editing requests rather than keys, arrive as Control with the key, which is what
@@ -381,8 +397,8 @@ checked in a running browser.
 - **No sandbox.** Every child runs with the browser's authority. Confining renderers is a
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
-- **No GPU.** Viz draws in software in the browser process; there is no GPU process, and WebGL and
-  WebGPU are unavailable.
+- **No GPU.** Viz draws in software, in a GPU process that loads no GPU driver, so WebGL and WebGPU
+  are unavailable.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.

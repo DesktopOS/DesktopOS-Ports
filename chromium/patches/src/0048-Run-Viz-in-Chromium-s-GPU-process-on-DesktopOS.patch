@@ -1,0 +1,1235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 08:58:34 -0500
+Subject: [PATCH 48/48] Run Viz in Chromium's GPU process on DesktopOS
+
+The browser process still opens every compositor window, and gives the
+GPU service a channel of its own to each (Window.connect, wrapped in a
+handle descriptor for Mojo), through a DesktopOSGpuService interface the
+Ozone platform adds to the GPU process. Viz's software canvas copies
+each frame into a buffer it acquires and commits on that channel, so
+Viz runs in the GPU process rather than in the browser's. A frame for a
+window no channel reaches yet, or whose channel ended, waits for the
+next one; a relaunched GPU service is given a new channel to every open
+window, and a popup opened again gives one for its new compositor
+window. With the GPU in the browser process, the browser gives itself
+channels the same way.
+---
+ chrome/app/chrome_main_delegate.cc            |   5 +-
+ ui/ozone/platform/desktopos/BUILD.gn          |  12 +-
+ .../desktopos/desktopos_connection.cc         | 147 ++++------
+ .../platform/desktopos/desktopos_connection.h |  48 ++--
+ .../platform/desktopos/desktopos_gpu_host.cc  |  49 ++++
+ .../platform/desktopos/desktopos_gpu_host.h   |  58 ++++
+ .../desktopos/desktopos_gpu_service.cc        |  51 ++++
+ .../desktopos/desktopos_gpu_service.h         |  40 +++
+ .../platform/desktopos/desktopos_presenter.cc | 268 ++++++++++++++++++
+ .../platform/desktopos/desktopos_presenter.h  | 126 ++++++++
+ .../desktopos/desktopos_surface_factory.cc    |  21 +-
+ ui/ozone/platform/desktopos/mojom/BUILD.gn    |   9 +
+ .../desktopos/mojom/desktopos_gpu.mojom       |  17 ++
+ .../desktopos/ozone_platform_desktopos.cc     |  25 +-
+ 14 files changed, 749 insertions(+), 127 deletions(-)
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_gpu_host.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_gpu_host.h
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_gpu_service.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_gpu_service.h
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_presenter.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_presenter.h
+ create mode 100644 ui/ozone/platform/desktopos/mojom/BUILD.gn
+ create mode 100644 ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom
+
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index b33e8c63f6..2d546edce1 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1181,15 +1181,14 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ #endif
+ 
+ #if BUILDFLAG(IS_DESKTOPOS)
+-  // Viz draws in software, into windows only the browser process's connection
+-  // to the compositor reaches, so it runs in that process.
++  // Viz draws in software, in the GPU process, into the windows the browser
++  // process opens and gives it channels to.
+   {
+     base::CommandLine* browser_command_line =
+         base::CommandLine::ForCurrentProcess();
+     if (browser_command_line->GetSwitchValueASCII(switches::kProcessType)
+             .empty()) {
+       browser_command_line->AppendSwitch(switches::kDisableGpu);
+-      browser_command_line->AppendSwitch(switches::kInProcessGPU);
+     }
+   }
+ #endif  // BUILDFLAG(IS_DESKTOPOS)
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index 7819733e0c..9dd84a037f 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -7,7 +7,8 @@ assert(is_desktopos)
+ visibility = [ "//ui/ozone/*" ]
+ 
+ # Windows, input and software output through the DesktopOS compositor, by way
+-# of its window library.
++# of its window library. The browser process opens the windows and the GPU
++# process presents into them, over channels the browser gives it.
+ source_set("desktopos") {
+   sources = [
+     "client_native_pixmap_factory_desktopos.cc",
+@@ -16,6 +17,12 @@ source_set("desktopos") {
+     "desktopos_clipboard.h",
+     "desktopos_connection.cc",
+     "desktopos_connection.h",
++    "desktopos_gpu_host.cc",
++    "desktopos_gpu_host.h",
++    "desktopos_gpu_service.cc",
++    "desktopos_gpu_service.h",
++    "desktopos_presenter.cc",
++    "desktopos_presenter.h",
+     "desktopos_screen.cc",
+     "desktopos_screen.h",
+     "desktopos_surface_factory.cc",
+@@ -30,6 +37,8 @@ source_set("desktopos") {
+ 
+   deps = [
+     "//base",
++    "//mojo/public/cpp/bindings",
++    "//mojo/public/cpp/platform",
+     "//skia",
+     "//ui/base",
+     "//ui/base/clipboard:clipboard_types",
+@@ -45,6 +54,7 @@ source_set("desktopos") {
+     "//ui/gfx/geometry",
+     "//ui/ozone:ozone_base",
+     "//ui/ozone/common",
++    "//ui/ozone/platform/desktopos/mojom",
+     "//ui/platform_window",
+   ]
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 41f86d9148..192c4466fd 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -4,18 +4,20 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ 
++#include <base/files.h>
+ #include <base/registry.h>
++#include <base/system/object.h>
+ #include <open.rpc.h>
+ 
+-#include <algorithm>
+ #include <coroutine>
+-#include <cstring>
+ #include <thread>
+ #include <utility>
+ 
++#include "base/files/scoped_file.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/threading/platform_thread.h"
++#include "ui/ozone/platform/desktopos/desktopos_gpu_host.h"
+ #include "ui/ozone/platform/desktopos/desktopos_window.h"
+ 
+ namespace ui {
+@@ -32,15 +34,28 @@ struct Yield {
+   void await_resume() const noexcept {}
+ };
+ 
+-// How many commits' damage a window remembers. The window library alternates
+-// between two buffers, so a reused buffer is usually two commits old.
+-constexpr size_t kHistory = 4;
+-
+ // How many times Close lets the window's coroutines run before giving up on
+ // them. Stopping a window queues each of its pending calls, so they finish
+ // within a few turns; one that does not is left with the window unclosed.
+ constexpr int kMostTurnsToFinish = 1000;
+ 
++// A descriptor holding `channel`, which it takes, for Mojo to pass to another
++// process; invalid on failure.
++base::ScopedFD WrapChannel(desktop::base::Channel channel) {
++  const auto* files = desktop::base::fileOperations();
++  desktop::ObjectInfo info{};
++  if (!files || !files->wrapHandle ||
++      desktop::base::objectInfo(channel.handle(), &info) !=
++          desktop::SystemCallError::kSuccess) {
++    return base::ScopedFD();
++  }
++  int descriptor = -1;
++  if (files->wrapHandle(channel.release(), info.rights, &descriptor)) {
++    return base::ScopedFD();
++  }
++  return base::ScopedFD(descriptor);
++}
++
+ }  // namespace
+ 
+ // static
+@@ -81,6 +96,18 @@ DesktopOSWindowConnection* DesktopOSConnection::Conduit() {
+   return conduit;
+ }
+ 
++void DesktopOSConnection::GpuLaunched(
++    uint32_t launch,
++    scoped_refptr<base::SequencedTaskRunner> host_runner,
++    base::WeakPtr<DesktopOSGpuHost> host) {
++  gpu_launch_ = launch;
++  gpu_host_runner_ = std::move(host_runner);
++  gpu_host_ = std::move(host);
++  for (const auto& [widget, window] : windows_) {
++    window->ShareWithGpu();
++  }
++}
++
+ // static
+ void DesktopOSWindowConnection::Open(
+     gfx::AcceleratedWidget widget,
+@@ -209,13 +236,37 @@ void DesktopOSWindowConnection::SetCursorImage(std::vector<uint32_t> pixels,
+       }(this, std::move(pixels), width, height, hotspot_x, hotspot_y, scale));
+ }
+ 
+-void DesktopOSWindowConnection::Present(Presentation presentation) {
+-  if (stopping_ || !open_) {
+-    std::move(presentation.done).Run(false);
++void DesktopOSWindowConnection::ShareWithGpu() {
++  const uint32_t launch = DesktopOSConnection::Get().gpu_launch_;
++  if (stopping_ || !open_ || launch == 0 || shared_launch_ == launch) {
+     return;
+   }
++  shared_launch_ = launch;
+   ++running_;
+-  DesktopOSConnection::Get().executor().spawn(Commit(std::move(presentation)));
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         uint32_t launch) -> desktop::base::Task {
++        desktop::base::Channel channel = co_await self->window_.connect();
++        if (!self->stopping_) {
++          base::ScopedFD descriptor;
++          if (channel.valid()) {
++            descriptor = WrapChannel(std::move(channel));
++          }
++          if (!descriptor.is_valid()) {
++            LOG(ERROR) << "Could not connect a DesktopOS window for the GPU "
++                          "service.";
++          } else {
++            auto& connection = DesktopOSConnection::Get();
++            connection.gpu_host_runner_->PostTask(
++                FROM_HERE,
++                base::BindOnce(&DesktopOSGpuHost::Attach, connection.gpu_host_,
++                               launch, self->widget_,
++                               self->window_.translucent(),
++                               std::move(descriptor)));
++          }
++        }
++        --self->running_;
++      }(this, launch));
+ }
+ 
+ void DesktopOSWindowConnection::WriteClipboard(
+@@ -395,6 +446,7 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+     } else {
+       open_ = true;
+       Configured();
++      ShareWithGpu();
+       ++running_;
+       DesktopOSConnection::Get().executor().spawn(ReadInput());
+       ++running_;
+@@ -445,81 +497,6 @@ desktop::base::Task DesktopOSWindowConnection::FollowConfiguration() {
+   --running_;
+ }
+ 
+-desktop::base::Task DesktopOSWindowConnection::Commit(
+-    Presentation presentation) {
+-  bool presented = false;
+-  desktop::window::Frame frame = co_await window_.acquire();
+-  if (!stopping_ && !frame.valid()) {
+-    LOG(ERROR) << "Could not acquire a DesktopOS window buffer.";
+-  } else if (!stopping_) {
+-    const desktop::window::Surface surface = frame.surface();
+-    const uint32_t generation = frame.configuration().generation;
+-    const gfx::Rect bounds(surface.width, surface.height);
+-    const SkBitmap& pixels = presentation.pixels;
+-    const gfx::Rect drawn(pixels.width(), pixels.height());
+-
+-    // The image differs from the last one presented where Viz drew, or
+-    // everywhere for a new configuration.
+-    const bool reconfigured = history_.empty() || generation != generation_;
+-    gfx::Rect damage = reconfigured ? bounds : presentation.damage;
+-    damage.Intersect(bounds);
+-
+-    // What the buffer lacks: the damage, and what the commits since it was
+-    // last presented changed, or everything if its contents are unknown.
+-    gfx::Rect stale = damage;
+-    const uint32_t age = frame.age();
+-    if (age == 0 || reconfigured || age - 1 > history_.size()) {
+-      stale = bounds;
+-    } else {
+-      for (size_t i = history_.size() - (age - 1); i < history_.size(); ++i) {
+-        stale.Union(history_[i]);
+-      }
+-    }
+-    stale.Intersect(bounds);
+-
+-    // Viz's canvas and the buffer differ in size while a resize is on its
+-    // way; what Viz has not drawn is left white.
+-    for (int y = stale.y(); y < stale.bottom(); ++y) {
+-      uint32_t* row = surface.rowAt(y);
+-      int x = stale.x();
+-      if (y < drawn.height() && x < drawn.width()) {
+-        const int end = std::min(stale.right(), drawn.width());
+-        std::memcpy(row + x, pixels.getAddr32(x, y),
+-                    static_cast<size_t>(end - x) * sizeof(uint32_t));
+-        x = end;
+-      }
+-      for (; x < stale.right(); ++x) {
+-        row[x] = 0xffffffff;
+-      }
+-    }
+-
+-    const desktop::window::Rectangle rectangle{
+-        static_cast<uint32_t>(damage.x()), static_cast<uint32_t>(damage.y()),
+-        static_cast<uint32_t>(damage.width()),
+-        static_cast<uint32_t>(damage.height())};
+-    const desktop::window::CommitResult result =
+-        co_await window_.commit(std::move(frame), &rectangle, 1);
+-    if (result == desktop::window::CommitResult::kPresented) {
+-      presented = true;
+-      generation_ = generation;
+-      history_.push_back(damage);
+-      if (history_.size() > kHistory) {
+-        history_.pop_front();
+-      }
+-    } else {
+-      // The next frame redraws everything: for a configuration the watch
+-      // brings, or after a commit the compositor did not take.
+-      history_.clear();
+-      if (result == desktop::window::CommitResult::kFailed && !stopping_) {
+-        LOG(ERROR) << "A DesktopOS window commit failed.";
+-        Lost();
+-      }
+-    }
+-  }
+-  std::move(presentation.done).Run(presented);
+-  --running_;
+-}
+-
+ void DesktopOSWindowConnection::Configured() {
+   const gfx::Point origin(granted_.x, granted_.y);
+   ui_runner_->PostTask(
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 125affc80a..9de13a2749 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -11,7 +11,6 @@
+ 
+ #include <coroutine>
+ #include <cstdint>
+-#include <deque>
+ #include <functional>
+ #include <map>
+ #include <memory>
+@@ -24,13 +23,12 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/no_destructor.h"
+ #include "base/task/sequenced_task_runner.h"
+-#include "third_party/skia/include/core/SkBitmap.h"
+-#include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/platform_window/extensions/desktopos_extension.h"
+ 
+ namespace ui {
+ 
++class DesktopOSGpuHost;
+ class DesktopOSWindow;
+ class DesktopOSWindowConnection;
+ 
+@@ -38,7 +36,9 @@ class DesktopOSWindowConnection;
+ // running the OS's coroutine executor, which owns every compositor window this
+ // process opens (desktop::window::Window belongs to one executor thread).
+ // Chromium's threads hand it work with Post; it hands results back by posting
+-// to their task runners. Made on first use and never destroyed.
++// to their task runners. Made on first use and never destroyed. In the GPU
++// process it opens no windows, and runs the presenters that commit Viz's
++// frames into the browser's (DesktopOSPresenters).
+ class DesktopOSConnection {
+  public:
+   static DesktopOSConnection& Get();
+@@ -59,6 +59,12 @@ class DesktopOSConnection {
+   // windows can: a tiled one if there is one. Null with none open.
+   DesktopOSWindowConnection* Conduit();
+ 
++  // A GPU service was launched, the `launch`th: every open window, and each
++  // opened from now on, gives it a channel through `host`.
++  void GpuLaunched(uint32_t launch,
++                   scoped_refptr<base::SequencedTaskRunner> host_runner,
++                   base::WeakPtr<DesktopOSGpuHost> host);
++
+  private:
+   friend class base::NoDestructor<DesktopOSConnection>;
+   friend class DesktopOSWindowConnection;
+@@ -68,12 +74,18 @@ class DesktopOSConnection {
+ 
+   desktop::base::Executor executor_;
+   std::map<gfx::AcceleratedWidget, DesktopOSWindowConnection*> windows_;
++  // The latest GPU service launched, 0 before any, and the host to give it
++  // windows' channels through.
++  uint32_t gpu_launch_ = 0;
++  scoped_refptr<base::SequencedTaskRunner> gpu_host_runner_;
++  base::WeakPtr<DesktopOSGpuHost> gpu_host_;
+ };
+ 
+ // One compositor window, on the executor thread. DesktopOSWindow makes it on
+ // the UI thread's behalf and gets its configuration and input back on that
+-// thread; the software canvas presents Viz's frames through it from the Viz
+-// thread. Lives from Open until Close has drained its coroutines.
++// thread. Viz's frames reach it through another channel to the window, which
++// it gives the GPU service (ShareWithGpu). Lives from Open until Close has
++// drained its coroutines.
+ //
+ // What it posts to the UI thread carries the serial it was opened with, so a
+ // window that has reopened its popup ignores what the closed one sent late.
+@@ -93,16 +105,6 @@ class DesktopOSWindowConnection {
+         desktop::window::PopupPlacement::kBelow;
+   };
+ 
+-  // A frame Viz drew: its pixels, which the canvas does not touch again until
+-  // `done` runs, and the pixels Viz changed since the frame before.
+-  struct Presentation {
+-    SkBitmap pixels;
+-    gfx::Rect damage;
+-    // Runs on the executor thread once the frame is in a window buffer, or is
+-    // dropped, with whether it was presented.
+-    base::OnceCallback<void(bool)> done;
+-  };
+-
+   // Opens a tiled window, or with `popup` an anchored popup, translucent or
+   // opaque. Its configuration, input and closing reach `window` on
+   // `ui_runner`.
+@@ -137,9 +139,9 @@ class DesktopOSWindowConnection {
+                       uint32_t hotspot_y,
+                       uint32_t scale);
+ 
+-  // Copies a frame into a window buffer and commits it. One at a time: the
+-  // canvas waits for `done` before presenting again.
+-  void Present(Presentation presentation);
++  // Gives the latest GPU service launched a channel to this window, for Viz
++  // to present on, unless it has one.
++  void ShareWithGpu();
+ 
+   // The session's clipboard, through this window (the OS checkout's
+   // services/windows.md, Clipboard): writes `items`, reads one format, or
+@@ -188,7 +190,6 @@ class DesktopOSWindowConnection {
+   void Answered();
+   desktop::base::Task ReadInput();
+   desktop::base::Task FollowConfiguration();
+-  desktop::base::Task Commit(Presentation presentation);
+   desktop::base::Task Choose(
+       DesktopOSExtension::FileRequest request,
+       base::OnceCallback<void(std::optional<std::string>)> done);
+@@ -218,11 +219,8 @@ class DesktopOSWindowConnection {
+   // Coroutines of this window that have not finished; Close waits for none.
+   int running_ = 0;
+ 
+-  // The damage of each commit presented, latest last, for redrawing what a
+-  // reused buffer lacks.
+-  std::deque<gfx::Rect> history_;
+-  // The configuration generation of the last commit.
+-  uint32_t generation_ = 0;
++  // The GPU service launch this window last gave a channel to.
++  uint32_t shared_launch_ = 0;
+ 
+   // While a file dialog is shown or on its way: whether it was canceled, and
+   // the connection to the Open service drawing it, closing which closes it.
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_host.cc b/ui/ozone/platform/desktopos/desktopos_gpu_host.cc
+new file mode 100644
+index 0000000000..8fe18e05d5
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_host.cc
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_gpu_host.h"
++
++#include <utility>
++
++#include "base/task/sequenced_task_runner.h"
++#include "mojo/public/cpp/platform/platform_handle.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++
++namespace ui {
++
++DesktopOSGpuHost::DesktopOSGpuHost() = default;
++
++DesktopOSGpuHost::~DesktopOSGpuHost() = default;
++
++void DesktopOSGpuHost::Attach(uint32_t launch,
++                              gfx::AcceleratedWidget widget,
++                              bool translucent,
++                              base::ScopedFD descriptor) {
++  if (launch != launch_ || !gpu_.is_bound()) {
++    return;
++  }
++  gpu_->AttachWindow(widget, translucent,
++                     mojo::PlatformHandle(std::move(descriptor)));
++}
++
++void DesktopOSGpuHost::OnChannelDestroyed(int host_id) {}
++
++void DesktopOSGpuHost::OnGpuServiceLaunched(
++    int host_id,
++    GpuHostBindInterfaceCallback binder,
++    GpuHostTerminateCallback terminate_callback) {
++  // A relaunched service's predecessor is gone, and the channels it had with
++  // it.
++  gpu_.reset();
++  binder.Run(mojom::DesktopOSGpuService::Name_,
++             gpu_.BindNewPipeAndPassReceiver().PassPipe());
++  const uint32_t launch = ++launch_;
++  DesktopOSConnection::Get().Post(
++      [launch, runner = base::SequencedTaskRunner::GetCurrentDefault(),
++       host = weak_factory_.GetWeakPtr()] {
++        DesktopOSConnection::Get().GpuLaunched(launch, runner, host);
++      });
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_host.h b/ui/ozone/platform/desktopos/desktopos_gpu_host.h
+new file mode 100644
+index 0000000000..2ddf8cff1e
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_host.h
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_GPU_HOST_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_GPU_HOST_H_
++
++#include <cstdint>
++
++#include "base/files/scoped_file.h"
++#include "base/memory/weak_ptr.h"
++#include "mojo/public/cpp/bindings/remote.h"
++#include "ui/gfx/native_ui_types.h"
++#include "ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom.h"
++#include "ui/ozone/public/gpu_platform_support_host.h"
++
++namespace ui {
++
++// The browser process's side of the GPU service, on the UI thread. Each time
++// a GPU service is launched, in its own process or in this one, every open
++// window gives it a channel of its own to the compositor window
++// (DesktopOSWindowConnection::ShareWithGpu), on which Viz presents, and so
++// does each window opened later. Only the browser connects to the compositor,
++// so the GPU process draws only into the windows the browser opens.
++class DesktopOSGpuHost : public GpuPlatformSupportHost {
++ public:
++  DesktopOSGpuHost();
++
++  DesktopOSGpuHost(const DesktopOSGpuHost&) = delete;
++  DesktopOSGpuHost& operator=(const DesktopOSGpuHost&) = delete;
++
++  ~DesktopOSGpuHost() override;
++
++  // Gives the GPU service of launch `launch` the channel `descriptor` holds,
++  // to `widget`'s window, unless another has been launched since.
++  void Attach(uint32_t launch,
++              gfx::AcceleratedWidget widget,
++              bool translucent,
++              base::ScopedFD descriptor);
++
++  // GpuPlatformSupportHost:
++  void OnChannelDestroyed(int host_id) override;
++  void OnGpuServiceLaunched(
++      int host_id,
++      GpuHostBindInterfaceCallback binder,
++      GpuHostTerminateCallback terminate_callback) override;
++
++ private:
++  mojo::Remote<mojom::DesktopOSGpuService> gpu_;
++  // How many GPU services have been launched; the latest's number.
++  uint32_t launch_ = 0;
++
++  base::WeakPtrFactory<DesktopOSGpuHost> weak_factory_{this};
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_GPU_HOST_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_service.cc b/ui/ozone/platform/desktopos/desktopos_gpu_service.cc
+new file mode 100644
+index 0000000000..6164975ea3
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_service.cc
+@@ -0,0 +1,51 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_gpu_service.h"
++
++#include <base/channel.h>
++#include <base/files.h>
++
++#include <utility>
++
++#include "base/files/scoped_file.h"
++#include "base/logging.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/platform/desktopos/desktopos_presenter.h"
++
++namespace ui {
++
++DesktopOSGpuService::DesktopOSGpuService() = default;
++
++DesktopOSGpuService::~DesktopOSGpuService() = default;
++
++void DesktopOSGpuService::Bind(
++    mojo::PendingReceiver<mojom::DesktopOSGpuService> receiver) {
++  receivers_.Add(this, std::move(receiver));
++}
++
++void DesktopOSGpuService::AttachWindow(uint32_t widget,
++                                       bool translucent,
++                                       mojo::PlatformHandle channel) {
++  // The descriptor holds the channel; the handle read from it is this
++  // process's own, and closing the descriptor leaves it open.
++  base::ScopedFD descriptor = channel.TakeFD();
++  const auto* files = desktop::base::fileOperations();
++  desktop::Handle held;
++  desktop::HandleRights rights;
++  if (!descriptor.is_valid() || !files || !files->readHandle ||
++      files->readHandle(descriptor.get(), &held, &rights)) {
++    LOG(ERROR) << "A DesktopOS window channel from the browser could not be "
++                  "read.";
++    return;
++  }
++  DesktopOSConnection::Get().Post([widget, translucent, held] {
++    DesktopOSPresenters::Get().Attach(
++        widget, translucent,
++        desktop::base::Channel(
++            desktop::ChannelHandle(static_cast<uint64_t>(held))));
++  });
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_service.h b/ui/ozone/platform/desktopos/desktopos_gpu_service.h
+new file mode 100644
+index 0000000000..63ac4b8e86
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_service.h
+@@ -0,0 +1,40 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_GPU_SERVICE_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_GPU_SERVICE_H_
++
++#include "mojo/public/cpp/bindings/pending_receiver.h"
++#include "mojo/public/cpp/bindings/receiver_set.h"
++#include "mojo/public/cpp/platform/platform_handle.h"
++#include "ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom.h"
++
++namespace ui {
++
++// The GPU process's end of DesktopOSGpuHost: takes the channels to the
++// browser's windows, for Viz's frames (DesktopOSPresenters). Lives on the
++// thread the GPU service binds it on.
++class DesktopOSGpuService : public mojom::DesktopOSGpuService {
++ public:
++  DesktopOSGpuService();
++
++  DesktopOSGpuService(const DesktopOSGpuService&) = delete;
++  DesktopOSGpuService& operator=(const DesktopOSGpuService&) = delete;
++
++  ~DesktopOSGpuService() override;
++
++  void Bind(mojo::PendingReceiver<mojom::DesktopOSGpuService> receiver);
++
++  // mojom::DesktopOSGpuService:
++  void AttachWindow(uint32_t widget,
++                    bool translucent,
++                    mojo::PlatformHandle channel) override;
++
++ private:
++  mojo::ReceiverSet<mojom::DesktopOSGpuService> receivers_;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_GPU_SERVICE_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.cc b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+new file mode 100644
+index 0000000000..c26658d1c1
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+@@ -0,0 +1,268 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_presenter.h"
++
++#include <algorithm>
++#include <coroutine>
++#include <cstring>
++#include <utility>
++
++#include "base/logging.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++
++namespace ui {
++
++namespace {
++
++// Resumes the awaiting coroutine after every coroutine already ready on the
++// executor, such as those a stopped window's calls queued.
++struct Yield {
++  bool await_ready() const noexcept { return false; }
++  void await_suspend(std::coroutine_handle<> handle) {
++    DesktopOSConnection::Get().executor().ready(handle);
++  }
++  void await_resume() const noexcept {}
++};
++
++// How many commits' damage a window remembers. The window library alternates
++// between two buffers, so a reused buffer is usually two commits old.
++constexpr size_t kHistory = 4;
++
++// How many times Close lets the presenter's coroutines run before giving up on
++// them, as for a window (DesktopOSWindowConnection).
++constexpr int kMostTurnsToFinish = 1000;
++
++}  // namespace
++
++// static
++DesktopOSPresenters& DesktopOSPresenters::Get() {
++  static base::NoDestructor<DesktopOSPresenters> presenters;
++  return *presenters;
++}
++
++DesktopOSPresenters::DesktopOSPresenters() = default;
++
++void DesktopOSPresenters::Attach(gfx::AcceleratedWidget widget,
++                                 bool translucent,
++                                 desktop::base::Channel channel) {
++  // A frame the replaced presenter was committing comes back through Requeue.
++  if (auto found = presenters_.find(widget); found != presenters_.end()) {
++    DesktopOSPresenter* replaced = found->second;
++    presenters_.erase(found);
++    replaced->Close();
++  }
++  auto* presenter = new DesktopOSPresenter(widget, translucent);
++  presenters_[widget] = presenter;
++  presenter->Start(std::move(channel));
++}
++
++void DesktopOSPresenters::Present(gfx::AcceleratedWidget widget,
++                                  DesktopOSPresentation presentation) {
++  auto found = presenters_.find(widget);
++  if (found != presenters_.end() && found->second->ready()) {
++    found->second->Present(std::move(presentation));
++    return;
++  }
++  // The canvas presents one frame at a time, so none is waiting already.
++  if (auto waiting = waiting_.find(widget); waiting != waiting_.end()) {
++    std::move(waiting->second.done).Run(false);
++    waiting_.erase(waiting);
++  }
++  waiting_.emplace(widget, std::move(presentation));
++}
++
++void DesktopOSPresenters::Forget(gfx::AcceleratedWidget widget) {
++  waiting_.erase(widget);
++}
++
++void DesktopOSPresenters::Ready(DesktopOSPresenter* presenter) {
++  auto found = presenters_.find(presenter->widget());
++  if (found == presenters_.end() || found->second != presenter) {
++    return;
++  }
++  if (auto waiting = waiting_.find(presenter->widget());
++      waiting != waiting_.end()) {
++    DesktopOSPresentation presentation = std::move(waiting->second);
++    waiting_.erase(waiting);
++    presenter->Present(std::move(presentation));
++  }
++}
++
++void DesktopOSPresenters::Ended(DesktopOSPresenter* presenter) {
++  auto found = presenters_.find(presenter->widget());
++  if (found != presenters_.end() && found->second == presenter) {
++    presenters_.erase(found);
++  }
++  presenter->Close();
++}
++
++void DesktopOSPresenters::Requeue(gfx::AcceleratedWidget widget,
++                                  DesktopOSPresentation presentation) {
++  Present(widget, std::move(presentation));
++}
++
++DesktopOSPresenter::DesktopOSPresenter(gfx::AcceleratedWidget widget,
++                                       bool translucent)
++    : widget_(widget), window_(DesktopOSConnection::Get().executor()) {
++  window_.setTranslucent(translucent);
++}
++
++DesktopOSPresenter::~DesktopOSPresenter() = default;
++
++void DesktopOSPresenter::Start(desktop::base::Channel channel) {
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(Run(std::move(channel)));
++}
++
++void DesktopOSPresenter::Close() {
++  if (stopping_) {
++    return;
++  }
++  stopping_ = true;
++  window_.stop();
++  DesktopOSConnection::Get().executor().spawn(Finish());
++}
++
++desktop::base::Task DesktopOSPresenter::Finish() {
++  for (int turn = 0; running_ > 0; ++turn) {
++    if (turn == kMostTurnsToFinish) {
++      LOG(ERROR) << "A DesktopOS window channel's calls did not finish; "
++                    "leaving it open.";
++      co_return;
++    }
++    co_await Yield();
++  }
++  window_.close();
++  delete this;
++}
++
++void DesktopOSPresenter::Lost() {
++  if (std::exchange(lost_, true)) {
++    return;
++  }
++  DesktopOSPresenters::Get().Ended(this);
++}
++
++void DesktopOSPresenter::Present(DesktopOSPresentation presentation) {
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(Commit(std::move(presentation)));
++}
++
++desktop::base::Task DesktopOSPresenter::Run(desktop::base::Channel channel) {
++  // Configuration comes with the channel: the window's size, scale and
++  // generation, shared with the browser's own channel to it.
++  const bool attached = co_await window_.attach(std::move(channel));
++  if (!stopping_) {
++    if (!attached) {
++      LOG(ERROR) << "Could not attach a DesktopOS window channel.";
++      Lost();
++    } else {
++      attached_ = true;
++      DesktopOSPresenters::Get().Ready(this);
++      // Follows the configuration, which a commit carries the generation of.
++      // The window ends this channel when it closes, which ends the watch.
++      while (!stopping_) {
++        if (!co_await window_.reconfigured()) {
++          if (!stopping_) {
++            Lost();
++          }
++          break;
++        }
++      }
++    }
++  }
++  --running_;
++}
++
++desktop::base::Task DesktopOSPresenter::Commit(
++    DesktopOSPresentation presentation) {
++  desktop::window::Frame frame = co_await window_.acquire();
++  if (!frame.valid()) {
++    if (stopping_ || !window_.valid()) {
++      // The next channel to the window presents it.
++      DesktopOSPresenters::Get().Requeue(widget_, std::move(presentation));
++    } else {
++      LOG(ERROR) << "Could not acquire a DesktopOS window buffer.";
++      std::move(presentation.done).Run(false);
++    }
++    --running_;
++    co_return;
++  }
++
++  const desktop::window::Surface surface = frame.surface();
++  const uint32_t generation = frame.configuration().generation;
++  const gfx::Rect bounds(surface.width, surface.height);
++  const SkBitmap& pixels = presentation.pixels;
++  const gfx::Rect drawn(pixels.width(), pixels.height());
++
++  // The image differs from the last one presented where Viz drew, or
++  // everywhere for a new configuration.
++  const bool reconfigured = history_.empty() || generation != generation_;
++  gfx::Rect damage = reconfigured ? bounds : presentation.damage;
++  damage.Intersect(bounds);
++
++  // What the buffer lacks: the damage, and what the commits since it was last
++  // presented changed, or everything if its contents are unknown.
++  gfx::Rect stale = damage;
++  const uint32_t age = frame.age();
++  if (age == 0 || reconfigured || age - 1 > history_.size()) {
++    stale = bounds;
++  } else {
++    for (size_t i = history_.size() - (age - 1); i < history_.size(); ++i) {
++      stale.Union(history_[i]);
++    }
++  }
++  stale.Intersect(bounds);
++
++  // Viz's canvas and the buffer differ in size while a resize is on its way;
++  // what Viz has not drawn is left white.
++  for (int y = stale.y(); y < stale.bottom(); ++y) {
++    uint32_t* row = surface.rowAt(y);
++    int x = stale.x();
++    if (y < drawn.height() && x < drawn.width()) {
++      const int end = std::min(stale.right(), drawn.width());
++      std::memcpy(row + x, pixels.getAddr32(x, y),
++                  static_cast<size_t>(end - x) * sizeof(uint32_t));
++      x = end;
++    }
++    for (; x < stale.right(); ++x) {
++      row[x] = 0xffffffff;
++    }
++  }
++
++  const desktop::window::Rectangle rectangle{
++      static_cast<uint32_t>(damage.x()), static_cast<uint32_t>(damage.y()),
++      static_cast<uint32_t>(damage.width()),
++      static_cast<uint32_t>(damage.height())};
++  const desktop::window::CommitResult result =
++      co_await window_.commit(std::move(frame), &rectangle, 1);
++  if (result == desktop::window::CommitResult::kPresented) {
++    generation_ = generation;
++    history_.push_back(damage);
++    if (history_.size() > kHistory) {
++      history_.pop_front();
++    }
++    std::move(presentation.done).Run(true);
++  } else if (result == desktop::window::CommitResult::kReconfigured &&
++             !stopping_) {
++    // The next frame, for the configuration the watch brings, redraws
++    // everything.
++    history_.clear();
++    std::move(presentation.done).Run(false);
++  } else {
++    // The window's channel ended, or the compositor did not take the commit,
++    // which leaves it unknown which buffers it holds: the frame waits for the
++    // next channel to the window.
++    history_.clear();
++    if (!stopping_) {
++      LOG(ERROR) << "A DesktopOS window commit failed.";
++    }
++    Lost();
++    DesktopOSPresenters::Get().Requeue(widget_, std::move(presentation));
++  }
++  --running_;
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.h b/ui/ozone/platform/desktopos/desktopos_presenter.h
+new file mode 100644
+index 0000000000..74f5a8d1e3
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.h
+@@ -0,0 +1,126 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_PRESENTER_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_PRESENTER_H_
++
++#include <base/channel.h>
++#include <base/executor.h>
++#include <window/window.h>
++
++#include <cstdint>
++#include <deque>
++#include <map>
++
++#include "base/functional/callback.h"
++#include "base/no_destructor.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/native_ui_types.h"
++
++namespace ui {
++
++class DesktopOSPresenter;
++
++// A frame Viz drew: its pixels, which the canvas does not touch again until
++// `done` runs, and the pixels Viz changed since the frame before.
++struct DesktopOSPresentation {
++  SkBitmap pixels;
++  gfx::Rect damage;
++  // Runs on the executor thread once the frame is in a window buffer, or is
++  // dropped, with whether it was presented.
++  base::OnceCallback<void(bool)> done;
++};
++
++// Where Viz's frames go in this process, on the connection's executor thread
++// (DesktopOSConnection). The browser process opens the windows, and gives the
++// process Viz runs in, the GPU process, a channel to each of them
++// (DesktopOSGpuHost), on which a DesktopOSPresenter commits its frames. With
++// the GPU in the browser process, the browser gives itself channels the same
++// way. A frame for a window no channel reaches yet, or whose channel ended,
++// waits for the next one, since Viz draws nothing more until it is answered.
++class DesktopOSPresenters {
++ public:
++  static DesktopOSPresenters& Get();
++
++  DesktopOSPresenters(const DesktopOSPresenters&) = delete;
++  DesktopOSPresenters& operator=(const DesktopOSPresenters&) = delete;
++
++  // Presents `widget`'s frames through `channel` from now on.
++  void Attach(gfx::AcceleratedWidget widget,
++              bool translucent,
++              desktop::base::Channel channel);
++  // Commits a frame of `widget`, now or once a channel reaches it.
++  void Present(gfx::AcceleratedWidget widget,
++               DesktopOSPresentation presentation);
++  // Drops the frame waiting for `widget`, whose canvas has gone.
++  void Forget(gfx::AcceleratedWidget widget);
++
++ private:
++  friend class base::NoDestructor<DesktopOSPresenters>;
++  friend class DesktopOSPresenter;
++
++  DesktopOSPresenters();
++  ~DesktopOSPresenters() = delete;
++
++  // `presenter` attached its window and takes frames.
++  void Ready(DesktopOSPresenter* presenter);
++  // `presenter` can present no more, and gives back the frame it had, if any.
++  void Ended(DesktopOSPresenter* presenter);
++  void Requeue(gfx::AcceleratedWidget widget,
++               DesktopOSPresentation presentation);
++
++  std::map<gfx::AcceleratedWidget, DesktopOSPresenter*> presenters_;
++  std::map<gfx::AcceleratedWidget, DesktopOSPresentation> waiting_;
++};
++
++// One window's frames, committed through a channel to it. Lives from Attach
++// until the channel ends, or another replaces it, and its coroutines finish.
++class DesktopOSPresenter {
++ public:
++  DesktopOSPresenter(gfx::AcceleratedWidget widget, bool translucent);
++
++  DesktopOSPresenter(const DesktopOSPresenter&) = delete;
++  DesktopOSPresenter& operator=(const DesktopOSPresenter&) = delete;
++
++  void Start(desktop::base::Channel channel);
++  // Stops the window, closes it once its coroutines have finished, and
++  // destroys this.
++  void Close();
++
++  // Copies a frame into a window buffer and commits it. One at a time.
++  void Present(DesktopOSPresentation presentation);
++
++  gfx::AcceleratedWidget widget() const { return widget_; }
++  // Whether frames can be given to Present.
++  bool ready() const { return attached_ && !stopping_; }
++
++ private:
++  ~DesktopOSPresenter();
++
++  desktop::base::Task Run(desktop::base::Channel channel);
++  desktop::base::Task Commit(DesktopOSPresentation presentation);
++  desktop::base::Task Finish();
++  // The channel cannot be used: tells the registry, once.
++  void Lost();
++
++  const gfx::AcceleratedWidget widget_;
++  desktop::window::Window window_;
++  bool attached_ = false;
++  bool stopping_ = false;
++  bool lost_ = false;
++  // Coroutines of this presenter that have not finished; Close waits for
++  // none.
++  int running_ = 0;
++
++  // The damage of each commit presented, latest last, for redrawing what a
++  // reused buffer lacks.
++  std::deque<gfx::Rect> history_;
++  // The configuration generation of the last commit.
++  uint32_t generation_ = 0;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_PRESENTER_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index ed5fec812d..75a1f1cc0f 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -19,6 +19,7 @@
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/vsync_provider.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/platform/desktopos/desktopos_presenter.h"
+ #include "ui/ozone/public/surface_ozone_canvas.h"
+ 
+ namespace ui {
+@@ -27,8 +28,9 @@ namespace {
+ 
+ // Viz draws a frame into a bitmap of its own, which keeps what it drew before
+ // (Viz redraws only damage), and each frame is copied into the window's next
+-// buffer on the connection's thread. Viz draws no further frame until that
+-// copy has been committed and the swap acknowledged.
++// buffer on the connection's thread, through the channel to the window the
++// browser gave this process (DesktopOSPresenters). Viz draws no further frame
++// until that copy has been committed and the swap acknowledged.
+ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+  public:
+   explicit DesktopOSCanvas(gfx::AcceleratedWidget widget)
+@@ -38,7 +40,11 @@ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+   DesktopOSCanvas(const DesktopOSCanvas&) = delete;
+   DesktopOSCanvas& operator=(const DesktopOSCanvas&) = delete;
+ 
+-  ~DesktopOSCanvas() override = default;
++  ~DesktopOSCanvas() override {
++    DesktopOSConnection::Get().Post([widget = widget_] {
++      DesktopOSPresenters::Get().Forget(widget);
++    });
++  }
+ 
+   // SurfaceOzoneCanvas:
+   SkCanvas* GetCanvas() override { return surface_->getCanvas(); }
+@@ -55,19 +61,14 @@ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+ 
+   void PresentCanvas(const gfx::Rect& damage) override {
+     presented_ = false;
+-    auto presentation =
+-        std::make_shared<DesktopOSWindowConnection::Presentation>();
++    auto presentation = std::make_shared<DesktopOSPresentation>();
+     presentation->pixels = bitmap_;
+     presentation->damage = damage;
+     presentation->done = base::BindPostTask(
+         runner_, base::BindOnce(&DesktopOSCanvas::OnPresented,
+                                 weak_factory_.GetWeakPtr()));
+     DesktopOSConnection::Get().Post([widget = widget_, presentation] {
+-      if (auto* window = DesktopOSConnection::Get().Find(widget)) {
+-        window->Present(std::move(*presentation));
+-      } else {
+-        std::move(presentation->done).Run(false);
+-      }
++      DesktopOSPresenters::Get().Present(widget, std::move(*presentation));
+     });
+   }
+ 
+diff --git a/ui/ozone/platform/desktopos/mojom/BUILD.gn b/ui/ozone/platform/desktopos/mojom/BUILD.gn
+new file mode 100644
+index 0000000000..95d9457964
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/mojom/BUILD.gn
+@@ -0,0 +1,9 @@
++# Copyright 2026 The Chromium Authors
++# Use of this source code is governed by a BSD-style license that can be
++# found in the LICENSE file.
++
++import("//mojo/public/tools/bindings/mojom.gni")
++
++mojom("mojom") {
++  sources = [ "desktopos_gpu.mojom" ]
++}
+diff --git a/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom b/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom
+new file mode 100644
+index 0000000000..e3cdd32a95
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom
+@@ -0,0 +1,17 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++module ui.mojom;
++
++// The GPU process's side of drawing into the browser's DesktopOS windows. The
++// browser process opens each compositor window, and gives the GPU process a
++// channel to it (Window.connect in the OS checkout's
++// services/compositor/window.capnp), on which Viz commits the window's frames.
++interface DesktopOSGpuService {
++  // Presents the window `widget` names through `channel`, a handle descriptor
++  // holding the window channel, in place of any channel given for it before.
++  // `translucent` says whether its buffers keep alpha, for the compositor to
++  // blend over what is beneath.
++  AttachWindow(uint32 widget, bool translucent, handle<platform> channel);
++};
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index 85e0b39739..c64f148962 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -6,7 +6,10 @@
+ 
+ #include <memory>
+ 
++#include "base/functional/bind.h"
+ #include "base/no_destructor.h"
++#include "base/task/single_thread_task_runner.h"
++#include "mojo/public/cpp/bindings/binder_map.h"
+ #include "ui/base/cursor/cursor_factory.h"
+ #include "ui/base/ime/input_method_minimal.h"
+ #include "ui/display/types/native_display_delegate.h"
+@@ -16,10 +19,11 @@
+ #include "ui/ozone/common/bitmap_cursor_factory.h"
+ #include "ui/ozone/common/stub_overlay_manager.h"
+ #include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
++#include "ui/ozone/platform/desktopos/desktopos_gpu_host.h"
++#include "ui/ozone/platform/desktopos/desktopos_gpu_service.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+ #include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
+ #include "ui/ozone/platform/desktopos/desktopos_window.h"
+-#include "ui/ozone/public/gpu_platform_support_host.h"
+ #include "ui/ozone/public/input_controller.h"
+ #include "ui/ozone/public/ozone_platform.h"
+ #include "ui/ozone/public/stub_input_controller.h"
+@@ -104,14 +108,28 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+     input_controller_ = std::make_unique<StubInputController>();
+     cursor_factory_ = std::make_unique<BitmapCursorFactory>();
+     clipboard_ = std::make_unique<DesktopOSClipboard>();
+-    gpu_platform_support_host_.reset(CreateStubGpuPlatformSupportHost());
++    gpu_platform_support_host_ = std::make_unique<DesktopOSGpuHost>();
+     return true;
+   }
+ 
++  // In the GPU process, or for a GPU service in the browser's: Viz presents
++  // through channels to the browser's windows, which the browser gives the
++  // service (DesktopOSGpuHost).
+   void InitializeGPU(const InitParams& params) override {
+     if (!surface_factory_) {
+       surface_factory_ = std::make_unique<DesktopOSSurfaceFactory>();
+     }
++    gpu_service_ = std::make_unique<DesktopOSGpuService>();
++  }
++
++  void AddInterfaces(mojo::BinderMap* binders) override {
++    if (!gpu_service_) {
++      gpu_service_ = std::make_unique<DesktopOSGpuService>();
++    }
++    binders->Add<mojom::DesktopOSGpuService>(
++        base::BindRepeating(&DesktopOSGpuService::Bind,
++                            base::Unretained(gpu_service_.get())),
++        base::SingleThreadTaskRunner::GetCurrentDefault());
+   }
+ 
+  private:
+@@ -122,7 +140,8 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+   std::unique_ptr<InputController> input_controller_;
+   std::unique_ptr<CursorFactory> cursor_factory_;
+   std::unique_ptr<DesktopOSClipboard> clipboard_;
+-  std::unique_ptr<GpuPlatformSupportHost> gpu_platform_support_host_;
++  std::unique_ptr<DesktopOSGpuHost> gpu_platform_support_host_;
++  std::unique_ptr<DesktopOSGpuService> gpu_service_;
+ };
+ 
+ }  // namespace
