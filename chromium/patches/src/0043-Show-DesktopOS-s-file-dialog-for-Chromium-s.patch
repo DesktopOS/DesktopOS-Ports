@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 2 Nov 2026 17:22:50 -0500
-Subject: [PATCH 43/50] Show DesktopOS's file dialog for Chromium's
+Subject: [PATCH 43/52] Show DesktopOS's file dialog for Chromium's
 
 Every file dialog was canceled at once. A DesktopOSExtension on the platform
 window now shows the OS's own open or save dialog over the window: the window

@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 12:47:22 -0500
+Subject: [PATCH 51/52] Let a closing DesktopOS window's calls be answered
+
+The executor runs every ready coroutine before it waits on its port for
+answers, so a closing window that only yielded while its calls ended
+kept it from ever taking the answer a call on another channel waits
+for, such as a popup's opening through its owner's: after its thousand
+turns it gave up and left the window open, as the laptop's log showed
+once on 2026-11-04. Closing a window, or a GPU process's presenter, now
+yields a few turns and then waits on a timer in 10 ms steps, for up to
+five seconds.
+---
+ .../desktopos/desktopos_connection.cc         | 51 +++++++++++++++----
+ .../platform/desktopos/desktopos_connection.h |  9 ++++
+ .../platform/desktopos/desktopos_presenter.cc | 26 ++--------
+ 3 files changed, 53 insertions(+), 33 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 192c4466fd..a79b01c38b 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -4,9 +4,11 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ 
++#include <base/clock.h>
+ #include <base/files.h>
+ #include <base/registry.h>
+ #include <base/system/object.h>
++#include <base/system/timer.h>
+ #include <open.rpc.h>
+ 
+ #include <coroutine>
+@@ -34,10 +36,12 @@ struct Yield {
+   void await_resume() const noexcept {}
+ };
+ 
+-// How many times Close lets the window's coroutines run before giving up on
+-// them. Stopping a window queues each of its pending calls, so they finish
+-// within a few turns; one that does not is left with the window unclosed.
+-constexpr int kMostTurnsToFinish = 1000;
++// How Drain waits: a few turns of the executor's ready coroutines, which is
++// all a stopped window's own calls need, then steps of a timer, between which
++// the executor takes answers, for at most the steps' count.
++constexpr int kTurnsBeforeWaiting = 8;
++constexpr std::chrono::milliseconds kDrainStep(10);
++constexpr int kMostDrainSteps = 500;
+ 
+ // A descriptor holding `channel`, which it takes, for Mojo to pass to another
+ // process; invalid on failure.
+@@ -76,6 +80,34 @@ void DesktopOSConnection::Post(std::function<void()> work) {
+   executor_.post(std::move(work));
+ }
+ 
++desktop::base::Async<bool> DesktopOSConnection::Drain(const int& running) {
++  for (int turn = 0; turn < kTurnsBeforeWaiting && running > 0; ++turn) {
++    co_await Yield();
++  }
++  if (running == 0) {
++    co_return true;
++  }
++  // Waiting on the timer lets the executor wait on its port, where answers
++  // arrive; a coroutine that only yields keeps it from ever doing so.
++  desktop::TimerHandle timer;
++  if (desktop::base::timerCreate(&timer) !=
++      desktop::SystemCallError::kSuccess) {
++    co_return false;
++  }
++  for (int step = 0; step < kMostDrainSteps && running > 0; ++step) {
++    (void)desktop::base::timerSet(
++        timer,
++        desktop::base::systemDeadline(desktop::base::deadlineAfter(kDrainStep)),
++        0);
++    if (co_await desktop::base::Awaitable(executor_, timer) !=
++        desktop::SystemCallError::kSuccess) {
++      break;
++    }
++  }
++  (void)desktop::base::handleClose(timer);
++  co_return running == 0;
++}
++
+ DesktopOSWindowConnection* DesktopOSConnection::Find(
+     gfx::AcceleratedWidget widget) {
+   auto found = windows_.find(widget);
+@@ -153,13 +185,10 @@ void DesktopOSWindowConnection::Close() {
+ }
+ 
+ desktop::base::Task DesktopOSWindowConnection::Finish() {
+-  for (int turn = 0; running_ > 0; ++turn) {
+-    if (turn == kMostTurnsToFinish) {
+-      LOG(ERROR) << "A DesktopOS window's calls did not finish; leaving it "
+-                    "open.";
+-      co_return;
+-    }
+-    co_await Yield();
++  if (!co_await DesktopOSConnection::Get().Drain(running_)) {
++    LOG(ERROR) << "A DesktopOS window's calls did not finish; leaving it "
++                  "open.";
++    co_return;
+   }
+   window_.close();
+   delete this;
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 9de13a2749..41c27e8315 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -5,10 +5,12 @@
+ #ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CONNECTION_H_
+ #define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CONNECTION_H_
+ 
++#include <base/async.h>
+ #include <base/executor.h>
+ #include <base/rpc/client.h>
+ #include <window/window.h>
+ 
++#include <chrono>
+ #include <coroutine>
+ #include <cstdint>
+ #include <functional>
+@@ -52,6 +54,13 @@ class DesktopOSConnection {
+   // The rest is for the executor thread alone.
+   desktop::base::Executor& executor() { return executor_; }
+ 
++  // Waits until `running`, a count of a window's coroutines, is zero, letting
++  // the executor take the answers they wait for. Stopping a window readies its
++  // own pending calls at once, but a call on another channel, such as a popup's
++  // opening through its owner's, ends only when the compositor answers it.
++  // False if they had not finished after a few seconds.
++  desktop::base::Async<bool> Drain(const int& running);
++
+   // The connection of the window `widget` names, or null once it has closed.
+   DesktopOSWindowConnection* Find(gfx::AcceleratedWidget widget);
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.cc b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+index 87327854c5..8a0c472c70 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.cc
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+@@ -5,7 +5,6 @@
+ #include "ui/ozone/platform/desktopos/desktopos_presenter.h"
+ 
+ #include <algorithm>
+-#include <coroutine>
+ #include <cstring>
+ #include <utility>
+ 
+@@ -17,24 +16,10 @@ namespace ui {
+ 
+ namespace {
+ 
+-// Resumes the awaiting coroutine after every coroutine already ready on the
+-// executor, such as those a stopped window's calls queued.
+-struct Yield {
+-  bool await_ready() const noexcept { return false; }
+-  void await_suspend(std::coroutine_handle<> handle) {
+-    DesktopOSConnection::Get().executor().ready(handle);
+-  }
+-  void await_resume() const noexcept {}
+-};
+-
+ // How many commits' damage a window remembers. The window library alternates
+ // between two buffers, so a reused buffer is usually two commits old.
+ constexpr size_t kHistory = 4;
+ 
+-// How many times Close lets the presenter's coroutines run before giving up on
+-// them, as for a window (DesktopOSWindowConnection).
+-constexpr int kMostTurnsToFinish = 1000;
+-
+ }  // namespace
+ 
+ struct DesktopOSPresenters::ConnectRequest {
+@@ -168,13 +153,10 @@ void DesktopOSPresenter::Close() {
+ }
+ 
+ desktop::base::Task DesktopOSPresenter::Finish() {
+-  for (int turn = 0; running_ > 0; ++turn) {
+-    if (turn == kMostTurnsToFinish) {
+-      LOG(ERROR) << "A DesktopOS window channel's calls did not finish; "
+-                    "leaving it open.";
+-      co_return;
+-    }
+-    co_await Yield();
++  if (!co_await DesktopOSConnection::Get().Drain(running_)) {
++    LOG(ERROR) << "A DesktopOS window channel's calls did not finish; "
++                  "leaving it open.";
++    co_return;
+   }
+   window_.close();
+   delete this;

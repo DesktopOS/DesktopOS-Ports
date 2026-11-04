@@ -242,6 +242,15 @@ WebGL as "Hardware accelerated but at reduced performance", Chromium's words for
 GPU and read back for software compositing, and the spinning cubes of `get.webgl.org` and
 `get.webgl.org/webgl2/` drew. This version's `chrome://gpu` has no line for WebGL 2.
 
+Later on 2026-11-04, with opaque top-level windows composited on the GPU, x86_64's bundle ran on the
+laptop again, on the same system volume. The first such bundle's GPU process used ANGLE's headless
+display rather than its DesktopOS one, which Chromium's build had not chosen, and crashed reading a
+window's channel as the headless display's window, three times, after which the browser drew in
+software. With the DesktopOS display (Ports `5a92b3f`), `chrome://gpu` reported compositing and
+WebGL as hardware accelerated, and rasterization as software only: Chromium rasterizes on the GPU
+by default only on Windows, macOS, ChromeOS and Android, and elsewhere through a field trial,
+which DesktopOS's builds now stand in for by turning it on.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -447,7 +456,8 @@ checked in a running browser.
   nothing asks for yet.
 - **The GPU.** Only opaque top-level windows are composited on the GPU; popups, menus, bubbles,
   tooltips and translucent windows are composited in software ([drawing](#how-it-is-ported)).
-  Compositing on the GPU has not been tried. WebGPU is not built. The GPU needs a Vulkan device on
+  Compositing on the GPU has run on the laptop; rasterization on the GPU has not been tried there.
+  WebGPU is not built. The GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
   MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
