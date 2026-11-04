@@ -16,9 +16,8 @@ builds for aarch64 and x86_64.
 ```
 
 GN loads only `//third_party/angle/src/tests:angle_end2end_tests` and what it depends on. The build
-is in `build/gclient/chromium/src/out/angle-<arch>`, with `angle_enable_vulkan` and
-`angle_shared_libvulkan` set, since ANGLE leaves its Vulkan backend out on DesktopOS by default
-while Chromium draws in software. It stages `out/<arch>/angle_end2end_tests`:
+is in `build/gclient/chromium/src/out/angle-<arch>`. ANGLE's Vulkan backend, which the browser
+draws WebGL with too, opens the system's Vulkan loader. It stages `out/<arch>/angle_end2end_tests`:
 
 ```
 angle_end2end_tests/angle_end2end_tests     the tests, stripped (43 MB on aarch64)
@@ -66,10 +65,12 @@ information named an Apple GPU, which Venus reports from the host.
 - **ES 3 is not offered.** Of the 4,047 ES 3 tests, ANGLE skipped 43, and the other 4,004 failed
   to make their context (`eglCreateContext` failed with `EGL_BAD_MATCH`) or their window
   surface. ANGLE's Vulkan backend offers ES 3 only on a device that reports
-  `VK_EXT_provoking_vertex`'s `provokingVertexLast`, and enables the extension only then; none of
-  the devices it made enabled it, according to the host's MoltenVK, which lists the extension.
-  Whether MoltenVK or Venus leaves the feature out, and whether ANGLE's other requirements for ES 3
-  are met, has not been looked into.
+  `VK_EXT_provoking_vertex`'s `provokingVertexLast`, and the host's MoltenVK does not offer the
+  extension for the M4: on 2026-11-04 a program on the Mac, opening UTM 5.0.8's MoltenVK 1.4.2
+  directly, found it among the extensions MoltenVK lists for itself but not among the M4 device's,
+  with `MVK_CONFIG_USE_METAL_PRIVATE_API` set or not. UTM's KosmicKrisp offers it, with
+  `provokingVertexLast`, and with KosmicKrisp as the host's driver ANGLE offered ES 3 to Chromium
+  ([chrome](../chrome/README.md#results)).
 - **ES 2 failures.** 135 tests could not create a window surface with the EGL config they chose
   (`eglCreateWindowSurface` failed with `EGL_BAD_MATCH`): among them the EGL config, sync,
   context-sharing, print-info, GPU test config and renderer tests. 24 instanced draws of triangle

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 26 Oct 2026 02:26:37 -0400
-Subject: [PATCH 33/48] Compile the standard library from the SDK's source
+Subject: [PATCH 33/49] Compile the standard library from the SDK's source
 
 rust_std_from_source, true with Chromium's toolchain as before, lets a
 toolchain named by rust_sysroot_absolute have its standard library

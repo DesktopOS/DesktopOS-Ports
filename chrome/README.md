@@ -212,6 +212,31 @@ menu and the "Restore pages?" bubble in their popups; `ps` listed eight Chromium
 nothing on the desktop, and the browser started another: `example.com` then loaded and drew, and the
 app menu opened and drew. x86_64's bundle was built, against the SDK of `98932ba99`, and not run.
 
+Later on 2026-11-04 WebGL was built over ANGLE's Vulkan backend and tried on aarch64, the same
+way, with a page that made WebGL 1 and WebGL 2 contexts, drew a triangle and read its pixels back,
+logging to Chromium's log from a browser started in a Terminal:
+
+- **Without a Vulkan device**, under QEMU's own virtio-gpu, in the production images of DesktopOS
+  `36ca10fcb` with a bundle built against the SDK of its tree before the commit (recorded as
+  `a175d34ce50e-dirty`), ANGLE found no device, three GPU processes in a row ended at startup, and
+  the browser went on in software: the new tab page, `chrome://gpu` and `example.com` drew as before.
+  In the run before, the review sheet asked for "Draw with the graphics processor", with its
+  caution.
+- **Under UTM 5.0.8 with MoltenVK** (`tools/drive.py --graphics vulkan`), with the same images and
+  bundle, ANGLE made its display on Venus but offered OpenGL ES 2.0 at most, so the GPU process's ES
+  3.0 context failed and it ended, twice, and the page got no WebGL context of either version.
+- **With KosmicKrisp** as UTM's Vulkan driver in place of MoltenVK, through a wrapper around
+  `tools/drive.py` that pointed the UTM runtime at it, in the production images of `98932ba99` with
+  the bundle built before the Vulkan loader's rename, ANGLE offered ES 3.0. The GPU process started,
+  and the page made both contexts, whose renderer was "ANGLE (Apple, Vulkan 1.4.343 (Virtio-GPU
+  Venus (Apple M4) (0x00000064)), venus)". Each GPU process then ended on the context's first draw:
+  the host's renderer refused a blob for memory ANGLE was mapping (`RESOURCE_CREATE_BLOB` failed in
+  UTM's QEMU), and ANGLE stopped on an assertion in its buffer pool's error path. After two such
+  ends the page's contexts were lost; the browser went on.
+
+The bundle has not been run on the laptop, whose RADV is where ANGLE is expected to offer ES 3.0.
+x86_64's bundle was built, against the SDK of `36ca10fcb`, and not run.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -256,9 +281,9 @@ where DesktopOS is like it and Linux where it is a Unix:
   top-level window that dismisses its popups is dropped with its release; a press on a menu with
   its submenu open reaches the menu, which closes the submenu itself. A window Chromium asks to be
   translucent, such as a menu with rounded corners, is.
-- **Drawing** is in software, by Viz in the GPU process: the browser turns on `--disable-gpu` for
-  itself, so the GPU process composites in software, as Chromium's display compositor. The browser
-  process opens every compositor window and gives the GPU process a channel of its own to each
+- **Drawing** is in software, by Viz in the GPU process: the browser turns on
+  `--disable-gpu-compositing` for itself, so Viz composites in software and pages rasterize in
+  software. The browser process opens every compositor window and gives the GPU process a channel of its own to each
   (`Window.connect`, [buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)),
   wrapped in a handle descriptor for Mojo, through an interface the Ozone platform adds to the GPU
   process. The platform's canvas keeps Viz's frame in a bitmap and copies what changed into a
@@ -267,6 +292,16 @@ where DesktopOS is like it and Linux where it is a Unix:
   frame for a window no channel reaches yet, or whose channel has ended, waits for the next one: a
   GPU process started again after a crash is given a new channel to every open window, and a popup
   opened again gives one for its new compositor window.
+- **The GPU** is for WebGL. GL is ANGLE, linked into Chromium, on its Vulkan backend over the
+  system's Vulkan loader and driver (the [Mesa port](../../DesktopOS/ports/mesa/README.md): RADV on
+  the laptop's AMD GPU, Venus under UTM), through ANGLE's headless display; the manifest declares
+  `devices:gpu`, which the review sheet asks for with its caution. GL is offscreen only: the GPU
+  process's contexts draw into pbuffers or no surface, never into a window, and a WebGL canvas's
+  frames are read back for Viz to composite in software. The GPU process asks for OpenGL ES 3.0.
+  Where it cannot have it, as with no Vulkan device or one on which ANGLE offers only ES 2, it ends
+  at startup and Chromium carries on as it would with `--disable-gpu`: WebGL is unavailable and
+  everything else draws as before. ANGLE's system
+  information lists the Vulkan driver's devices, as on Fuchsia. WebGPU is not built.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
   the key's character, through Ozone's minimal input method. Super+C, X and V, which the compositor
   sends as editing requests rather than keys, arrive as Control with the key, which is what
@@ -397,8 +432,10 @@ checked in a running browser.
 - **No sandbox.** Every child runs with the browser's authority. Confining renderers is a
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
-- **No GPU.** Viz draws in software, in a GPU process that loads no GPU driver, so WebGL and WebGPU
-  are unavailable.
+- **The GPU draws only WebGL.** Viz composites and pages rasterize in software, and a WebGL canvas's
+  frames are read back from the GPU for that. WebGPU is not built. WebGL needs a Vulkan device on
+  which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
+  MoltenVK driver it uses ([GPU](#how-it-is-ported)). It has not been tried on the laptop's RADV.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
@@ -450,4 +487,4 @@ checked in a running browser.
 ## Next steps
 
 The browser's next steps are the Chromium port's ([next steps](../chromium/README.md#next-steps)):
-what trying its fundamentals left open, desktop integration, confined processes, and a GPU process.
+what trying its fundamentals left open, desktop integration, confined processes, and the GPU.

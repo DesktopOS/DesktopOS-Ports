@@ -1,0 +1,246 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 09:40:57 -0500
+Subject: [PATCH 49/49] Draw WebGL with ANGLE over Vulkan in Chromium's GPU
+ process on DesktopOS
+
+GL is ANGLE, linked into Chromium, on its Vulkan backend over the
+system's Vulkan loader, through the headless display. The Ozone
+platform's GL is offscreen only: contexts draw into pbuffers or no
+surface, and no GL surface draws into a window, so the browser turns on
+--disable-gpu-compositing for itself and Viz composites in software, as
+before. WebGL draws on the GPU and its frames are read back for
+compositing. ANGLE's system information lists the Vulkan driver's
+devices, as on Fuchsia. Where there is no Vulkan device, or ANGLE
+offers less than OpenGL ES 3.0, which the GPU process asks for, the GPU
+process ends at startup and Chromium falls back to software, as before.
+ui/gl does not build Chromium's own Vulkan loader for DesktopOS.
+---
+ chrome/app/chrome_main_delegate.cc            |  7 ++-
+ gpu/config/BUILD.gn                           |  3 +-
+ gpu/config/gpu_info_collector_desktopos.cc    | 11 +++-
+ ui/gl/BUILD.gn                                |  4 +-
+ ui/ozone/platform/desktopos/BUILD.gn          |  4 +-
+ .../desktopos/desktopos_surface_factory.cc    | 55 ++++++++++++++++++-
+ .../desktopos/desktopos_surface_factory.h     | 14 +++--
+ 7 files changed, 82 insertions(+), 16 deletions(-)
+
+diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
+index 2d546edce1..9ce1289da4 100644
+--- a/chrome/app/chrome_main_delegate.cc
++++ b/chrome/app/chrome_main_delegate.cc
+@@ -1181,14 +1181,15 @@ std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
+ #endif
+ 
+ #if BUILDFLAG(IS_DESKTOPOS)
+-  // Viz draws in software, in the GPU process, into the windows the browser
+-  // process opens and gives it channels to.
++  // Viz composites in software, in the GPU process, into the windows the
++  // browser process opens and gives it channels to: no GL or Vulkan surface
++  // draws into a window yet. The GPU is for WebGL.
+   {
+     base::CommandLine* browser_command_line =
+         base::CommandLine::ForCurrentProcess();
+     if (browser_command_line->GetSwitchValueASCII(switches::kProcessType)
+             .empty()) {
+-      browser_command_line->AppendSwitch(switches::kDisableGpu);
++      browser_command_line->AppendSwitch(switches::kDisableGpuCompositing);
+     }
+   }
+ #endif  // BUILDFLAG(IS_DESKTOPOS)
+diff --git a/gpu/config/BUILD.gn b/gpu/config/BUILD.gn
+index 26bc461c5d..371df492cd 100644
+--- a/gpu/config/BUILD.gn
++++ b/gpu/config/BUILD.gn
+@@ -203,7 +203,8 @@ component("config") {
+   if (is_linux || is_chromeos) {
+     sources += [ "gpu_info_collector_linux.cc" ]
+   }
+-  if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android) {
++  if (is_linux || is_chromeos || is_apple || is_fuchsia || is_android ||
++      is_desktopos) {
+     deps += [ "//third_party/angle:angle_gpu_info_util" ]
+   }
+   if (use_ozone) {
+diff --git a/gpu/config/gpu_info_collector_desktopos.cc b/gpu/config/gpu_info_collector_desktopos.cc
+index a6e96bc8a8..754070f90f 100644
+--- a/gpu/config/gpu_info_collector_desktopos.cc
++++ b/gpu/config/gpu_info_collector_desktopos.cc
+@@ -5,6 +5,7 @@
+ #include "gpu/config/gpu_info_collector.h"
+ 
+ #include "base/trace_event/trace_event.h"
++#include "third_party/angle/src/gpu_info_util/SystemInfo.h"
+ #include "ui/gl/gl_display.h"
+ #include "ui/gl/gl_utils.h"
+ 
+@@ -18,11 +19,15 @@ bool CollectContextGraphicsInfo(GPUInfo* gpu_info) {
+   return CollectGraphicsInfoGL(gpu_info, gl::GetDefaultDisplay());
+ }
+ 
+-// DesktopOS reports no GPU devices to Chromium: ANGLE's system information has
+-// no backend for it, and Chromium draws in software there.
++// ANGLE's system information lists the devices of the system's Vulkan driver,
++// as on Fuchsia.
+ bool CollectBasicGraphicsInfo(GPUInfo* gpu_info) {
+   DCHECK(gpu_info);
+-  return false;
++
++  angle::SystemInfo system_info;
++  bool success = angle::GetSystemInfo(&system_info);
++  FillGPUInfoFromSystemInfo(gpu_info, &system_info);
++  return success;
+ }
+ 
+ }  // namespace gpu
+diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
+index e08b17f1e7..c286783a17 100644
+--- a/ui/gl/BUILD.gn
++++ b/ui/gl/BUILD.gn
+@@ -248,7 +248,9 @@ component("gl") {
+           "//third_party/angle:libGLESv2",
+         ]
+       }
+-      if (angle_shared_libvulkan && !is_chromeos) {
++
++      # DesktopOS's ANGLE opens the system's Vulkan loader.
++      if (angle_shared_libvulkan && !is_chromeos && !is_desktopos) {
+         data_deps += [ "//third_party/vulkan-loader/src:libvulkan" ]
+       }
+     }
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index 9dd84a037f..bcc8da6cf0 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -8,7 +8,8 @@ visibility = [ "//ui/ozone/*" ]
+ 
+ # Windows, input and software output through the DesktopOS compositor, by way
+ # of its window library. The browser process opens the windows and the GPU
+-# process presents into them, over channels the browser gives it.
++# process presents into them, over channels the browser gives it. GL is ANGLE,
++# linked into Chromium, over the system's Vulkan loader.
+ source_set("desktopos") {
+   sources = [
+     "client_native_pixmap_factory_desktopos.cc",
+@@ -52,6 +53,7 @@ source_set("desktopos") {
+     "//ui/events/platform",
+     "//ui/gfx",
+     "//ui/gfx/geometry",
++    "//ui/gl",
+     "//ui/ozone:ozone_base",
+     "//ui/ozone/common",
+     "//ui/ozone/platform/desktopos/mojom",
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index 75a1f1cc0f..54103ef863 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -18,6 +18,12 @@
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/vsync_provider.h"
++#include "ui/gl/gl_display.h"
++#include "ui/gl/gl_implementation.h"
++#include "ui/gl/gl_surface.h"
++#include "ui/gl/gl_surface_egl.h"
++#include "ui/ozone/common/egl_util.h"
++#include "ui/ozone/common/gl_ozone_egl.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_presenter.h"
+ #include "ui/ozone/public/surface_ozone_canvas.h"
+@@ -109,15 +115,60 @@ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+   base::WeakPtrFactory<DesktopOSCanvas> weak_factory_{this};
+ };
+ 
++// ANGLE, linked into Chromium, on its Vulkan backend: the headless display,
++// which needs no window system. Its contexts draw into pbuffers or no surface,
++// for WebGL and the GPU service's own work; Viz composites in software, so no
++// GL surface draws into a window.
++class GLOzoneEGLDesktopOS : public GLOzoneEGL {
++ public:
++  GLOzoneEGLDesktopOS() = default;
++
++  GLOzoneEGLDesktopOS(const GLOzoneEGLDesktopOS&) = delete;
++  GLOzoneEGLDesktopOS& operator=(const GLOzoneEGLDesktopOS&) = delete;
++
++  ~GLOzoneEGLDesktopOS() override = default;
++
++  // GLOzone:
++  scoped_refptr<gl::GLSurface> CreateViewGLSurface(
++      gl::GLDisplay* display,
++      gfx::AcceleratedWidget window) override {
++    return nullptr;
++  }
++  scoped_refptr<gl::GLSurface> CreateOffscreenGLSurface(
++      gl::GLDisplay* display,
++      const gfx::Size& size) override {
++    return gl::InitializeGLSurface(
++        base::MakeRefCounted<gl::PbufferGLSurfaceEGL>(
++            display->GetAs<gl::GLDisplayEGL>(), size));
++  }
++
++ protected:
++  // GLOzoneEGL:
++  gl::EGLDisplayPlatform GetNativeDisplay() override {
++    return gl::EGLDisplayPlatform(EGL_DEFAULT_DISPLAY);
++  }
++  bool LoadGLES2Bindings(
++      const gl::GLImplementationParts& implementation) override {
++    return LoadDefaultEGLGLES2Bindings(implementation);
++  }
++};
++
+ }  // namespace
+ 
+-DesktopOSSurfaceFactory::DesktopOSSurfaceFactory() = default;
++DesktopOSSurfaceFactory::DesktopOSSurfaceFactory()
++    : angle_(std::make_unique<GLOzoneEGLDesktopOS>()) {}
+ 
+ DesktopOSSurfaceFactory::~DesktopOSSurfaceFactory() = default;
+ 
+ std::vector<gl::GLImplementationParts>
+ DesktopOSSurfaceFactory::GetAllowedGLImplementations() {
+-  return {};
++  return {gl::GLImplementationParts(gl::ANGLEImplementation::kVulkan)};
++}
++
++GLOzone* DesktopOSSurfaceFactory::GetGLOzone(
++    const gl::GLImplementationParts& implementation) {
++  return implementation.gl == gl::kGLImplementationEGLANGLE ? angle_.get()
++                                                            : nullptr;
+ }
+ 
+ std::unique_ptr<SurfaceOzoneCanvas>
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.h b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+index f5213fc375..d9f466d97d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.h
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+@@ -11,11 +11,11 @@
+ 
+ namespace ui {
+ 
+-// Viz's software output into DesktopOS windows. There is no GL or Vulkan
+-// implementation yet, so Chromium composites in software and draws each
+-// window's frames through a canvas that copies them into the window's buffers.
+-// The canvas reaches the window through this process's compositor connection,
+-// so Viz runs in the browser process (--in-process-gpu).
++// Viz's output into DesktopOS windows, and GL for the GPU service. Chromium
++// composites in software: each window's frames go through a canvas that copies
++// them into the window's buffers, through the channel to it the browser gave
++// this process (DesktopOSPresenters). GL is ANGLE over the system's Vulkan
++// driver, offscreen only, for WebGL; no GL surface draws into a window.
+ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+  public:
+   DesktopOSSurfaceFactory();
+@@ -28,8 +28,12 @@ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+   // SurfaceFactoryOzone:
+   std::vector<gl::GLImplementationParts> GetAllowedGLImplementations()
+       override;
++  GLOzone* GetGLOzone(const gl::GLImplementationParts& implementation) override;
+   std::unique_ptr<SurfaceOzoneCanvas> CreateCanvasForWidget(
+       gfx::AcceleratedWidget widget) override;
++
++ private:
++  std::unique_ptr<GLOzone> angle_;
+ };
+ 
+ }  // namespace ui

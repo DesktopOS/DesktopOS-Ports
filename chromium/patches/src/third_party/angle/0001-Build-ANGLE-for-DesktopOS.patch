@@ -10,16 +10,14 @@ dladdr names an object by its soname, so where it gives no path, a
 module's path is the program's: what a program loads by path is
 installed beside it.
 
-Vulkan is DesktopOS's only graphics API, and Chromium draws in software
-there, so the Vulkan backend is built only when angle_enable_vulkan asks
-for it, as the end-to-end tests do, with angle_shared_libvulkan. It
-opens the system's Vulkan loader, as on Android and Fuchsia, and takes
-the Linux Vulkan displays that need no window system: headless, its
-default, whose windows are VK_EXT_headless_surface's; offscreen, for
-surfaceless contexts; and dma-buf import. System information then comes
-from Vulkan, as on Fuchsia. SwiftShader and the Vulkan validation
-layers, which do not build for DesktopOS, are off, as are the GL and
-WebGPU backends.
+Vulkan is DesktopOS's only graphics API, so the Vulkan backend is
+ANGLE's backend there. It opens the system's Vulkan loader, as on
+Android and Fuchsia, and takes the Linux Vulkan displays that need no
+window system: headless, its default, whose windows are
+VK_EXT_headless_surface's; offscreen, for surfaceless contexts; and
+dma-buf import. System information then comes from Vulkan, as on
+Fuchsia. SwiftShader and the Vulkan validation layers, which do not
+build for DesktopOS, are off, as are the GL and WebGPU backends.
 
 The end-to-end tests build for DesktopOS. Their windows are the headless
 display's, and they run the Vulkan configurations other than
@@ -29,7 +27,7 @@ processes with posix_spawn, since DesktopOS has no fork, and its stack
 traces leave out addr2line, which needs fork and /proc/self/maps.
 ---
  BUILD.gn                                      |  4 ++
- gni/angle.gni                                 | 28 ++++++++-----
+ gni/angle.gni                                 | 21 +++++-----
  src/common/platform.h                         |  3 ++
  src/common/platform_helpers.h                 |  9 +++++
  src/common/system_utils_linux.cpp             | 10 +++++
@@ -45,7 +43,7 @@ traces leave out addr2line, which needs fork and /proc/self/maps.
  util/BUILD.gn                                 |  6 +--
  util/posix/crash_handler_posix.cpp            |  7 +++-
  util/posix/test_utils_posix.cpp               | 39 +++++++++++++++++++
- 17 files changed, 131 insertions(+), 25 deletions(-)
+ 17 files changed, 125 insertions(+), 24 deletions(-)
 
 diff --git a/BUILD.gn b/BUILD.gn
 index d6969b4..11e7a5d 100644
@@ -63,7 +61,7 @@ index d6969b4..11e7a5d 100644
      sources += libangle_gpu_info_util_win_sources
      if (!angle_is_winuwp) {
 diff --git a/gni/angle.gni b/gni/angle.gni
-index 34451e3..b082e2a 100644
+index 34451e3..9dddc34 100644
 --- a/gni/angle.gni
 +++ b/gni/angle.gni
 @@ -89,7 +89,7 @@ if (angle_has_build) {
@@ -84,21 +82,7 @@ index 34451e3..b082e2a 100644
    }
  } else {
    declare_args() {
-@@ -186,8 +186,11 @@ declare_args() {
-   }
- 
-   # Vulkan loader is statically linked on Mac unless the embedder specifies
--  # otherwise. http://anglebug.com/40096682
--  angle_shared_libvulkan = !is_mac || angle_shared_libvulkan_on_mac
-+  # otherwise. http://anglebug.com/40096682 DesktopOS builds the Vulkan backend
-+  # only when asked for (see angle_enable_vulkan), and a build that asks sets
-+  # this too; Chromium would otherwise take a Vulkan loader of its own.
-+  angle_shared_libvulkan =
-+      (!is_mac || angle_shared_libvulkan_on_mac) && !is_desktopos
- 
-   # There's no "is_winuwp" helper in BUILDCONFIG.gn, so we define one ourselves
-   # Windows App SDK is almost UWP but for Win32, so we want all the same things
-@@ -230,8 +233,11 @@ declare_args() {
+@@ -230,14 +230,15 @@ declare_args() {
    angle_enable_gl =
        (ozone_platform_drm || ozone_platform_wayland || !is_linux ||
         ((angle_use_x11 && !is_chromeos) || angle_use_wayland || is_castos)) &&
@@ -106,12 +90,17 @@ index 34451e3..b082e2a 100644
 +      !is_fuchsia && !angle_is_winuwp && !is_win_arm64 && !is_ios &&
 +      !is_desktopos
  
-+  # DesktopOS's Chromium draws in software, so its Vulkan backend is built only
-+  # when asked for, as ANGLE's own tests are.
    angle_enable_vulkan =
        angle_has_build &&
        ((is_win && !angle_is_winuwp) ||
-@@ -252,11 +258,12 @@ declare_args() {
+        ((is_linux || is_chromeos) &&
+         (angle_use_x11 || angle_use_wayland || angle_use_vulkan_display)) ||
+-       is_android || is_fuchsia || is_mac)
++       is_android || is_fuchsia || is_mac || is_desktopos)
+ 
+   # When set to true, ANGLE will not use VK_KHR_surface and VK_KHR_swapchain
+   # extensions. Content can be rendered only off-screen.
+@@ -252,11 +253,12 @@ declare_args() {
    # Enables the OpenCL pass-through back end
    angle_enable_cl_passthrough = angle_enable_cl
  
@@ -127,7 +116,7 @@ index 34451e3..b082e2a 100644
        (!is_win || is_clang) &&
        (!is_linux || angle_use_x11 || angle_use_wayland) &&
        defined(angle_dawn_dir) && checkout_angle_dawn_deps
-@@ -344,7 +351,8 @@ if (!defined(checkout_angle_mesa)) {
+@@ -344,7 +346,8 @@ if (!defined(checkout_angle_mesa)) {
  declare_args() {
    # Currently SwiftShader's Vulkan front-end doesn't build on Android.
    # Disabled by default on MSVC because of compiler warnings/errors.
@@ -137,7 +126,7 @@ index 34451e3..b082e2a 100644
  
    # Translator backend support:
    angle_enable_hlsl = angle_enable_d3d11
-@@ -376,7 +384,7 @@ declare_args() {
+@@ -376,7 +379,7 @@ declare_args() {
    # https://bugs.chromium.org/p/angleproject/issues/detail?id=8398 for details.
    angle_enable_vulkan_validation_layers =
        angle_enable_vulkan && !is_ubsan && !is_tsan && !is_asan &&

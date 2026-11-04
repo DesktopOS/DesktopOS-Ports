@@ -11,9 +11,9 @@ BUNDLE = "Chromium"
 JIT = True
 
 # Pages from the network, a window to show them in, the audio service to play their sound, the statistics service,
-# which statvfs asks for a volume's free space, and the Open service, which shows file dialogs and opens downloads,
-# folders and links in other programs.
-USES = ["windows", "network:local", "network:internet", "audio", "stats", "open"]
+# which statvfs asks for a volume's free space, the Open service, which shows file dialogs and opens downloads, folders
+# and links in other programs, and the GPU, which WebGL draws with through ANGLE and the system's Vulkan driver.
+USES = ["windows", "network:local", "network:internet", "audio", "stats", "open", "devices:gpu"]
 
 # Where downloads go, which the browser makes if it is not there. A file chosen in a file dialog is added to what it
 # sees as the person chooses it.

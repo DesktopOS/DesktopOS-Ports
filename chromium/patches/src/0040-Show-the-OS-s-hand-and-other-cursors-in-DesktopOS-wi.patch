@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 30 Oct 2026 18:08:09 -0400
-Subject: [PATCH 40/48] Show the OS's hand and other cursors in DesktopOS
+Subject: [PATCH 40/49] Show the OS's hand and other cursors in DesktopOS
  windows
 
 The Cursors icon set now has a pointing hand, open and closed hands,

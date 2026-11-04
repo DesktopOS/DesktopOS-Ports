@@ -281,7 +281,7 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([results](#results)) |
 | 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([chrome](../chrome/README.md#results)) |
 | 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [chrome limitations](../chrome/README.md#limitations) name |
-| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)); the rest not started |
+| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)). Viz runs in a GPU process of its own, and WebGL is built over ANGLE's Vulkan backend but has not drawn ([GPU](#4-the-gpu-process-and-acceleration)). The rest not started |
 
 ## Next steps
 
@@ -366,20 +366,26 @@ region lock, a lazy `MADV_FREE` and large pages.
 ### 4. The GPU process and acceleration
 
 Viz draws in software in the GPU process, into the windows the browser process opens and gives it
-channels to ([chrome](../chrome/README.md#how-it-is-ported)). Then:
+channels to, and WebGL draws on the GPU through ANGLE's Vulkan backend, its frames read back for
+Viz ([chrome](../chrome/README.md#how-it-is-ported)). Chromium's GPU process needs OpenGL ES 3.0,
+which ANGLE offers on the laptop's RADV, untried, but not on Venus over UTM's MoltenVK, which lacks
+`VK_EXT_provoking_vertex` ([ANGLE's results](../angle/README.md#results)); so WebGL has not drawn
+yet. Then:
 
-- Skia's GPU backend over Vulkan, from the [Mesa port](../../DesktopOS/ports/mesa/README.md) (RADV
-  on the laptop's AMD GPU, Venus under QEMU's virtio-gpu), presenting through
-  `VK_DESKTOP_window_surface` ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu));
-- ANGLE for WebGL and Dawn for WebGPU. Chromium builds both without their Vulkan backends for now;
-  the [angle](../angle/README.md) and [dawn](../dawn/README.md) ports build those backends with
-  their end-to-end tests, to check Mesa before the GPU process depends on it. Over Venus under UTM
-  on 2026-11-04, both suites ran to the end: 9,536 of Dawn's 10,291 tests passed and 558 were
-  skipped ([Dawn's results](../dawn/README.md#results)), and 1,367 of ANGLE's 1,860 ES 2 tests
-  passed and 260 were skipped, but ANGLE offered no ES 3 context there, which WebGL 2 needs
-  ([ANGLE's results](../angle/README.md#results)). RADV has not been tried. Dawn builds none of its
-  Vulkan external memory or semaphore services for DesktopOS, which a GPU process sharing images
-  with the compositor would need.
+- WebGL on the laptop, and a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying it
+  without the laptop: KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE
+  maps ([chrome](../chrome/README.md#results));
+- Skia's GPU backend over Vulkan for compositing and rasterization, from the
+  [Mesa port](../../DesktopOS/ports/mesa/README.md), presenting through
+  `VK_DESKTOP_window_surface` ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu))
+  on the channel the GPU process already has to each window. The OS offers window surfaces only
+  where the compositor composes on the AMD GPU, so under QEMU and UTM Viz would go on compositing
+  in software;
+- Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
+  its Vulkan backend with its end-to-end tests, of which 9,536 of 10,291 passed over Venus under
+  UTM on 2026-11-04 and 558 were skipped ([Dawn's results](../dawn/README.md#results)). RADV has
+  not been tried. Dawn builds none of its Vulkan external memory or semaphore services for
+  DesktopOS, which a GPU process sharing images with the compositor would need.
 
 The compositor takes a buffer drawn on the GPU as opaque ([limits](../../DesktopOS/services/windows.md#limits)),
 so a translucent window, such as a menu with rounded corners, would need that changed or keep a
@@ -396,7 +402,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (62, in 12 repositories), the standard library's rules regenerated with
+onto it (63, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not

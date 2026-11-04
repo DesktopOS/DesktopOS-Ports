@@ -20,10 +20,6 @@ def build(port):
             "is_component_build": False,
             "symbol_level": 1,
             "enable_nocompile_tests": False,
-            # The Vulkan backend, off by default on DesktopOS while Chromium draws in software, opening the
-            # system's Vulkan loader.
-            "angle_enable_vulkan": True,
-            "angle_shared_libvulkan": True,
         },
     )
     port.stage_gn_tests([BUNDLE])
