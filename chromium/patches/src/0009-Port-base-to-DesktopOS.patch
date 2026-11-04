@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 13:03:08 -0400
-Subject: [PATCH 09/52] Port base to DesktopOS
+Subject: [PATCH 09/53] Port base to DesktopOS
 
 DesktopOS is POSIX with native backends where its handles differ:
 processes launch through posix_spawn and are found and measured through

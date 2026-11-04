@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 13:02:57 -0400
-Subject: [PATCH 07/52] Compile position-independent code for DesktopOS
+Subject: [PATCH 07/53] Compile position-independent code for DesktopOS
 
 Shared libraries such as the tests' Perfetto library need -fPIC, as on
 Linux and Fuchsia.

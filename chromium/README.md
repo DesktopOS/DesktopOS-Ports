@@ -12,8 +12,9 @@ Chromium for DesktopOS. Five ports build from one gclient checkout and one set o
 Each builds for aarch64 and x86_64. aarch64 is tested first, since QEMU runs it on the Apple
 silicon Mac's own processor. On both, base's and Mojo's tests run with their tests in child
 processes ([results](#results)), and the browser opens a window and loads pages from the internet
-([its results](../chrome/README.md#results)). It has no sandbox, draws in software, and lacks much
-of the desktop integration a browser expects; [next steps](#next-steps) is the plan for those.
+([its results](../chrome/README.md#results)). It has no sandbox, draws on the GPU only where the
+OS offers window surfaces, on the laptop's AMD GPU, and lacks much of the desktop integration a
+browser expects; [next steps](#next-steps) is the plan for those.
 
 Chromium is 156.0.8078.47 (`chromium/src` at `1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775`), the
 newest stable release when the port started on 2026-10-21, checked out as a
@@ -281,7 +282,7 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([results](#results)) |
 | 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([chrome](../chrome/README.md#results)) |
 | 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [chrome limitations](../chrome/README.md#limitations) name |
-| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)). Viz runs in a GPU process of its own, and WebGL draws on the laptop's GPU through ANGLE's Vulkan backend ([GPU](#4-the-gpu-process-and-acceleration)). The rest not started |
+| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([chrome](../chrome/README.md#results)). Viz runs in a GPU process of its own, and composites, rasterizes and draws WebGL on the laptop's GPU through ANGLE's Vulkan backend ([GPU](#4-the-gpu-process-and-acceleration)). The rest not started |
 
 ## Next steps
 
@@ -365,9 +366,9 @@ region lock, a lazy `MADV_FREE` and large pages.
 
 ### 4. The GPU process and acceleration
 
-Viz draws in software in the GPU process, into the windows the browser process opens and gives it
-channels to, and WebGL draws on the GPU through ANGLE's Vulkan backend, its frames read back for
-Viz ([chrome](../chrome/README.md#how-it-is-ported)). Chromium's GPU process needs OpenGL ES 3.0,
+Viz draws in the GPU process, into the windows the browser process opens and gives it channels
+to, on the GPU through ANGLE's Vulkan backend where it can and in software elsewhere
+([chrome](../chrome/README.md#how-it-is-ported)). Chromium's GPU process needs OpenGL ES 3.0,
 which ANGLE offers on the laptop's RADV, where WebGL 1 and 2 draw, but not on Venus over UTM's
 MoltenVK, which lacks `VK_EXT_provoking_vertex` ([ANGLE's results](../angle/README.md#results)).
 Then:
@@ -375,13 +376,13 @@ Then:
 - a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
   KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE maps
   ([chrome](../chrome/README.md#results));
-- compositing and rasterization on the GPU, which Viz does over ANGLE for opaque top-level windows,
-  presenting through `VK_DESKTOP_window_surface`
+- compositing and rasterization on the GPU, which Viz does over ANGLE for top-level windows and
+  popups, presenting through `VK_DESKTOP_window_surface`
   ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), and which
-  composites on the laptop ([chrome](../chrome/README.md#results)): the OS offers window surfaces only where the compositor composes on the AMD GPU, so under QEMU
-  and UTM Viz goes on compositing in software. Popups and translucent windows composite in software
-  everywhere, until the compositor takes buffers drawn on the GPU with alpha and the GPU process
-  follows a popup's new compositor window each time it opens;
+  composite and rasterize top-level windows on the laptop ([chrome](../chrome/README.md#results)):
+  popups and translucent windows on the GPU have not been tried there. The OS offers window
+  surfaces only where the compositor composes on the AMD GPU, so under QEMU and UTM Viz goes on
+  compositing in software, and tooltips composite in software everywhere, as on every platform;
 - Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
   its Vulkan backend with its end-to-end tests, of which 9,536 of 10,291 passed over Venus under
   UTM on 2026-11-04 and 558 were skipped ([Dawn's results](../dawn/README.md#results)). RADV has
@@ -399,7 +400,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (67, in 12 repositories), the standard library's rules regenerated with
+onto it (69, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not

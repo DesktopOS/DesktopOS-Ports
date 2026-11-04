@@ -102,7 +102,9 @@ The change is one patch to ANGLE,
   display is DesktopOS's own, whose windows are DesktopOS windows, a channel to one standing for the
   native window, presented through `VK_DESKTOP_window_surface`
   ([the Mesa port](../../DesktopOS/ports/mesa/README.md#windows)) where the loader offers it; the
-  browser draws its windows through it. It also takes the Linux Vulkan displays that need no window
+  browser draws its windows through it. Its BGRA and BGRX configs draw into windows: a window
+  surface with alpha is presented premultiplied, for the compositor to blend over what is beneath
+  it, and one without is opaque. It also takes the Linux Vulkan displays that need no window
   system: headless, whose windows are `VK_EXT_headless_surface`'s, and which these tests ask for
   (`angle_vulkan_display_mode` in [port.py](port.py)); offscreen, for surfaceless contexts; and
   dma-buf import. System

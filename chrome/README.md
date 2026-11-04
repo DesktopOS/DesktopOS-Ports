@@ -249,7 +249,20 @@ window's channel as the headless display's window, three times, after which the 
 software. With the DesktopOS display (Ports `5a92b3f`), `chrome://gpu` reported compositing and
 WebGL as hardware accelerated, and rasterization as software only: Chromium rasterizes on the GPU
 by default only on Windows, macOS, ChromeOS and Android, and elsewhere through a field trial,
-which DesktopOS's builds now stand in for by turning it on.
+which DesktopOS's builds now stand in for by turning it on. With it on (Ports `19d4041`),
+`chrome://gpu` reported rasterization as hardware accelerated too. In that run the browser once
+stopped on a debug check, `policy_applier_` being null after the compositor refused a cursor
+message, which has not happened again.
+
+Later on 2026-11-04 popups that keep their compositor windows were tried on aarch64 under
+Hypervisor.framework with no window, driven by `tools/drive.py` at 1280x960 with a scale of 2, in
+the production images of DesktopOS `7776cf507` with a bundle built against its SDK. With no Vulkan
+device there, every window was composited in software, so this tried the popups' lifecycle and not
+their GPU surfaces. The "Restore pages?" and Memory Saver bubbles drew in their popups, and the app
+menu with its "Bookmarks and lists" submenu beside it. The omnibox's suggestions opened, narrowed
+as more was typed, hid on Escape and showed again, placed as before, on the next key. A page's
+`<select>` list opened, took the arrow keys and Enter, and opened again with the new choice. One
+tooltip moved from the reload button to the back button with new text and a new size.
 
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
@@ -288,8 +301,13 @@ where DesktopOS is like it and Linux where it is a Unix:
   belongs to ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups)). It is open
   while Chromium shows it, at its bounds relative to the top-level window, below the rectangle it
   was opened from when Chromium gives one, or for a submenu beside its item on the side Chromium
-  asks for; the compositor may move it to fit, or flip a submenu to the other side. A popup cannot
-  be moved or resized, so one given new bounds opens again. A menu's or a `<select>` list's keys
+  asks for; the compositor may move it to fit, or flip a submenu to the other side. Its compositor
+  window opens the first time Chromium shows it, and after that is hidden, shown again and moved
+  with new bounds without closing, so what draws it lasts as long as the platform window. Shown
+  again, it is placed again first, since its owner may have moved meanwhile, and a popup the
+  compositor will not show again, as for an owner that has lost the focus, is dismissed, as one it
+  will not open is. A window the compositor never shows, such as a drag image or a popup of a
+  window that cannot own one, opens none. A menu's or a `<select>` list's keys
   go up its chain of owners to the first window that keeps its own, where Chromium looks for them,
   and the top-level window stays active while one of its popups has the focus. A press on the
   top-level window that dismisses its popups is dropped with its release; a press on a menu with
@@ -301,15 +319,19 @@ where DesktopOS is like it and Linux where it is a Unix:
   a handle descriptor for Mojo, through an interface the Ozone platform adds to the GPU process,
   which takes them on a thread of its own. A GPU process started again after a crash is given a new
   channel to every open window, and a popup opened again gives one for its new compositor window.
-  An opaque top-level window, such as a browser window, Viz composites on the GPU where it can: the
-  GPU process asks for another channel to the window, waiting for the browser's if it has not come
-  yet, and ANGLE's DesktopOS window surface presents on it, through Mesa's
+  Viz composites a window on the GPU where it can, top-level windows, menus, bubbles and other
+  popups alike: the GPU process asks for another channel to the window, waiting for the browser's
+  if it has not come yet, and ANGLE's DesktopOS window surface presents on it, through Mesa's
   `VK_DESKTOP_window_surface` ([windows](../../DesktopOS/ports/mesa/README.md#windows)), which
-  the OS offers where the compositor composes on the AMD GPU. Menus, bubbles and other popups,
-  tooltips and translucent windows Viz composites in software, since a buffer drawn on the GPU is
-  opaque to the compositor and a popup is opened anew each time it is shown. So does every window
-  where a window cannot have a GPU surface, as where no Vulkan driver offers window surfaces: Viz
-  then turns GPU compositing off. A window composited in software is drawn through the platform's
+  the OS offers where the compositor composes on the AMD GPU. An opaque window draws with an EGL
+  config without alpha, and a translucent one, such as a menu with rounded corners, with one that
+  has alpha, which ANGLE presents premultiplied for the compositor to blend. The browser tells the
+  GPU process when a window closes, so a GPU surface still waiting for its channel stops waiting
+  and draws nowhere: Viz takes a surface that cannot be made to mean the GPU cannot composite.
+  Tooltips Viz composites in software, as on every platform, and so a window the compositor never
+  shows. So does every window where a window cannot have a GPU surface, as where no Vulkan driver
+  offers window surfaces: Viz then turns GPU compositing off. A window composited in software is
+  drawn through the platform's
   canvas, which keeps Viz's frame in a bitmap and copies what changed into a buffer it acquires on
   the channel the browser gave, redrawing what a reused buffer lacks from its age and a history of
   damage. One frame is in flight at a time, acknowledged once the compositor has it. A frame for a
@@ -454,9 +476,9 @@ checked in a running browser.
 - **No sandbox.** Every child runs with the browser's authority. Confining renderers is a
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
-- **The GPU.** Only opaque top-level windows are composited on the GPU; popups, menus, bubbles,
-  tooltips and translucent windows are composited in software ([drawing](#how-it-is-ported)).
-  Compositing on the GPU has run on the laptop; rasterization on the GPU has not been tried there.
+- **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). Compositing
+  top-level windows and rasterizing on the GPU have run on the laptop; compositing popups there,
+  and translucent windows drawn on the GPU, have not been tried.
   WebGPU is not built. The GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
   MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
@@ -479,7 +501,8 @@ checked in a running browser.
   second bubble of the browser window closes the first. Chromium places menus within the window,
   which it takes for the screen, and the compositor holds them within the screen, so a menu taller
   than the window is cut off at the window's bottom with a scroll arrow. Menus have no outline, so a
-  white menu over a white page shows only its items.
+  white menu over a white page shows only its items. A popup shown again shows what it last drew
+  until it draws again, which can be its old contents for a frame.
 - **Sound** has one output, the OS's, and no input: capture is silence, since DesktopOS records
   no sound. The delay the browser reports for synchronizing sound with video is an estimate
   ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with

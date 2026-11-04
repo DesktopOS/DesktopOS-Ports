@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 14:50:44 -0500
+Subject: [PATCH 3/3] Present DesktopOS windows with alpha premultiplied, and
+ opaque ones without
+
+The DesktopOS display offers BGRX configs for windows beside BGRA ones,
+as the Mac, Fuchsia and Windows displays do. A window surface whose
+config has alpha asks the swapchain for premultiplied composite alpha,
+which the DesktopOS compositor blends over what is beneath the window, as
+GLES clients draw; one without alpha stays opaque, and the compositor
+copies it whatever its alpha holds.
+---
+ src/libANGLE/renderer/vulkan/SurfaceVk.cpp                | 7 +++++++
+ .../renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp      | 8 +++++---
+ 2 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
+index 44ef0ad..674f3b9 100644
+--- a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
++++ b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
+@@ -1417,6 +1417,13 @@ angle::Result WindowSurfaceVk::initializeImpl(DisplayVk *displayVk, bool *anyMat
+     {
+         mCompositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+     }
++    // DesktopOS blends a window with alpha over what is beneath it, premultiplied, as GLES clients
++    // draw; an opaque window has a config without alpha.
++    if (angle::IsDesktopOS() && mState.config->alphaSize != 0 &&
++        (surfaceCaps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR) != 0)
++    {
++        mCompositeAlpha = VK_COMPOSITE_ALPHA_PRE_MULTIPLIED_BIT_KHR;
++    }
+ 
+     if ((surfaceCaps.supportedCompositeAlpha & mCompositeAlpha) == 0)
+     {
+diff --git a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
+index 50f30e4..26e79eb 100644
+--- a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
++++ b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
+@@ -81,7 +81,7 @@ SurfaceImpl *DisplayVkDesktopOS::createWindowSurfaceVk(const egl::SurfaceState &
+ egl::ConfigSet DisplayVkDesktopOS::generateConfigs()
+ {
+     std::vector<GLenum> colorFormats;
+-    constexpr GLenum kDesiredColorFormats[] = {GL_RGBA8, GL_BGRA8_EXT, GL_RGB565,
++    constexpr GLenum kDesiredColorFormats[] = {GL_RGBA8, GL_BGRA8_EXT, GL_BGRX8_ANGLEX, GL_RGB565,
+                                                GL_RGB8,  GL_RGB10_A2,  GL_RGBA16F};
+     for (GLenum glFormat : kDesiredColorFormats)
+     {
+@@ -107,8 +107,10 @@ egl::ConfigSet DisplayVkDesktopOS::generateConfigs()
+ 
+ void DisplayVkDesktopOS::checkConfigSupport(egl::Config *config)
+ {
+-    // A DesktopOS window's buffers are 32-bit pixels, blue in the lowest byte.
+-    if (!mHasWindows || config->renderTargetFormat != GL_BGRA8_EXT)
++    // A DesktopOS window's buffers are 32-bit pixels, blue in the lowest byte: with alpha for a
++    // window blended over what is beneath it, or without for an opaque one.
++    if (!mHasWindows || (config->renderTargetFormat != GL_BGRA8_EXT &&
++                         config->renderTargetFormat != GL_BGRX8_ANGLEX))
+     {
+         config->surfaceType &= ~EGL_WINDOW_BIT;
+     }

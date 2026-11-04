@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 2 Nov 2026 17:22:48 -0500
-Subject: [PATCH 42/52] Share the clipboard with DesktopOS's other programs
+Subject: [PATCH 42/53] Share the clipboard with DesktopOS's other programs
 
 The DesktopOS Ozone platform had no PlatformClipboard, so Chromium kept its
 own clipboard and nothing else could paste what it copied. DesktopOSClipboard

@@ -1,0 +1,1004 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 14:50:55 -0500
+Subject: [PATCH 53/53] Composite DesktopOS popups on the GPU, keeping each
+ one's window
+
+A popup's compositor window is opened the first time it is shown, and
+after that hidden, shown again and moved without closing
+(Window.setPopupShown and Window.placePopup), so the GPU surface Viz
+draws it with lasts as long as the platform window does. Menus, bubbles
+and the omnibox's suggestions are then composited on the GPU as
+top-level windows are. A translucent window draws with an EGL config
+that has alpha, which ANGLE presents premultiplied for the compositor to
+blend; an opaque one draws with one that has none. Tooltips stay in
+software, as on every platform, and so does a window the compositor
+never shows, such as a drag image, which the DesktopOS extension
+reports.
+
+The browser tells the GPU service when a window closes. A GPU surface
+waiting for a channel to it then stops waiting, and draws nowhere
+rather than failing, since Viz takes a failed surface to mean the GPU
+cannot composite and moves every window to software.
+---
+ .../desktopos/desktopos_connection.cc         |  67 +++++-
+ .../platform/desktopos/desktopos_connection.h |  12 +-
+ .../platform/desktopos/desktopos_gpu_host.cc  |   7 +
+ .../platform/desktopos/desktopos_gpu_host.h   |   3 +
+ .../desktopos/desktopos_gpu_service.cc        |   5 +
+ .../desktopos/desktopos_gpu_service.h         |   1 +
+ .../platform/desktopos/desktopos_presenter.cc |  72 +++++-
+ .../platform/desktopos/desktopos_presenter.h  |  27 ++-
+ .../desktopos/desktopos_surface_factory.cc    | 102 ++++++++-
+ .../platform/desktopos/desktopos_window.cc    | 210 +++++++++++-------
+ .../platform/desktopos/desktopos_window.h     |  21 +-
+ .../desktopos/mojom/desktopos_gpu.mojom       |   5 +
+ .../extensions/desktopos_extension.h          |   5 +
+ .../desktop_window_tree_host_platform.cc      |  18 +-
+ 14 files changed, 442 insertions(+), 113 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index a79b01c38b..3466434c10 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -177,7 +177,15 @@ void DesktopOSWindowConnection::Close() {
+     return;
+   }
+   stopping_ = true;
+-  DesktopOSConnection::Get().windows_.erase(widget_);
++  auto& connection = DesktopOSConnection::Get();
++  connection.windows_.erase(widget_);
++  // A GPU surface waiting for a channel to the window waits no longer.
++  if (connection.gpu_launch_ != 0) {
++    connection.gpu_host_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(&DesktopOSGpuHost::Forget, connection.gpu_host_,
++                       connection.gpu_launch_, widget_));
++  }
+   CancelFileDialog();
+   Answered();
+   window_.stop();
+@@ -194,6 +202,60 @@ desktop::base::Task DesktopOSWindowConnection::Finish() {
+   delete this;
+ }
+ 
++void DesktopOSWindowConnection::PlacePopup(PopupRequest request) {
++  if (stopping_ || !popup_) {
++    return;
++  }
++  ++running_;
++  ++placing_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         PopupRequest request) -> desktop::base::Task {
++        // Asked for before the popup has opened, it waits until it has.
++        co_await OpenAnswered{self};
++        if (self->open_ && !self->stopping_) {
++          desktop::window::PopupArea granted;
++          if (co_await self->window_.placePopup(request.anchor, request.width,
++                                                request.height, &granted,
++                                                request.placement)) {
++            self->granted_ = granted;
++          } else if (!self->stopping_) {
++            LOG(WARNING) << "The compositor would not move a popup.";
++          }
++        }
++        if (--self->placing_ == 0 && self->open_ && !self->stopping_) {
++          self->Configured();
++        }
++        --self->running_;
++      }(this, std::move(request)));
++}
++
++void DesktopOSWindowConnection::SetPopupShown(bool shown) {
++  if (stopping_ || !popup_) {
++    return;
++  }
++  ++running_;
++  ++placing_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self, bool shown) -> desktop::base::Task {
++        co_await OpenAnswered{self};
++        if (self->open_ && !self->stopping_) {
++          desktop::window::PopupArea granted;
++          if (co_await self->window_.setPopupShown(shown, &granted)) {
++            self->granted_ = granted;
++          } else if (!self->stopping_) {
++            // Refused as opening it again would be, as for an owner that has
++            // lost focus meanwhile: the popup is dismissed.
++            self->Lost();
++          }
++        }
++        if (--self->placing_ == 0 && self->open_ && !self->stopping_) {
++          self->Configured();
++        }
++        --self->running_;
++      }(this, shown));
++}
++
+ void DesktopOSWindowConnection::SetTitle(std::string title) {
+   title_ = title;
+   if (stopping_ || !open_) {
+@@ -519,7 +581,8 @@ desktop::base::Task DesktopOSWindowConnection::FollowConfiguration() {
+       }
+       break;
+     }
+-    if (!stopping_) {
++    // A popup being placed reports its new size with its new place.
++    if (!stopping_ && placing_ == 0) {
+       Configured();
+     }
+   }
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 41c27e8315..f798a0c4e2 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -129,9 +129,16 @@ class DesktopOSWindowConnection {
+       delete;
+ 
+   // Stops the window, closes it once its coroutines have finished, and
+-  // destroys this.
++  // destroys this. The GPU service forgets it.
+   void Close();
+ 
++  // A popup's place and visibility, which it changes without closing (the OS
++  // checkout's services/windows.md, Anchored popups). Its new place reaches
++  // the UI thread as a configuration. A popup the compositor will not show is
++  // lost, as one it would not open is.
++  void PlacePopup(PopupRequest request);
++  void SetPopupShown(bool shown);
++
+   // Changes the caption, or sets the one the window opens with.
+   void SetTitle(std::string title);
+   // Asks for the window to enter or leave fullscreen. `done` runs here with
+@@ -214,6 +221,9 @@ class DesktopOSWindowConnection {
+   const std::optional<PopupRequest> popup_;
+   // Where the compositor put a popup, in its owner's logical units.
+   desktop::window::PopupArea granted_;
++  // The popup calls made and not yet answered, which are answered in turn:
++  // Configured reports a place only once the last has been.
++  int placing_ = 0;
+   const scoped_refptr<base::SequencedTaskRunner> ui_runner_;
+   const base::WeakPtr<DesktopOSWindow> ui_window_;
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_host.cc b/ui/ozone/platform/desktopos/desktopos_gpu_host.cc
+index 8fe18e05d5..ffb5226578 100644
+--- a/ui/ozone/platform/desktopos/desktopos_gpu_host.cc
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_host.cc
+@@ -27,6 +27,13 @@ void DesktopOSGpuHost::Attach(uint32_t launch,
+                      mojo::PlatformHandle(std::move(descriptor)));
+ }
+ 
++void DesktopOSGpuHost::Forget(uint32_t launch, gfx::AcceleratedWidget widget) {
++  if (launch != launch_ || !gpu_.is_bound()) {
++    return;
++  }
++  gpu_->ForgetWindow(widget);
++}
++
+ void DesktopOSGpuHost::OnChannelDestroyed(int host_id) {}
+ 
+ void DesktopOSGpuHost::OnGpuServiceLaunched(
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_host.h b/ui/ozone/platform/desktopos/desktopos_gpu_host.h
+index 2ddf8cff1e..574976cdae 100644
+--- a/ui/ozone/platform/desktopos/desktopos_gpu_host.h
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_host.h
+@@ -37,6 +37,9 @@ class DesktopOSGpuHost : public GpuPlatformSupportHost {
+               gfx::AcceleratedWidget widget,
+               bool translucent,
+               base::ScopedFD descriptor);
++  // Tells the GPU service of launch `launch` that `widget`'s window has
++  // closed, unless another has been launched since.
++  void Forget(uint32_t launch, gfx::AcceleratedWidget widget);
+ 
+   // GpuPlatformSupportHost:
+   void OnChannelDestroyed(int host_id) override;
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_service.cc b/ui/ozone/platform/desktopos/desktopos_gpu_service.cc
+index 6164975ea3..63112f3b23 100644
+--- a/ui/ozone/platform/desktopos/desktopos_gpu_service.cc
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_service.cc
+@@ -48,4 +48,9 @@ void DesktopOSGpuService::AttachWindow(uint32_t widget,
+   });
+ }
+ 
++void DesktopOSGpuService::ForgetWindow(uint32_t widget) {
++  DesktopOSConnection::Get().Post(
++      [widget] { DesktopOSPresenters::Get().Detach(widget); });
++}
++
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_gpu_service.h b/ui/ozone/platform/desktopos/desktopos_gpu_service.h
+index 63ac4b8e86..906cf213de 100644
+--- a/ui/ozone/platform/desktopos/desktopos_gpu_service.h
++++ b/ui/ozone/platform/desktopos/desktopos_gpu_service.h
+@@ -30,6 +30,7 @@ class DesktopOSGpuService : public mojom::DesktopOSGpuService {
+   void AttachWindow(uint32_t widget,
+                     bool translucent,
+                     mojo::PlatformHandle channel) override;
++  void ForgetWindow(uint32_t widget) override;
+ 
+  private:
+   mojo::ReceiverSet<mojom::DesktopOSGpuService> receivers_;
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.cc b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+index 8a0c472c70..816175a6a0 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.cc
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+@@ -20,12 +20,15 @@ namespace {
+ // between two buffers, so a reused buffer is usually two commits old.
+ constexpr size_t kHistory = 4;
+ 
++// How many detached windows are remembered.
++constexpr size_t kDetached = 64;
++
+ }  // namespace
+ 
+ struct DesktopOSPresenters::ConnectRequest {
+-  // Signaled once `channel` is set, valid or not.
++  // Signaled once `connection` is set, with a channel or not.
+   base::WaitableEvent done;
+-  desktop::base::Channel channel;
++  Connection connection;
+ };
+ 
+ // static
+@@ -35,7 +38,7 @@ DesktopOSPresenters& DesktopOSPresenters::Get() {
+ }
+ 
+ // static
+-desktop::base::Channel DesktopOSPresenters::Connect(
++DesktopOSPresenters::Connection DesktopOSPresenters::Connect(
+     gfx::AcceleratedWidget widget,
+     base::TimeDelta timeout) {
+   // Shared with the executor, which may answer after the wait has ended; the
+@@ -45,13 +48,18 @@ desktop::base::Channel DesktopOSPresenters::Connect(
+     DesktopOSPresenters::Get().Serve(widget, request);
+   });
+   if (!request->done.TimedWait(timeout)) {
+-    return desktop::base::Channel();
++    return Connection();
+   }
+-  return std::move(request->channel);
++  return std::move(request->connection);
+ }
+ 
+ void DesktopOSPresenters::Serve(gfx::AcceleratedWidget widget,
+                                 std::shared_ptr<ConnectRequest> request) {
++  if (std::ranges::find(detached_, widget) != detached_.end()) {
++    request->connection.gone = true;
++    request->done.Signal();
++    return;
++  }
+   auto found = presenters_.find(widget);
+   if (found != presenters_.end() && found->second->ready()) {
+     found->second->Connect(std::move(request));
+@@ -65,6 +73,8 @@ DesktopOSPresenters::DesktopOSPresenters() = default;
+ void DesktopOSPresenters::Attach(gfx::AcceleratedWidget widget,
+                                  bool translucent,
+                                  desktop::base::Channel channel) {
++  // A window opened again is attached again.
++  std::erase(detached_, widget);
+   // A frame the replaced presenter was committing comes back through Requeue.
+   if (auto found = presenters_.find(widget); found != presenters_.end()) {
+     DesktopOSPresenter* replaced = found->second;
+@@ -83,6 +93,11 @@ void DesktopOSPresenters::Present(gfx::AcceleratedWidget widget,
+     found->second->Present(std::move(presentation));
+     return;
+   }
++  // No channel comes for a detached window.
++  if (std::ranges::find(detached_, widget) != detached_.end()) {
++    std::move(presentation.done).Run(false);
++    return;
++  }
+   // The canvas presents one frame at a time, so none is waiting already.
+   if (auto waiting = waiting_.find(widget); waiting != waiting_.end()) {
+     std::move(waiting->second.done).Run(false);
+@@ -95,6 +110,36 @@ void DesktopOSPresenters::Forget(gfx::AcceleratedWidget widget) {
+   waiting_.erase(widget);
+ }
+ 
++void DesktopOSPresenters::Detach(gfx::AcceleratedWidget widget) {
++  if (std::ranges::find(detached_, widget) == detached_.end()) {
++    detached_.push_back(widget);
++    if (detached_.size() > kDetached) {
++      detached_.pop_front();
++    }
++  }
++  if (auto found = presenters_.find(widget); found != presenters_.end()) {
++    DesktopOSPresenter* presenter = found->second;
++    presenters_.erase(found);
++    presenter->Close();
++  }
++  // Viz draws nothing more for the window until its frame is answered.
++  if (auto waiting = waiting_.find(widget); waiting != waiting_.end()) {
++    DesktopOSPresentation presentation = std::move(waiting->second);
++    waiting_.erase(waiting);
++    std::move(presentation.done).Run(false);
++  }
++  if (auto connecting = connecting_.find(widget);
++      connecting != connecting_.end()) {
++    std::vector<std::shared_ptr<ConnectRequest>> requests =
++        std::move(connecting->second);
++    connecting_.erase(connecting);
++    for (auto& request : requests) {
++      request->connection.gone = true;
++      request->done.Signal();
++    }
++  }
++}
++
+ void DesktopOSPresenters::Ready(DesktopOSPresenter* presenter) {
+   auto found = presenters_.find(presenter->widget());
+   if (found == presenters_.end() || found->second != presenter) {
+@@ -132,7 +177,9 @@ void DesktopOSPresenters::Requeue(gfx::AcceleratedWidget widget,
+ 
+ DesktopOSPresenter::DesktopOSPresenter(gfx::AcceleratedWidget widget,
+                                        bool translucent)
+-    : widget_(widget), window_(DesktopOSConnection::Get().executor()) {
++    : widget_(widget),
++      translucent_(translucent),
++      window_(DesktopOSConnection::Get().executor()) {
+   window_.setTranslucent(translucent);
+ }
+ 
+@@ -181,10 +228,15 @@ void DesktopOSPresenter::Connect(
+       [](DesktopOSPresenter* self,
+          std::shared_ptr<DesktopOSPresenters::ConnectRequest> request)
+           -> desktop::base::Task {
+-        request->channel = co_await self->window_.connect();
+-        if (!request->channel.valid() && !self->stopping_) {
+-          LOG(ERROR) << "The compositor refused another channel to a "
+-                        "DesktopOS window.";
++        request->connection.channel = co_await self->window_.connect();
++        request->connection.translucent = self->translucent_;
++        if (!request->connection.channel.valid()) {
++          // A window closing refuses a channel, as one that has closed does.
++          request->connection.gone = self->stopping_ || self->lost_;
++          if (!request->connection.gone) {
++            LOG(ERROR) << "The compositor refused another channel to a "
++                          "DesktopOS window.";
++          }
+         }
+         request->done.Signal();
+         --self->running_;
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.h b/ui/ozone/platform/desktopos/desktopos_presenter.h
+index 141e74304b..4cd584c6bc 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.h
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.h
+@@ -47,14 +47,24 @@ struct DesktopOSPresentation {
+ // instead (Connect), on which ANGLE's window surface presents.
+ class DesktopOSPresenters {
+  public:
++  // A channel for a window's GPU surface, or why there is none.
++  struct Connection {
++    desktop::base::Channel channel;
++    // Whether the window blends its buffers' alpha over what is beneath it.
++    bool translucent = false;
++    // With no channel, whether that is because the window has closed or was
++    // refused, so that none will come.
++    bool gone = false;
++  };
++
+   static DesktopOSPresenters& Get();
+ 
+   // From any thread but the executor's: another channel to `widget`'s window,
+   // made once the browser has given this process one, for a GPU surface to
+-  // present on. Waits for it, and gives an invalid channel if none came within
+-  // `timeout`.
+-  static desktop::base::Channel Connect(gfx::AcceleratedWidget widget,
+-                                        base::TimeDelta timeout);
++  // present on. Waits for it, and gives none if it did not come within
++  // `timeout` or the window went first.
++  static Connection Connect(gfx::AcceleratedWidget widget,
++                            base::TimeDelta timeout);
+ 
+   DesktopOSPresenters(const DesktopOSPresenters&) = delete;
+   DesktopOSPresenters& operator=(const DesktopOSPresenters&) = delete;
+@@ -68,6 +78,10 @@ class DesktopOSPresenters {
+                DesktopOSPresentation presentation);
+   // Drops the frame waiting for `widget`, whose canvas has gone.
+   void Forget(gfx::AcceleratedWidget widget);
++  // `widget`'s window has closed, or was refused: its presenter closes, the
++  // frame waiting for it is dropped, and a GPU surface waiting for a channel to
++  // it, or asking for one from now on, gets none.
++  void Detach(gfx::AcceleratedWidget widget);
+ 
+  private:
+   friend class base::NoDestructor<DesktopOSPresenters>;
+@@ -95,6 +109,9 @@ class DesktopOSPresenters {
+   std::map<gfx::AcceleratedWidget,
+            std::vector<std::shared_ptr<ConnectRequest>>>
+       connecting_;
++  // The windows detached last, latest last: enough that a surface Viz asks
++  // for just after its window closed finds it among them.
++  std::deque<gfx::AcceleratedWidget> detached_;
+ };
+ 
+ // One window's frames, committed through a channel to it. Lives from Attach
+@@ -117,6 +134,7 @@ class DesktopOSPresenter {
+   void Connect(std::shared_ptr<DesktopOSPresenters::ConnectRequest> request);
+ 
+   gfx::AcceleratedWidget widget() const { return widget_; }
++  bool translucent() const { return translucent_; }
+   // Whether frames can be given to Present.
+   bool ready() const { return attached_ && !stopping_; }
+ 
+@@ -130,6 +148,7 @@ class DesktopOSPresenter {
+   void Lost();
+ 
+   const gfx::AcceleratedWidget widget_;
++  const bool translucent_;
+   desktop::window::Window window_;
+   bool attached_ = false;
+   bool stopping_ = false;
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index 4f147fba0f..b4ced98854 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -10,6 +10,7 @@
+ #include <memory>
+ #include <type_traits>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+@@ -23,7 +24,10 @@
+ #include "third_party/skia/include/core/SkSurface.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/presentation_feedback.h"
++#include "ui/gfx/swap_result.h"
+ #include "ui/gfx/vsync_provider.h"
++#include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_display.h"
+ #include "ui/gl/gl_implementation.h"
+ #include "ui/gl/gl_surface.h"
+@@ -137,18 +141,73 @@ Window NativeWindowOf(const desktop::base::Channel& channel) {
+   }
+ }
+ 
++// The EGL config a window's GPU surface draws with: 32-bit, blue in the lowest
++// byte as the window's buffers are, and with alpha only for a translucent
++// window, which ANGLE then presents premultiplied, for the compositor to blend
++// over what is beneath it. An opaque window's has none, so the compositor
++// copies it whatever Viz leaves in its alpha. Null where no config can draw a
++// window.
++EGLConfig WindowConfig(EGLDisplay display, bool translucent) {
++  const EGLint alpha = translucent ? 8 : 0;
++  const EGLint attributes[] = {EGL_RED_SIZE,
++                               8,
++                               EGL_GREEN_SIZE,
++                               8,
++                               EGL_BLUE_SIZE,
++                               8,
++                               EGL_ALPHA_SIZE,
++                               alpha,
++                               EGL_RENDERABLE_TYPE,
++                               EGL_OPENGL_ES2_BIT,
++                               EGL_SURFACE_TYPE,
++                               EGL_WINDOW_BIT | EGL_PBUFFER_BIT,
++                               EGL_NONE};
++  EGLint count = 0;
++  if (!eglChooseConfig(display, attributes, nullptr, 0, &count) || count <= 0) {
++    return nullptr;
++  }
++  std::vector<EGLConfig> configs(static_cast<size_t>(count));
++  if (!eglChooseConfig(display, attributes, configs.data(), count, &count)) {
++    return nullptr;
++  }
++  configs.resize(static_cast<size_t>(count));
++  // The sizes are minimums, and the best config comes first, so the first of
++  // exactly these sizes.
++  for (EGLConfig config : configs) {
++    EGLint red = 0;
++    EGLint found = -1;
++    if (eglGetConfigAttrib(display, config, EGL_RED_SIZE, &red) && red == 8 &&
++        eglGetConfigAttrib(display, config, EGL_ALPHA_SIZE, &found) &&
++        found == alpha) {
++      return config;
++    }
++  }
++  return nullptr;
++}
++
+ // A window Viz composites on the GPU: ANGLE's DesktopOS window surface, which
+ // presents through VK_DESKTOP_window_surface on a channel to the window of its
+ // own. The channel stays open, and unused, until the EGL surface is destroyed.
+ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+  public:
+-  DesktopOSGLSurface(gl::GLDisplayEGL* display, desktop::base::Channel channel)
++  DesktopOSGLSurface(gl::GLDisplayEGL* display,
++                     desktop::base::Channel channel,
++                     bool translucent)
+       : NativeViewGLSurfaceEGL(display, NativeWindowOf(channel), nullptr),
+-        channel_(std::move(channel)) {}
++        channel_(std::move(channel)),
++        translucent_(translucent) {}
+ 
+   DesktopOSGLSurface(const DesktopOSGLSurface&) = delete;
+   DesktopOSGLSurface& operator=(const DesktopOSGLSurface&) = delete;
+ 
++  // gl::NativeViewGLSurfaceEGL:
++  EGLConfig GetConfig() override {
++    if (!config_) {
++      config_ = WindowConfig(display_->GetDisplay(), translucent_);
++    }
++    return config_;
++  }
++
+  private:
+   ~DesktopOSGLSurface() override {
+     // Before the channel closes.
+@@ -156,6 +215,33 @@ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+   }
+ 
+   desktop::base::Channel channel_;
++  const bool translucent_;
++};
++
++// What Viz draws a window into whose compositor window closed, or was refused,
++// before a channel to it reached this process: nowhere. Viz takes failing to
++// make a window's surface to mean the GPU cannot composite, and composites
++// every window in software from then on, but such a window is closing, as a
++// popup the compositor would not open is.
++class DesktopOSDiscardingSurface : public gl::PbufferGLSurfaceEGL {
++ public:
++  explicit DesktopOSDiscardingSurface(gl::GLDisplayEGL* display)
++      : PbufferGLSurfaceEGL(display, gfx::Size(1, 1)) {}
++
++  DesktopOSDiscardingSurface(const DesktopOSDiscardingSurface&) = delete;
++  DesktopOSDiscardingSurface& operator=(const DesktopOSDiscardingSurface&) =
++      delete;
++
++  // gl::PbufferGLSurfaceEGL:
++  bool IsOffscreen() override { return false; }
++  gfx::SwapResult SwapBuffers(PresentationCallback callback,
++                              gfx::FrameData data) override {
++    std::move(callback).Run(gfx::PresentationFeedback::Failure());
++    return gfx::SwapResult::SWAP_ACK;
++  }
++
++ private:
++  ~DesktopOSDiscardingSurface() override = default;
+ };
+ 
+ // ANGLE, linked into Chromium, on its Vulkan backend, through its DesktopOS
+@@ -176,15 +262,21 @@ class GLOzoneEGLDesktopOS : public GLOzoneEGL {
+   scoped_refptr<gl::GLSurface> CreateViewGLSurface(
+       gl::GLDisplay* display,
+       gfx::AcceleratedWidget window) override {
+-    desktop::base::Channel channel =
++    DesktopOSPresenters::Connection connection =
+         DesktopOSPresenters::Connect(window, kChannelWait);
+-    if (!channel.valid()) {
++    if (!connection.channel.valid()) {
++      if (connection.gone) {
++        return gl::InitializeGLSurface(
++            base::MakeRefCounted<DesktopOSDiscardingSurface>(
++                display->GetAs<gl::GLDisplayEGL>()));
++      }
+       LOG(ERROR) << "No channel to a DesktopOS window reached the GPU process "
+                     "for its GPU surface.";
+       return nullptr;
+     }
+     return gl::InitializeGLSurface(base::MakeRefCounted<DesktopOSGLSurface>(
+-        display->GetAs<gl::GLDisplayEGL>(), std::move(channel)));
++        display->GetAs<gl::GLDisplayEGL>(), std::move(connection.channel),
++        connection.translucent));
+   }
+   scoped_refptr<gl::GLSurface> CreateOffscreenGLSurface(
+       gl::GLDisplay* display,
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index f11a294ca0..4c9d0abf02 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -372,73 +372,12 @@ void DesktopOSWindow::OpenConnection() {
+   }
+   std::optional<DesktopOSWindowConnection::PopupRequest> popup;
+   if (kind_ != Kind::kTiled) {
+-    DesktopOSWindow* owner = ForWidget(owner_);
+-    if (!owner) {
++    popup = PopupRequestFor();
++    if (!popup) {
+       return;
+     }
+-    // In the owner's logical units, relative to where the owner is, since
+-    // Chromium's bounds and anchors are relative to the top-level window. A
+-    // popup's anchor is the rectangle it was opened from, such as a <select>
+-    // element, or else a strip along its top edge, since the compositor puts a
+-    // popup below its anchor if it fits.
+-    const float scale = owner->scale_;
+-    const gfx::Vector2d offset = owner->origin_.OffsetFromOrigin();
+-    requested_ = bounds_;
+-    const gfx::Rect logical =
+-        gfx::ScaleToEnclosingRect(bounds_, 1.0f / scale) - offset;
+-    gfx::Rect anchor(logical.x(), std::max(logical.y() - 1, 0),
+-                     logical.width(), 1);
+-    auto placement = desktop::window::PopupPlacement::kBelow;
+-    if (kind_ == Kind::kPopup) {
+-      if (auto owned = delegate_->GetOwnedWindowAnchorAndRectInDIP()) {
+-        anchor = gfx::ScaleToEnclosingRect(
+-                     delegate_->ConvertRectToPixels(owned->anchor_rect),
+-                     1.0f / scale) -
+-                 offset;
+-        // A submenu goes beside the item it is from, on the side Chromium
+-        // chose, level with the item, or as much higher as Chromium puts it so
+-        // that its first item lines up with that one. Chromium also moves a
+-        // submenu to fit the window, which it takes for the screen; where it
+-        // goes then is left to the compositor, which knows the screen.
+-        switch (owned->anchor_position) {
+-          case OwnedWindowAnchorPosition::kTopRight:
+-          case OwnedWindowAnchorPosition::kRight:
+-            placement = desktop::window::PopupPlacement::kRight;
+-            break;
+-          case OwnedWindowAnchorPosition::kTopLeft:
+-          case OwnedWindowAnchorPosition::kLeft:
+-            placement = desktop::window::PopupPlacement::kLeft;
+-            break;
+-          default:
+-            break;
+-        }
+-        if (placement != desktop::window::PopupPlacement::kBelow) {
+-          const int lift = anchor.y() - logical.y();
+-          const int top =
+-              lift >= 0 && lift <= kMostSubmenuLift ? logical.y() : anchor.y();
+-          const int owner_height =
+-              std::max(static_cast<int>(owner->bounds_.height() / scale), 1);
+-          anchor.set_y(std::clamp(top, 0, owner_height - 1));
+-          anchor.set_height(1);
+-        }
+-      }
+-    }
+-    popup = DesktopOSWindowConnection::PopupRequest{
+-        .owner = owner_,
+-        .anchor = {.x = anchor.x(),
+-                   .y = anchor.y(),
+-                   .width = static_cast<uint32_t>(std::max(anchor.width(), 1)),
+-                   .height =
+-                       static_cast<uint32_t>(std::max(anchor.height(), 1))},
+-        .width = static_cast<uint32_t>(std::max(logical.width(), 1)),
+-        .height = static_cast<uint32_t>(std::max(logical.height(), 1)),
+-        .tooltip = kind_ == Kind::kTooltip,
+-        .placement = placement,
+-    };
+-    if (kind_ == Kind::kPopup) {
+-      holds_owner_ = true;
+-      owner->PopupOpened();
+-    }
++    shown_ = true;
++    HoldOwner();
+   }
+   open_ = true;
+   DesktopOSConnection::Get().Post(
+@@ -450,21 +389,103 @@ void DesktopOSWindow::OpenConnection() {
+       });
+ }
+ 
++std::optional<DesktopOSWindowConnection::PopupRequest>
++DesktopOSWindow::PopupRequestFor() {
++  DesktopOSWindow* owner = ForWidget(owner_);
++  if (!owner) {
++    return std::nullopt;
++  }
++  // In the owner's logical units, relative to where the owner is, since
++  // Chromium's bounds and anchors are relative to the top-level window. A
++  // popup's anchor is the rectangle it was opened from, such as a <select>
++  // element, or else a strip along its top edge, since the compositor puts a
++  // popup below its anchor if it fits.
++  const float scale = owner->scale_;
++  const gfx::Vector2d offset = owner->origin_.OffsetFromOrigin();
++  requested_ = bounds_;
++  const gfx::Rect logical =
++      gfx::ScaleToEnclosingRect(bounds_, 1.0f / scale) - offset;
++  gfx::Rect anchor(logical.x(), std::max(logical.y() - 1, 0), logical.width(),
++                   1);
++  auto placement = desktop::window::PopupPlacement::kBelow;
++  if (kind_ == Kind::kPopup) {
++    if (auto owned = delegate_->GetOwnedWindowAnchorAndRectInDIP()) {
++      anchor = gfx::ScaleToEnclosingRect(
++                   delegate_->ConvertRectToPixels(owned->anchor_rect),
++                   1.0f / scale) -
++               offset;
++      // A submenu goes beside the item it is from, on the side Chromium
++      // chose, level with the item, or as much higher as Chromium puts it so
++      // that its first item lines up with that one. Chromium also moves a
++      // submenu to fit the window, which it takes for the screen; where it
++      // goes then is left to the compositor, which knows the screen.
++      switch (owned->anchor_position) {
++        case OwnedWindowAnchorPosition::kTopRight:
++        case OwnedWindowAnchorPosition::kRight:
++          placement = desktop::window::PopupPlacement::kRight;
++          break;
++        case OwnedWindowAnchorPosition::kTopLeft:
++        case OwnedWindowAnchorPosition::kLeft:
++          placement = desktop::window::PopupPlacement::kLeft;
++          break;
++        default:
++          break;
++      }
++      if (placement != desktop::window::PopupPlacement::kBelow) {
++        const int lift = anchor.y() - logical.y();
++        const int top =
++            lift >= 0 && lift <= kMostSubmenuLift ? logical.y() : anchor.y();
++        const int owner_height =
++            std::max(static_cast<int>(owner->bounds_.height() / scale), 1);
++        anchor.set_y(std::clamp(top, 0, owner_height - 1));
++        anchor.set_height(1);
++      }
++    }
++  }
++  return DesktopOSWindowConnection::PopupRequest{
++      .owner = owner_,
++      .anchor = {.x = anchor.x(),
++                 .y = anchor.y(),
++                 .width = static_cast<uint32_t>(std::max(anchor.width(), 1)),
++                 .height = static_cast<uint32_t>(std::max(anchor.height(), 1))},
++      .width = static_cast<uint32_t>(std::max(logical.width(), 1)),
++      .height = static_cast<uint32_t>(std::max(logical.height(), 1)),
++      .tooltip = kind_ == Kind::kTooltip,
++      .placement = placement,
++  };
++}
++
+ void DesktopOSWindow::CloseConnection() {
+   if (!open_) {
+     return;
+   }
+   open_ = false;
++  shown_ = false;
+   configured_ = false;
+   // What the closed window sends from now on is ignored.
+   ++serial_;
+   WithConnection(
+       [](DesktopOSWindowConnection& connection) { connection.Close(); });
+-  if (holds_owner_) {
+-    holds_owner_ = false;
+-    if (DesktopOSWindow* owner = ForWidget(owner_)) {
+-      owner->PopupClosed();
+-    }
++  ReleaseOwner();
++}
++
++void DesktopOSWindow::HoldOwner() {
++  if (kind_ != Kind::kPopup || holds_owner_) {
++    return;
++  }
++  if (DesktopOSWindow* owner = ForWidget(owner_)) {
++    holds_owner_ = true;
++    owner->PopupOpened();
++  }
++}
++
++void DesktopOSWindow::ReleaseOwner() {
++  if (!holds_owner_) {
++    return;
++  }
++  holds_owner_ = false;
++  if (DesktopOSWindow* owner = ForWidget(owner_)) {
++    owner->PopupClosed();
+   }
+ }
+ 
+@@ -837,16 +858,40 @@ gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
+ 
+ void DesktopOSWindow::Show(bool inactive) {
+   visible_ = true;
+-  if (kind_ != Kind::kTiled) {
++  if (kind_ == Kind::kTiled) {
++    return;
++  }
++  if (!open_) {
+     OpenConnection();
++    return;
++  }
++  if (shown_) {
++    return;
++  }
++  // Placed again first, since its owner may have moved while it was hidden.
++  std::optional<DesktopOSWindowConnection::PopupRequest> request =
++      PopupRequestFor();
++  if (!request) {
++    return;
+   }
++  shown_ = true;
++  HoldOwner();
++  WithConnection([request = *request](DesktopOSWindowConnection& connection) {
++    connection.PlacePopup(request);
++    connection.SetPopupShown(true);
++  });
+ }
+ 
+ void DesktopOSWindow::Hide() {
+   visible_ = false;
+-  if (kind_ != Kind::kTiled) {
+-    CloseConnection();
++  if (kind_ == Kind::kTiled || !open_ || !shown_) {
++    return;
+   }
++  shown_ = false;
++  WithConnection([](DesktopOSWindowConnection& connection) {
++    connection.SetPopupShown(false);
++  });
++  ReleaseOwner();
+ }
+ 
+ void DesktopOSWindow::Close() {
+@@ -878,13 +923,18 @@ void DesktopOSWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
+   if (bounds == bounds_ || (open_ && bounds == requested_)) {
+     return;
+   }
+-  // A popup cannot be moved or resized, so it opens again.
+-  const bool reopen = open_;
+-  CloseConnection();
+   bounds_ = bounds;
+   delegate_->OnBoundsChanged({/*origin changed=*/true});
+-  if (reopen) {
+-    OpenConnection();
++  // Moved where it is, shown or hidden; the compositor's configuration says
++  // where it went.
++  if (open_) {
++    if (std::optional<DesktopOSWindowConnection::PopupRequest> request =
++            PopupRequestFor()) {
++      WithConnection(
++          [request = *request](DesktopOSWindowConnection& connection) {
++            connection.PlacePopup(request);
++          });
++    }
+   }
+ }
+ 
+@@ -1097,6 +1147,10 @@ void DesktopOSWindow::CancelFileDialog() {
+   });
+ }
+ 
++bool DesktopOSWindow::IsShown() const {
++  return kind_ != Kind::kHidden;
++}
++
+ void DesktopOSWindow::MoveCursorTo(const gfx::Point& location) {}
+ 
+ void DesktopOSWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 4d4bc96397..cb7709119c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -18,6 +18,7 @@
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/native_ui_types.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/platform_window/extensions/desktopos_extension.h"
+ #include "ui/platform_window/platform_window.h"
+ #include "ui/platform_window/platform_window_delegate.h"
+@@ -25,8 +26,6 @@
+ 
+ namespace ui {
+ 
+-class DesktopOSWindowConnection;
+-
+ // A Chromium window as a DesktopOS window. A top-level window is tiled: the
+ // compositor places it, sizes it and draws its frame, so its bounds are its
+ // content's size at the origin, and Chromium draws no frame of its own. A
+@@ -95,6 +94,7 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+       FileRequest request,
+       base::OnceCallback<void(std::optional<base::FilePath>)> chosen) override;
+   void CancelFileDialog() override;
++  bool IsShown() const override;
+ 
+  private:
+   enum class Kind {
+@@ -112,9 +112,17 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   static DesktopOSWindow* ForWidget(gfx::AcceleratedWidget widget);
+ 
+   // Opens the compositor window: at once for a tiled window, and for a popup
+-  // each time it is shown, since a popup cannot be moved or resized.
++  // the first time it is shown. A popup is then hidden, shown again and moved
++  // without closing, so that the GPU surface Viz draws it with lasts as long
++  // as it does.
+   void OpenConnection();
+   void CloseConnection();
++  // Where a popup goes for its bounds, which become the bounds requested, or
++  // nothing without an owner.
++  std::optional<DesktopOSWindowConnection::PopupRequest> PopupRequestFor();
++  // Counts an interactive popup in its owner's popups_ while it is shown.
++  void HoldOwner();
++  void ReleaseOwner();
+   // The window a popup's keys go to: its own, or for a menu or a web popup the
+   // first window it belongs to that keeps its own.
+   DesktopOSWindow* KeyTarget();
+@@ -158,8 +166,8 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   // A tiled window's content size in pixels at the origin, or a popup's
+   // bounds in pixels relative to its owner.
+   gfx::Rect bounds_;
+-  // The bounds a popup was last opened with, which the compositor may have
+-  // moved or shrunk.
++  // The bounds a popup was last opened or placed with, which the compositor
++  // may have moved or shrunk.
+   gfx::Rect requested_;
+   // Where the compositor put a popup, in the top-level window's logical units.
+   gfx::Point origin_;
+@@ -179,9 +187,10 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   int fullscreen_requests_ = 0;
+   bool configured_fullscreen_ = false;
+   // Whether a compositor window is open or opening, and the serial of the
+-  // latest one.
++  // latest one, and for a popup whether it is shown.
+   bool open_ = false;
+   uint32_t serial_ = 0;
++  bool shown_ = false;
+   // Whether this popup counts in its owner's popups_.
+   bool holds_owner_ = false;
+   // Interactive popups of this window that are open.
+diff --git a/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom b/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom
+index e3cdd32a95..5e9ee38a28 100644
+--- a/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom
++++ b/ui/ozone/platform/desktopos/mojom/desktopos_gpu.mojom
+@@ -14,4 +14,9 @@ interface DesktopOSGpuService {
+   // `translucent` says whether its buffers keep alpha, for the compositor to
+   // blend over what is beneath.
+   AttachWindow(uint32 widget, bool translucent, handle<platform> channel);
++
++  // Forgets the window `widget` names, which has closed or was refused: the
++  // channel given for it, if any, and a GPU surface waiting for one, which
++  // then draws nowhere, since none will come.
++  ForgetWindow(uint32 widget);
+ };
+diff --git a/ui/platform_window/extensions/desktopos_extension.h b/ui/platform_window/extensions/desktopos_extension.h
+index 71b80cb0e5..5d655fbcca 100644
+--- a/ui/platform_window/extensions/desktopos_extension.h
++++ b/ui/platform_window/extensions/desktopos_extension.h
+@@ -21,6 +21,7 @@ class PlatformWindow;
+ // or save dialog over itself, which the OS's Open service draws in a dialog of
+ // the window (the powerbox; the OS checkout's services/open.md). The file the
+ // person chooses is added to what the process sees before its path is given.
++// And it says whether the compositor shows it at all.
+ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+  public:
+   // A kind of file the dialog offers: a name to show and the extensions it
+@@ -64,6 +65,10 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+   // Closes the dialog the window shows, if any.
+   virtual void CancelFileDialog() = 0;
+ 
++  // False for a window the compositor never shows, as a drag image, which has
++  // no compositor window for Viz to draw it with on the GPU.
++  virtual bool IsShown() const = 0;
++
+  protected:
+   virtual ~DesktopOSExtension();
+ 
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index f40adc86d6..af0e76432c 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -57,6 +57,10 @@
+ #include "ui/views/widget/desktop_aura/desktop_drag_drop_client_ozone_linux.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "ui/platform_window/extensions/desktopos_extension.h"
++#endif
++
+ DEFINE_UI_CLASS_PROPERTY_TYPE(views::DesktopWindowTreeHostPlatform*)
+ 
+ namespace views {
+@@ -309,13 +313,13 @@ void DesktopWindowTreeHostPlatform::Init(const Widget::InitParams& params) {
+       params.force_software_compositing ||
+       params.type == Widget::InitParams::TYPE_TOOLTIP;
+ #if BUILDFLAG(IS_DESKTOPOS)
+-  // DesktopOS composites on the GPU only an opaque top-level window: a buffer
+-  // drawn on the GPU is opaque to its compositor, and a menu, bubble or other
+-  // popup is opened anew each time it is shown, which a GPU surface would have
+-  // to follow.
+-  force_software_compositing |=
+-      params.type != Widget::InitParams::TYPE_WINDOW ||
+-      params.opacity == Widget::InitParams::WindowOpacity::kTranslucent;
++  // A GPU surface draws into a compositor window, which DesktopOS does not open
++  // for every platform window.
++  if (platform_window()) {
++    if (auto* extension = ui::GetDesktopOSExtension(*platform_window())) {
++      force_software_compositing |= !extension->IsShown();
++    }
++  }
+ #endif
+   CreateCompositor(force_software_compositing, begin_frame_source != nullptr);
+ 
