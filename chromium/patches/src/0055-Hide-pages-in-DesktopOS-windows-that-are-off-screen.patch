@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 4 Nov 2026 16:46:22 -0500
+Subject: [PATCH 55/55] Hide pages in DesktopOS windows that are off screen
+
+The compositor tells a window when it goes off screen, as a tab of a
+stack behind another or in a hidden workspace, and when it comes back.
+A top-level window reports itself occluded meanwhile, which Aura applies
+to its pages as to a background tab's: they are hidden, and stop
+drawing. Occluded rather than hidden, since Aura applies a window's
+hidden state to its pages only on ChromeOS.
+---
+ ui/ozone/platform/desktopos/desktopos_window.cc | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index c2d19e7309..d62d5a720a 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -657,6 +657,19 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+       case desktop::window::Input::kClose:
+         delegate_->OnCloseRequest();
+         break;
++      case desktop::window::Input::kShown:
++      case desktop::window::Input::kHidden:
++        // A window off screen, as a tab of a stack behind another or in a
++        // hidden workspace, has its pages hidden as a background tab's are,
++        // so they stop drawing. It is occluded rather than hidden to Aura,
++        // which applies a hidden window's state to its pages only on ChromeOS.
++        if (kind_ == Kind::kTiled) {
++          delegate_->OnOcclusionStateChanged(
++              event.kind == desktop::window::Input::kShown
++                  ? PlatformWindowOcclusionState::kVisible
++                  : PlatformWindowOcclusionState::kOccluded);
++        }
++        break;
+       default:
+         break;
+     }

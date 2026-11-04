@@ -273,6 +273,14 @@ show what it had not drawn. With the platform window saying so (Ports `0054` in
 [patches/src](../chromium/patches/src)), the app menu over a black page on aarch64, in software,
 showed black around its corners; the x86_64 build with it has not run on the laptop.
 
+Later on 2026-11-04 a browser window hidden in a stack was tried on aarch64, the same way, in the
+production images of DesktopOS `bf679fc4d` with a bundle built against the export of its tree
+before that commit (recorded as `7776cf507b28-dirty`).
+A page put its visibility and a count of its animation frames in its title. A Terminal opened from
+the launcher became a tab of the browser's stack and hid it: the browser's tab label read
+"hidden 139", and five seconds later still did. Showing the browser's tab again with
+Super+Page Up made it "visible" and counting again.
+
 The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
 (the screen saver and idle time, modal windows, the battery, resident page counts), a missing
 `liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
@@ -304,7 +312,11 @@ where DesktopOS is like it and Linux where it is a Unix:
   answer and then configuration decide from there. The browser's window host follows a change the
   compositor makes, as Linux's follows a window manager's, so Super+Enter takes a fullscreen page
   out of fullscreen with the window, and a window the compositor opens fullscreen, as it does where
-  the browser's last window closed fullscreen, is in the browser's fullscreen.
+  the browser's last window closed fullscreen, is in the browser's fullscreen. A window the
+  compositor takes off screen, as a tab of a stack behind another or in a hidden workspace
+  ([input](../../DesktopOS/services/windows.md#input)), reports itself occluded until it is shown,
+  so its pages are hidden as a background tab's are and stop drawing; Aura applies a window's
+  hidden state to its pages only on ChromeOS.
 - **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the window
   that owns it: the tiled window, or for a submenu, or a menu or tooltip of a bubble, the popup it
   belongs to ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups)). It is open
