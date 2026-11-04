@@ -109,7 +109,8 @@ a patch that no longer applies.
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, or `GCLIENT`, the solution of a
 [gclient port](#gclient-ports), `BUNDLE`, the bundle's name,
-`USES`, the services the program opens beyond the OS's baseline (optional; see
+`USES`, the services the program opens beyond the OS's baseline, of those
+[a bundle may use](../DesktopOS/library/loader.md#what-a-bundle-may-use) (optional; see
 [declared use](../DesktopOS/library/loader.md#declared-use)), `JIT`, true for a program
 that makes memory executable, as a JIT compiler does (optional; see
 [executable memory](../DesktopOS/library/loader.md#executable-memory)), `FILES`, the folders it

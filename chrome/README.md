@@ -37,7 +37,8 @@ American English.
 With the machine stopped, `./ports.py install chrome --arch <arch>` puts the bundle in the
 production build's data volume as `/User/Apps/Chromium`. The launcher lists it as Chromium, and
 the first time it is opened the OS asks, on its review sheet, whether to allow what the manifest
-declares. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
+declares that a person is asked about: the internet, the local network, the GPU and writing its
+downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
 and a URL; Chromium's logging goes to standard error with `--enable-logging=stderr`. The browser
 keeps its profiles in `/User/State/Chromium`.
 
