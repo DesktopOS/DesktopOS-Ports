@@ -13,8 +13,11 @@ code = get_option('upstream') / 'code'
 if not fs.is_file(code / 'qcommon' / 'q_shared.c')
   error('upstream must be a patched copy of Quake3e; build through ports.py')
 endif
-if host_machine.cpu_family() != 'x86_64'
-  error('Quake3e is built only for x86_64 so far')
+# The bytecode compiler for the processor, as upstream's CMakeLists.txt chooses it.
+compilers = {'x86_64': 'vm_x86.c', 'aarch64': 'vm_aarch64.c'}
+cpu = host_machine.cpu_family()
+if cpu not in compilers
+  error('Quake3e is built only for x86_64 and aarch64')
 endif
 
 # Every C file of a directory, as upstream's CMakeLists.txt takes them with AUX_SOURCE_DIRECTORY.
@@ -31,7 +34,7 @@ for directory in sys.argv[1:]:
 qcommon_sources = []
 foreach path : run_command(python, '-c', list_sources, code / 'qcommon', code / 'server', check: true).stdout().strip().split('\n')
   name = fs.name(path)
-  if not (name.startswith('vm_') and name not in ['vm.c', 'vm_interpreted.c', 'vm_x86.c']) and name != 'sv_rankings.c'
+  if not (name.startswith('vm_') and name not in ['vm.c', 'vm_interpreted.c', compilers[cpu]]) and name != 'sv_rankings.c'
     qcommon_sources += path
   endif
 endforeach
@@ -47,13 +50,15 @@ engine_args = [
   '-DUSE_VULKAN_API',
   '-DUSE_SYSTEM_JPEG',
 ]
-# The mixer's SSE loop is preprocessed assembly named .s, which Meson would assemble without the
-# preprocessor; a copy named .S has it.
 client_sources += [
   code / 'unix' / 'unix_main.c',
   code / 'unix' / 'unix_shared.c',
-  fs.copyfile(code / 'asm' / 'snd_mix_x86_64.s', 'snd_mix_x86_64.S'),
 ]
+# On x86_64 the mixer's last step is an SSE loop, preprocessed assembly named .s, which Meson would
+# assemble without the preprocessor; a copy named .S has it. Elsewhere it is upstream's C.
+if cpu == 'x86_64'
+  client_sources += fs.copyfile(code / 'asm' / 'snd_mix_x86_64.s', 'snd_mix_x86_64.S')
+endif
 
 jpeg = dependency('libjpeg')
 

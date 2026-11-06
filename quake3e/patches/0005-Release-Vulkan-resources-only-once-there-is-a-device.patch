@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 16 Oct 2026 14:32:37 -0400
-Subject: [PATCH 5/5] Release Vulkan resources only once there is a device
+Subject: [PATCH 5/6] Release Vulkan resources only once there is a device
 
 RE_Shutdown releases the renderer's resources whether or not vk_initialize
 got as far as creating a device. When it did not, as when no physical device

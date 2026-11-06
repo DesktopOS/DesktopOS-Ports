@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Fri, 6 Nov 2026 10:45:20 -0500
+Subject: [PATCH 6/6] Make the log unbuffered before writing to it
+
+setvbuf is undefined once a stream has been written to, and mlibc stops
+the program when it is called then. With logfile 2 or 4, the first line
+was written before the log was made unbuffered, so the program exited
+as soon as it opened its log.
+---
+ code/qcommon/common.c | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/code/qcommon/common.c b/code/qcommon/common.c
+index fabdf1ef..cc833de6 100644
+--- a/code/qcommon/common.c
++++ b/code/qcommon/common.c
+@@ -232,17 +232,17 @@ void FORMAT_PRINTF(1, 2) QDECL Com_Printf( const char *fmt, ... ) {
+ 				time_t aclock;
+ 				char timestr[32];
+ 
++				// force it to not buffer so we get valid data even if we are
++				// crashing; setvbuf must come before anything is written
++				if ( mode & 1 ) {
++					FS_ForceFlush( logfile );
++				}
++
+ 				time( &aclock );
+ 				newtime = localtime( &aclock );
+ 				strftime( timestr, sizeof( timestr ), "%a %b %d %X %Y", newtime );
+ 
+ 				Com_Printf( "logfile opened on %s\n", timestr );
+-
+-				if ( mode & 1 ) {
+-					// force it to not buffer so we get valid
+-					// data even if we are crashing
+-					FS_ForceFlush( logfile );
+-				}
+ 			} else {
+ 				Com_Printf( S_COLOR_YELLOW "Opening %s failed!\n", logName );
+ 				Cvar_Set( "logfile", "0" );

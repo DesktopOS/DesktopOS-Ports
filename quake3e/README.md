@@ -1,35 +1,35 @@
 # Quake 3
 
-This port builds [Quake3e](../external/quake3e), a Quake III Arena engine, as the `Quake3`
-bundle for x86_64 only. The game draws with Quake3e's Vulkan renderer and presents into a native
-window through `VK_DESKTOP_window_surface`, which only the compositor's GPU path offers: today
-that is the AMD laptop under RADV, x86_64 only (see
+This port builds [Quake3e](../external/quake3e), a Quake III Arena engine, at its 2026-10-14
+release, as the `Quake3` bundle for x86_64 and aarch64. The game draws with Quake3e's Vulkan
+renderer and presents into a native window through `VK_DESKTOP_window_surface`, which only the
+compositor's GPU path offers: today that is the AMD laptop under RADV, x86_64 only (see
 [Buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)). Elsewhere the
-client stops while starting its renderer: in QEMU, where that has been tried, and presumably
-under UTM's Venus, where it has not. The same program runs a
-dedicated server anywhere, since a server draws nothing.
+client stops while starting its renderer: in QEMU on either architecture, where that has been
+tried, and presumably under UTM's Venus, where it has not. The same program runs a dedicated
+server anywhere, since a server draws nothing.
 
 ## Building and installing
 
 ```sh
-./ports.py build quake3e --arch x86_64
+./ports.py build quake3e --arch all
 ```
 
-stages `out/x86_64/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
+stages `out/<arch>/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
 `audio`, `network:internet` for servers and the master server, and `network:local` for LAN
 discovery and hosting a server (see `USES` in [port.py](port.py)), `jit` for the bytecode compiler (see
 [executable memory](../../DesktopOS/library/loader.md#executable-memory)), its launcher entry, `Quake 3`
 (`APPLICATION`), and `Icons.icons`, compiled from [icons/quake3.svg](icons/quake3.svg), a ring with
 a nail through it after the Quake mark. `devices:gpu` is how a program reaches
 a GPU to draw with; bundles may declare it and no other device access
-([application bundles](../../DesktopOS/library/loader.md#application-bundles)). `ARCHITECTURES`
-in the recipe limits it to x86_64, so `--arch all` and `--all` skip aarch64. Copying the `Quake3`
+([application bundles](../../DesktopOS/library/loader.md#application-bundles)). Copying the `Quake3`
 directory into `/User/Apps` installs it.
 
 The [build](meson.build) compiles upstream's engine, server, bot library and Vulkan renderer, the
 renderer linked into the program rather than loaded at run time, with upstream's Unix system layer
-(`unix_main.c` and `unix_shared.c`) and its SSE mixing loop. JPEG decoding uses the SDK's
-libjpeg-turbo. Upstream's CMake and Makefile choose only SDL, X11 or Win32 for the window, input
+(`unix_main.c` and `unix_shared.c`) and the bytecode compiler for the processor (`vm_x86.c` or
+`vm_aarch64.c`). The sound mixer ends in upstream's SSE loop on x86_64 and its C loop on aarch64.
+JPEG decoding uses the SDK's libjpeg-turbo. Upstream's CMake and Makefile choose only SDL, X11 or Win32 for the window, input
 and sound, so the recipe has its own Meson build, and [src](src) replaces that layer:
 
 - [platform.c](src/platform.c) has the engine's hooks: the Vulkan loader, `libvulkan.so`,
@@ -40,13 +40,16 @@ and sound, so the recipe has its own Meson build, and [src](src) replaces that l
 - [sound.cpp](src/sound.cpp) and [playback.cpp](src/playback.cpp), the latter Doom's, feed the
   engine's mixing ring to an Audio stream from a thread of its own.
 
-Five [patches](patches) change upstream: DesktopOS is named as a platform; game data and
+Six [patches](patches) change upstream: DesktopOS is named as a platform; game data and
 configuration are found in `$HOME/Quake3`; `__WORDSIZE`, which mlibc does not define, is
 defined, since the bytecode interpreter passes system call arguments by it; the x86_64 JIT
 writes its code into `mmap`ed pages that `mprotect` makes executable, as on Linux, since the heap
-it uses otherwise is not executable; and the Vulkan renderer's shutdown releases its resources
+it uses otherwise is not executable (upstream's aarch64 JIT does so already); and the Vulkan renderer's shutdown releases its resources
 only once it has a device, since a renderer that failed before making one would otherwise call
-`vkDeviceWaitIdle` before loading it and fault at address zero instead of reporting the error.
+`vkDeviceWaitIdle` before loading it and fault at address zero instead of reporting the error;
+and `logfile 2` and `4` make the log unbuffered before its first line is written rather than
+after, since `setvbuf` on a stream already written to is undefined and stops the program under
+mlibc.
 The program asks for an 8 MiB main stack, as upstream has on Linux, where the Loader's default
 is 1 MiB: some of the engine's frames are hundreds of KiB.
 
@@ -139,6 +142,9 @@ sound is off with a message and the game goes on. A failed stream is not reopene
   (`NET_JoinMulticast6` says so). The sockets offer IPv4 broadcast, which LAN discovery also
   uses; LAN discovery has not been tried.
 - zsh cannot run jobs in the background, so a server and anything else need two Terminals.
+- Enter does not end a command in the tty console; Ctrl+J does. The console turns off canonical
+  mode and keeps `ICRNL`, which the terminal reports as set, but in raw mode the terminal passes
+  carriage returns through unchanged ([services/terminal.md](../../DesktopOS/services/terminal.md)).
 - The tty console misdraws its first line: `Started tty console` begins at the right edge of the
   line before.
 
@@ -210,3 +216,19 @@ On 2026-11-05, `./ports.py build --all --arch all` built it for x86_64, the one 
 builds for, against SDKs exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the
 export of its tree before the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not
 run against them.
+
+On 2026-11-06, with Quake3e at its 2026-10-14 release, `./ports.py test quake3e --arch all` passed
+against SDKs exported from OS commits `b9399afbc00a` (x86_64) and `7ae15296c2e5` (aarch64), the
+latter the first whose `mmap` accepts `PROT_WRITE` alone, as upstream's aarch64 JIT asks for it.
+A production aarch64 QEMU run of that commit (HVF, four processors, 2 GiB, no GPU), with a private
+data volume holding the bundle and a retail `baseq3`:
+
+- The launcher offered **Quake 3** with its icon; opened from there and from Terminal, the client
+  opened its window and stopped with `vkEnumeratePhysicalDevices returned
+  VK_ERROR_INITIALIZATION_FAILED`, too quickly for its caption to be seen.
+- `/User/Apps/Quake3/Quake3 +set dedicated 1 +set vm_game 2 +set bot_minplayers 3 +set logfile 2
+  +map q3dm17` compiled `qagame` with the aarch64 JIT (`VM file qagame compiled to 502028 bytes of
+  code`) and ran the map with three bots, whose kills and scores the log and `status` showed. The
+  same run against OS commit `b9399afbc00a` had printed `VM_Compile(qagame): mmap failed` and
+  fallen back to the interpreter, and, before the log patch, exited with status 1 on opening its log.
+- The x86_64 build was not run.
