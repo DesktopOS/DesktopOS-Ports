@@ -293,6 +293,20 @@ On 2026-11-05, `./ports.py build --all --arch all` built it for both architectur
 exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
 the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
 
+On 2026-11-06 the key for saved passwords and cookies
+([how it is ported](#how-it-is-ported)) was tried on aarch64 under Hypervisor.framework with no
+window, driven by `tools/drive.py` at 1280x800, in the production images of DesktopOS `b9399afbc`
+with a bundle built against its SDK, on the data volume the build had made. Opened from the
+launcher, after its review sheet, which does not list the secret, the browser had the key agent make
+its secret at its first start. A page served from the Mac at `10.0.2.2` set a cookie lasting a day,
+which the browser sent back when the page was reloaded. Closed from its caption and opened again from
+the launcher, the browser sent the cookie with its first request to the page, and the agent made no
+second secret. Read from the stopped machine's data volume, the profile's three cookies, two of
+Google's from the new tab page and the page's, were all under `v11` with no plain value, and
+`keys secrets` in a Terminal listed `/User/Apps/Chromium/Chromium` and `safe-storage`. x86_64's
+bundle from the same tree built and was not run. A profile holding data under `v10` from before,
+and a browser run from outside `/User/Apps`, were not tried.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
@@ -469,9 +483,19 @@ where DesktopOS is like it and Linux where it is a Unix:
   browser's filesystem interface. LevelDB there syncs no directory: `fsync()` of a directory does
   nothing on DesktopOS, and the browser would have to send the service the directory's descriptor,
   which cannot pass between processes.
-- **Saved passwords and cookies** are encrypted with the fixed key Chromium's POSIX key provider
-  holds, which Linux falls back to without a key store. It hides them from a casual reader of the
-  files, not from anyone who can read them.
+- **Saved passwords and cookies** are encrypted with a key DesktopOS's key agent keeps for the
+  browser: a [secret](../../DesktopOS/services/keys.md#secrets) the agent makes the first time the
+  browser asks for it, by the name `safe-storage`, and gives to it alone, which the manifest declares
+  (`keys:secret/safe-storage`). Chromium encrypts with it as AES-256-GCM, under the tag `v11`
+  (`DesktopOSKeyProvider`, `0056` in [patches/src](../chromium/patches/src)). The fixed key of
+  Chromium's POSIX key provider, which Linux falls back to without a key store, stays to read what
+  was encrypted with it, under `v10`; what is written from then on uses the agent's key, and nothing
+  re-encrypts what was there. The agent keeps secrets only for installed applications, so a browser
+  run from outside `/User/Apps` is given none: it encrypts new data with the fixed key, and what the
+  agent's key encrypted is temporarily unavailable to it rather than dropped. The key keeps a
+  profile's passwords and cookies from a program that can read its files but cannot ask the agent as
+  the browser; the agent's store is not encrypted, so it does not keep them from one that can read
+  the store.
 - **Notifications** are shown by the browser's own message center: DesktopOS has no notification
   service for a program to post to.
 - **The process singleton** is Linux's, a local socket in `/tmp` and links in the profile, without

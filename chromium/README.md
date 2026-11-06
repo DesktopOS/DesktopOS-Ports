@@ -334,7 +334,6 @@ first, then the Ozone platform:
   ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups));
 - drag and drop;
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
-- a key store for saved passwords and cookies, which have only Chromium's fixed POSIX key;
 - a status icon, since a bundle provides no services and only services publish
   [bar items](../../DesktopOS/library/bar/README.md);
 - notifications to the desktop, and launcher entries and file handlers for installed web apps.
@@ -405,7 +404,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (71, in 12 repositories), the standard library's rules regenerated with
+onto it (72, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not
