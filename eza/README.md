@@ -44,3 +44,7 @@ whose glyphs need a font that has them.
 On 2026-10-19, `./ports.py build --all --arch all` and `./ports.py test --all --arch all` passed
 against SDKs exported from OS commit `e3de0de1`, the first that opens applications from the desktop
 with a narrowed file view. It was not run.
+
+On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
+exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
+the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.

@@ -213,3 +213,7 @@ launcher showed its server form with its caption icon; no server was connected.
 
 On 2026-10-20, `./ports.py test vnc --arch all` passed against SDKs exported from OS commit
 `29e9e4a1`, which grants the internet and the local network as separate scopes. It was not run.
+
+On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
+exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
+the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.

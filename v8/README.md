@@ -93,6 +93,10 @@ WebAssembly's trap handler was on on x86_64 and off on aarch64, where V8 checks 
 loop of 3×10⁸ iterations took 429 ms on aarch64 and 3,527 ms on x86_64; with `--jitless`, 3×10⁷
 took 337 ms and 6,141 ms, about 8 and 17 times longer per iteration.
 
+On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
+exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
+the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+
 ### mjsunit
 
 V8's runner cannot start a program in DesktopOS, so the suite ran in three steps. On the Mac,

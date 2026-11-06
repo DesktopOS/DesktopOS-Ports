@@ -89,6 +89,10 @@ information named an Apple GPU, which Venus reports from the host.
 
 RADV on the laptop and x86_64 in the OS have not been tried.
 
+On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
+exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
+the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+
 ## How it is ported
 
 The change is one patch to ANGLE,

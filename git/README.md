@@ -147,3 +147,7 @@ On 2026-10-20, `./ports.py test git --arch all` passed against SDKs exported fro
 `29e9e4a1`, which grants the internet and the local network as separate scopes. In a production
 aarch64 run of that commit in QEMU 11.1.2, `git clone https://github.com/octocat/Hello-World`
 from Terminal exited 0 with the repository's `README`. A remote on the local network was not tried.
+
+On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
+exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
+the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.

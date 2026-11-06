@@ -289,6 +289,10 @@ C library also logged a missing `if_nametoindex` for each of the network process
 addresses, as a `FATL` line, though the call only failed; and before `ac19b661`, Chromium's own
 stack trace for a crash stopped at the C library's signal trampoline.
 
+On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
+exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
+the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
