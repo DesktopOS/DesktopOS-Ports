@@ -5,7 +5,8 @@ and the rest of the content layer, with tabs, the omnibox, history, bookmarks, d
 profiles and settings over them, in windows of the OS's compositor, with a renderer and helper
 processes of their own. It is the fourth and fifth milestones of the
 [Chromium port](../chromium/README.md), built from that port's checkout, where its patches are
-(`CHECKOUT` in [port.py](port.py)), with the optional features off. It builds for aarch64 and
+(`CHECKOUT` in [port.py](port.py)), with the optional features off but for the patented codecs.
+It builds for aarch64 and
 x86_64, and on both opens a browser window and loads pages ([results](#results)).
 
 ## Building and installing
@@ -315,11 +316,19 @@ icon in the caption and the new tab page, `chrome://version` read 156.0.8078.88 
 and `example.com` loaded. That day `./ports.py test --all --arch all` built it for both
 architectures against the same SDKs; x86_64's bundle was not run.
 
+Later on 2026-11-07, with the patented codecs built, the same way in the production images of
+DesktopOS `e6534881e` with a bundle built against the SDK of `9cf70d8b1` (recorded as
+`9cf70d8b1b77-dirty`), a `file:` page in `/Home` opened from a Terminal reported `canPlayType`
+"probably" for H.264 and AAC in MP4 and VP9 in WebM, and `MediaSource.isTypeSupported` true for
+the three; HEVC was neither. It played Chromium's own `bear-1280x720.mp4` (H.264 and AAC), muted,
+to its end: 82 frames at 1280x720 shown and none dropped, and 25,053 bytes of audio decoded.
+x86_64's bundle from the same tree built and was not run.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
-`0016` on, and one in each of ANGLE, BoringSSL, Dawn, FFmpeg, libaom, libjpeg-turbo, libvpx and
-WebRTC, are for the content layer and the browser
+`0016` on, and those in ANGLE, BoringSSL, Dawn, FFmpeg, libaom, libjpeg-turbo, libvpx, OpenH264
+and WebRTC, are for the content layer and the browser
 ([how it is ported](../chromium/README.md#how-it-is-ported) covers base and Mojo). The window
 system is a native Ozone platform, `ui/ozone/platform/desktopos`, and the rest follows Fuchsia
 where DesktopOS is like it and Linux where it is a Unix:
@@ -468,6 +477,13 @@ where DesktopOS is like it and Linux where it is a Unix:
   process holds the streams, since Chromium's audio service runs inside it as on Fuchsia, and the
   manifest declares `audio`. There is one output, the service's, and no input: capture is
   silence.
+- **Codecs.** The patented ones are built, as in Google's Chrome (`proprietary_codecs` and FFmpeg's
+  `Chrome` configuration in [port.py](port.py)): MP4 and HLS, H.264 and AAC, which FFmpeg decodes
+  in software, and H.264 encoding for WebRTC through OpenH264, built without the assembly
+  Chromium gives it only on x86 Windows, macOS, Linux and ChromeOS, and counting processors as on
+  Fuchsia (its one patch). HEVC plays in Chromium only through a platform's decoder, and is not offered:
+  decoding on the GPU, through VA-API, is DesktopOS's
+  [plan](../../DesktopOS/drivers/video.md#phases).
 - **Cameras.** There are none: the video capture service lists no devices and opens none, since
   DesktopOS has no camera driver.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are the system's, in

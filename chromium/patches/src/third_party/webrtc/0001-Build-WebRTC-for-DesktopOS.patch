@@ -14,7 +14,7 @@ field, of which the SDK's clang 23 warns where Chromium's 24 does not.
  3 files changed, 8 insertions(+), 2 deletions(-)
 
 diff --git a/api/transport/network_types.cc b/api/transport/network_types.cc
-index 98c3868..11044a2 100644
+index 98c3868cea..11044a28a9 100644
 --- a/api/transport/network_types.cc
 +++ b/api/transport/network_types.cc
 @@ -45,10 +45,15 @@ bool PacketResult::ReceiveTimeOrder::operator()(const PacketResult& lhs,
@@ -34,7 +34,7 @@ index 98c3868..11044a2 100644
  std::vector<PacketResult> TransportPacketsFeedback::ReceivedWithSendInfo()
      const {
 diff --git a/rtc_base/physical_socket_server.cc b/rtc_base/physical_socket_server.cc
-index 9d9927e..706a57d 100644
+index 9d9927e85b..706a57d547 100644
 --- a/rtc_base/physical_socket_server.cc
 +++ b/rtc_base/physical_socket_server.cc
 @@ -805,7 +805,8 @@ int PhysicalSocket::TranslateOption(Option opt, int* slevel, int* sopt) {
@@ -48,7 +48,7 @@ index 9d9927e..706a57d 100644
          *slevel = IPPROTO_IPV6;
          *sopt = IPV6_RECVTCLASS;
 diff --git a/rtc_base/platform_thread_types.cc b/rtc_base/platform_thread_types.cc
-index 20bf4af..c09ed15 100644
+index 20bf4afc44..c09ed15426 100644
 --- a/rtc_base/platform_thread_types.cc
 +++ b/rtc_base/platform_thread_types.cc
 @@ -46,7 +46,7 @@ PlatformThreadId CurrentThreadId() {

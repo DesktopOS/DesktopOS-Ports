@@ -16,7 +16,7 @@ back before it is freed.
  1 file changed, 18 insertions(+), 1 deletion(-)
 
 diff --git a/src/base/platform/platform-desktopos.cc b/src/base/platform/platform-desktopos.cc
-index e8c411c2..740d466e 100644
+index e8c411c2089..740d466e6e1 100644
 --- a/src/base/platform/platform-desktopos.cc
 +++ b/src/base/platform/platform-desktopos.cc
 @@ -13,7 +13,13 @@

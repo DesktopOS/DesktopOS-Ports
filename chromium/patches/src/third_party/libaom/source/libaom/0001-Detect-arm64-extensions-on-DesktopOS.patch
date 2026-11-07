@@ -10,7 +10,7 @@ gives AT_HWCAP and AT_HWCAP2 in Linux's encoding.
  1 file changed, 4 insertions(+), 1 deletion(-)
 
 diff --git a/aom_ports/aarch64_cpudetect.c b/aom_ports/aarch64_cpudetect.c
-index 3b7c2d7..e2ae554 100644
+index 3b7c2d7c7a..e2ae55403b 100644
 --- a/aom_ports/aarch64_cpudetect.c
 +++ b/aom_ports/aarch64_cpudetect.c
 @@ -127,7 +127,10 @@ static int arm_get_cpu_caps(void) {

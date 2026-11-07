@@ -585,10 +585,10 @@ index ef29337031..617b78dc2a 100644
            Show search with Chrome in system tray and turn on keyboard shortcut
          </message>
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index 33a6696fd8..b046a55397 100644
+index 5aa5b0447d..4f8109d332 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1352,14 +1352,13 @@ source_set("core") {
+@@ -1353,14 +1353,13 @@ source_set("core") {
      ]
    }
  
@@ -604,7 +604,7 @@ index 33a6696fd8..b046a55397 100644
        "//chrome/browser/record_replay:impl",
        "//chrome/browser/sensor",
        "//chrome/browser/sharing_hub",
-@@ -1738,6 +1737,17 @@ source_set("core") {
+@@ -1739,6 +1738,17 @@ source_set("core") {
      }
    }
  
@@ -622,7 +622,7 @@ index 33a6696fd8..b046a55397 100644
    if (is_chromeos) {
      sources += [
        "file_system_access/cloud_identifier/cloud_identifier_util_ash.cc",
-@@ -1934,6 +1944,7 @@ source_set("core") {
+@@ -1935,6 +1945,7 @@ source_set("core") {
  
    if (enable_printing) {
      deps += [
@@ -630,7 +630,7 @@ index 33a6696fd8..b046a55397 100644
        "//chrome/browser/printing:impl",
        "//chrome/common/printing",
        "//components/printing/browser/headless",
-@@ -3151,7 +3162,8 @@ source_set("browser") {
+@@ -3152,7 +3163,8 @@ source_set("browser") {
      ]
    }
  
@@ -868,10 +868,10 @@ index 378e1a6f0c..484020a2ac 100644
      RegisterWebUIControllerInterfaceBinder<
          history_sync_optin::mojom::PageHandlerFactory, HistorySyncOptinUI>(map);
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index 2e0f287290..98bd75ab4b 100644
+index aa8b16f467..d0744c4e84 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
-@@ -654,12 +654,12 @@
+@@ -655,12 +655,12 @@
  #endif
  
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -886,7 +886,7 @@ index 2e0f287290..98bd75ab4b 100644
  
  #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
  #include "components/captive_portal/content/captive_portal_tab_helper.h"
-@@ -888,7 +888,7 @@ GURL ReplaceURLHostAndPath(const GURL& url,
+@@ -889,7 +889,7 @@ GURL ReplaceURLHostAndPath(const GURL& url,
  
  bool IsIsolatedWebAppOrigin(const url::Origin& origin) {
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -895,7 +895,7 @@ index 2e0f287290..98bd75ab4b 100644
    return origin.scheme() == webapps::kIsolatedAppScheme;
  #else
    return false;
-@@ -906,7 +906,7 @@ bool IsClipboardFocusExemptOrigin(const url::Origin& main_frame_origin) {
+@@ -907,7 +907,7 @@ bool IsClipboardFocusExemptOrigin(const url::Origin& main_frame_origin) {
  }
  
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -904,7 +904,7 @@ index 2e0f287290..98bd75ab4b 100644
  bool IsIsolatedWebAppUrl(const GURL& url) {
    return url.SchemeIs(webapps::kIsolatedAppScheme);
  }
-@@ -2935,7 +2935,8 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -2936,7 +2936,8 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
                                      client_info->client_id);
    }
  #elif BUILDFLAG(IS_POSIX)
@@ -914,7 +914,7 @@ index 2e0f287290..98bd75ab4b 100644
    pid_t pid;
    if (crash_reporter::GetHandlerSocket(nullptr, &pid)) {
      command_line->AppendSwitchASCII(
-@@ -5227,10 +5228,10 @@ void ChromeContentBrowserClient::GetAdditionalAllowedSchemesForFileSystem(
+@@ -5232,10 +5233,10 @@ void ChromeContentBrowserClient::GetAdditionalAllowedSchemesForFileSystem(
    additional_allowed_schemes->push_back(content::kChromeUIScheme);
    additional_allowed_schemes->push_back(content::kChromeUIUntrustedScheme);
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -927,7 +927,7 @@ index 2e0f287290..98bd75ab4b 100644
    for (auto& extra_part : extra_parts_) {
      extra_part->GetAdditionalAllowedSchemesForFileSystem(
          additional_allowed_schemes);
-@@ -6299,7 +6300,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
+@@ -6304,7 +6305,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
    }
  #endif  // BUILDFLAG(IS_CHROMEOS)
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -936,7 +936,7 @@ index 2e0f287290..98bd75ab4b 100644
    if (scheme == webapps::kIsolatedAppScheme) {
      if (content::AreIsolatedWebAppsEnabled(browser_context) &&
          !browser_context->ShutdownStarted()) {
-@@ -6311,7 +6312,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
+@@ -6316,7 +6317,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
      return {};
    }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
@@ -945,7 +945,7 @@ index 2e0f287290..98bd75ab4b 100644
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) || BUILDFLAG(IS_CHROMEOS) ||
          // !BUILDFLAG(IS_ANDROID)
  
-@@ -8220,7 +8221,7 @@ void ChromeContentBrowserClient::
+@@ -8225,7 +8226,7 @@ void ChromeContentBrowserClient::
      GrantAdditionalRequestPrivilegesToWorkerProcess(int child_id,
                                                      const GURL& script_url) {
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -954,7 +954,7 @@ index 2e0f287290..98bd75ab4b 100644
    // IWA Service Workers need to be explicitly granted access to their origin
    // because isolated-app: isn't a web-safe scheme that can be accessed by
    // default.
-@@ -8229,7 +8230,7 @@ void ChromeContentBrowserClient::
+@@ -8234,7 +8235,7 @@ void ChromeContentBrowserClient::
          child_id, url::Origin::Create(script_url));
    }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
@@ -963,7 +963,7 @@ index 2e0f287290..98bd75ab4b 100644
  
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    if (base::FeatureList::IsEnabled(
-@@ -8745,7 +8746,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
+@@ -8750,7 +8751,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
    }
  
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -972,7 +972,7 @@ index 2e0f287290..98bd75ab4b 100644
    if (navigation_handle.IsInPrimaryMainFrame() &&
        content::AreIsolatedWebAppsEnabled(browser_context) &&
        IsIsolatedWebAppUrl(url)) {
-@@ -8760,7 +8761,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
+@@ -8765,7 +8766,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
      }
    }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
@@ -1268,7 +1268,7 @@ index e29e307353..3053d1db35 100644
  #include "base/memory/raw_ptr.h"
  #include "base/scoped_observation.h"
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
-index 2acb4ecd06..930b01926e 100644
+index bd3a172183..f5b08e22e7 100644
 --- a/chrome/browser/extensions/BUILD.gn
 +++ b/chrome/browser/extensions/BUILD.gn
 @@ -1162,6 +1162,11 @@ source_set("extensions") {
@@ -2259,7 +2259,7 @@ index beb9606cb6..ad5fbd6de5 100644
      sources += [ "spelling_options_submenu_observer.cc" ]
    }
 diff --git a/chrome/browser/renderer_context_menu/render_view_context_menu.cc b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
-index abdfdada9b..72f1001cc6 100644
+index b55c138d48..fb14c33298 100644
 --- a/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 +++ b/chrome/browser/renderer_context_menu/render_view_context_menu.cc
 @@ -298,10 +298,10 @@
@@ -2275,7 +2275,7 @@ index abdfdada9b..72f1001cc6 100644
  
  #if BUILDFLAG(USE_RENDERER_SPELLCHECKER)
  #include "chrome/browser/renderer_context_menu/spelling_options_submenu_observer.h"
-@@ -4643,6 +4643,9 @@ bool RenderViewContextMenu::IsPasteAndMatchStyleEnabled() const {
+@@ -4658,6 +4658,9 @@ bool RenderViewContextMenu::IsPasteAndMatchStyleEnabled() const {
  }
  
  bool RenderViewContextMenu::IsPrintPreviewEnabled() const {
@@ -2285,7 +2285,7 @@ index abdfdada9b..72f1001cc6 100644
    if (IsAnyGlicWebContents(this) &&
        base::FeatureList::IsEnabled(features::kGlicPrintMenuItem)) {
      return GetPrefs(browser_context_)->GetBoolean(prefs::kPrintingEnabled) &&
-@@ -4656,6 +4659,7 @@ bool RenderViewContextMenu::IsPrintPreviewEnabled() const {
+@@ -4671,6 +4674,7 @@ bool RenderViewContextMenu::IsPrintPreviewEnabled() const {
  
    BrowserWindowInterface* browser = GetBrowser();
    return browser && chrome::CanPrint(browser);
@@ -2293,7 +2293,7 @@ index abdfdada9b..72f1001cc6 100644
  }
  
  bool RenderViewContextMenu::IsQRCodeGeneratorEnabled() const {
-@@ -6198,7 +6202,7 @@ void RenderViewContextMenu::AppendRevisedTextSelectionSection() {
+@@ -6205,7 +6209,7 @@ void RenderViewContextMenu::AppendRevisedTextSelectionSection() {
  }
  
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -2302,7 +2302,7 @@ index abdfdada9b..72f1001cc6 100644
  bool RenderViewContextMenu::IsLinkToIsolatedWebApp() const {
    // Using `unfiltered_link_url`, because `link_url` is being replaced with
    // about:blank#blocked if the source is a normal site.
-@@ -6206,7 +6210,7 @@ bool RenderViewContextMenu::IsLinkToIsolatedWebApp() const {
+@@ -6213,7 +6217,7 @@ bool RenderViewContextMenu::IsLinkToIsolatedWebApp() const {
           params_.unfiltered_link_url.scheme() == webapps::kIsolatedAppScheme;
  }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||

@@ -30,7 +30,7 @@ mode, still gets it.
  create mode 100644 src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 11e7a5d..029e12f 100644
+index 11e7a5d45a..029e12fe33 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -282,6 +282,8 @@ config("internal_config") {
@@ -43,7 +43,7 @@ index 11e7a5d..029e12f 100644
        assert(false)
      }
 diff --git a/gni/angle.gni b/gni/angle.gni
-index 9dddc34..c9eb462 100644
+index 9dddc34329..c9eb462659 100644
 --- a/gni/angle.gni
 +++ b/gni/angle.gni
 @@ -24,8 +24,13 @@ declare_args() {
@@ -72,7 +72,7 @@ index 9dddc34..c9eb462 100644
    }
  
 diff --git a/src/libANGLE/Display.cpp b/src/libANGLE/Display.cpp
-index 4d8689f..fc43690 100644
+index 4d8689f71b..fc43690438 100644
 --- a/src/libANGLE/Display.cpp
 +++ b/src/libANGLE/Display.cpp
 @@ -775,6 +775,13 @@ rx::DisplayImpl *CreateDisplayFromAttribs(EGLAttrib displayType,
@@ -90,7 +90,7 @@ index 4d8689f..fc43690 100644
              {
                  impl = rx::CreateVulkanOffscreenDisplay(state);
 diff --git a/src/libANGLE/renderer/vulkan/DisplayVk_api.h b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
-index bc1d6ac..e04ae05 100644
+index bc1d6accf5..e04ae05cc6 100644
 --- a/src/libANGLE/renderer/vulkan/DisplayVk_api.h
 +++ b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
 @@ -43,6 +43,11 @@ bool IsVulkanOffscreenDisplayAvailable();
@@ -107,7 +107,7 @@ index bc1d6ac..e04ae05 100644
  DisplayImpl *CreateVulkanAndroidDisplay(const egl::DisplayState &state);
 diff --git a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
 new file mode 100644
-index 0000000..50f30e4
+index 0000000000..50f30e454a
 --- /dev/null
 +++ b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
 @@ -0,0 +1,132 @@
@@ -245,7 +245,7 @@ index 0000000..50f30e4
 +}  // namespace rx
 diff --git a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h
 new file mode 100644
-index 0000000..46c0c25
+index 0000000000..46c0c25bb9
 --- /dev/null
 +++ b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.h
 @@ -0,0 +1,44 @@
@@ -295,7 +295,7 @@ index 0000000..46c0c25
 +#endif  // LIBANGLE_RENDERER_VULKAN_DESKTOPOS_DISPLAYVKDESKTOPOS_H_
 diff --git a/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp
 new file mode 100644
-index 0000000..c39b4bc
+index 0000000000..c39b4bce33
 --- /dev/null
 +++ b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.cpp
 @@ -0,0 +1,78 @@
@@ -379,7 +379,7 @@ index 0000000..c39b4bc
 +}  // namespace rx
 diff --git a/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h
 new file mode 100644
-index 0000000..eb9d67a
+index 0000000000..eb9d67a57b
 --- /dev/null
 +++ b/src/libANGLE/renderer/vulkan/desktopos/WindowSurfaceVkDesktopOS.h
 @@ -0,0 +1,34 @@
@@ -418,7 +418,7 @@ index 0000000..eb9d67a
 +
 +#endif  // LIBANGLE_RENDERER_VULKAN_DESKTOPOS_WINDOWSURFACEVKDESKTOPOS_H_
 diff --git a/src/libANGLE/renderer/vulkan/vulkan_backend.gni b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
-index 4c22513..5195ef4 100644
+index 4c22513375..5195ef42e3 100644
 --- a/src/libANGLE/renderer/vulkan/vulkan_backend.gni
 +++ b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
 @@ -168,6 +168,15 @@ if (is_linux || is_chromeos || is_desktopos) {

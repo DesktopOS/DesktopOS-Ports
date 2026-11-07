@@ -46,7 +46,7 @@ traces leave out addr2line, which needs fork and /proc/self/maps.
  17 files changed, 125 insertions(+), 24 deletions(-)
 
 diff --git a/BUILD.gn b/BUILD.gn
-index d6969b4..11e7a5d 100644
+index d6969b427e..11e7a5d45a 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -742,6 +742,10 @@ angle_static_library("angle_gpu_info_util") {
@@ -61,7 +61,7 @@ index d6969b4..11e7a5d 100644
      sources += libangle_gpu_info_util_win_sources
      if (!angle_is_winuwp) {
 diff --git a/gni/angle.gni b/gni/angle.gni
-index 34451e3..9dddc34 100644
+index 34451e32db..9dddc34329 100644
 --- a/gni/angle.gni
 +++ b/gni/angle.gni
 @@ -89,7 +89,7 @@ if (angle_has_build) {
@@ -136,7 +136,7 @@ index 34451e3..9dddc34 100644
    angle_enable_vulkan_api_dump_layer =
        angle_enable_vulkan && angle_debug_layers_enabled && angle_standalone &&
 diff --git a/src/common/platform.h b/src/common/platform.h
-index cae59a1..5dc4256 100644
+index cae59a1940..5dc4256661 100644
 --- a/src/common/platform.h
 +++ b/src/common/platform.h
 @@ -27,6 +27,9 @@
@@ -150,7 +150,7 @@ index cae59a1..5dc4256 100644
  #    error Unsupported platform.
  #endif
 diff --git a/src/common/platform_helpers.h b/src/common/platform_helpers.h
-index d078be1..0e3042f 100644
+index d078be1365..0e3042f487 100644
 --- a/src/common/platform_helpers.h
 +++ b/src/common/platform_helpers.h
 @@ -51,6 +51,15 @@ inline constexpr bool IsFuchsia()
@@ -170,7 +170,7 @@ index d078be1..0e3042f 100644
  {
  #if ANGLE_PLATFORM_IOS_FAMILY
 diff --git a/src/common/system_utils_linux.cpp b/src/common/system_utils_linux.cpp
-index 8ff5755..5202c21 100644
+index 8ff5755710..5202c214e8 100644
 --- a/src/common/system_utils_linux.cpp
 +++ b/src/common/system_utils_linux.cpp
 @@ -18,10 +18,19 @@
@@ -202,7 +202,7 @@ index 8ff5755..5202c21 100644
  
  std::string GetExecutableDirectory()
 diff --git a/src/common/system_utils_posix.cpp b/src/common/system_utils_posix.cpp
-index 7b0b868..6b54336 100644
+index 7b0b868e31..6b54336ce5 100644
 --- a/src/common/system_utils_posix.cpp
 +++ b/src/common/system_utils_posix.cpp
 @@ -58,6 +58,15 @@ std::string GetModulePath(void *moduleOrSymbol)
@@ -222,7 +222,7 @@ index 7b0b868..6b54336 100644
  }
  
 diff --git a/src/common/vulkan/BUILD.gn b/src/common/vulkan/BUILD.gn
-index aaf4379..d065745 100644
+index aaf43796a4..d06574558f 100644
 --- a/src/common/vulkan/BUILD.gn
 +++ b/src/common/vulkan/BUILD.gn
 @@ -10,7 +10,7 @@ if (angle_use_wayland) {
@@ -244,7 +244,7 @@ index aaf4379..d065745 100644
          data_deps = [ "$angle_vulkan_loader_dir:libvulkan" ]
        } else {
 diff --git a/src/libANGLE/Display.cpp b/src/libANGLE/Display.cpp
-index 02e0c54..4d8689f 100644
+index 02e0c54945..4d8689f71b 100644
 --- a/src/libANGLE/Display.cpp
 +++ b/src/libANGLE/Display.cpp
 @@ -736,7 +736,7 @@ rx::DisplayImpl *CreateDisplayFromAttribs(EGLAttrib displayType,
@@ -257,7 +257,7 @@ index 02e0c54..4d8689f 100644
              if (platformType == EGL_PLATFORM_GBM_KHR && rx::IsVulkanGbmDisplayAvailable())
              {
 diff --git a/src/libANGLE/renderer/vulkan/BUILD.gn b/src/libANGLE/renderer/vulkan/BUILD.gn
-index 4eef711..6895d12 100644
+index 4eef7114f6..6895d12ca0 100644
 --- a/src/libANGLE/renderer/vulkan/BUILD.gn
 +++ b/src/libANGLE/renderer/vulkan/BUILD.gn
 @@ -195,7 +195,7 @@ template("angle_vulkan_backend_template") {
@@ -270,7 +270,7 @@ index 4eef711..6895d12 100644
        if (angle_use_gbm) {
          deps += [ "//third_party/minigbm" ]
 diff --git a/src/libANGLE/renderer/vulkan/DisplayVk_api.h b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
-index 56a818c..bc1d6ac 100644
+index 56a818c8ee..bc1d6accf5 100644
 --- a/src/libANGLE/renderer/vulkan/DisplayVk_api.h
 +++ b/src/libANGLE/renderer/vulkan/DisplayVk_api.h
 @@ -23,7 +23,7 @@ bool IsVulkanWin32DisplayAvailable();
@@ -292,7 +292,7 @@ index 56a818c..bc1d6ac 100644
  #if defined(ANGLE_PLATFORM_ANDROID)
  bool IsVulkanAndroidDisplayAvailable();
 diff --git a/src/libANGLE/renderer/vulkan/vulkan_backend.gni b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
-index f29c808..4c22513 100644
+index f29c808486..4c22513375 100644
 --- a/src/libANGLE/renderer/vulkan/vulkan_backend.gni
 +++ b/src/libANGLE/renderer/vulkan/vulkan_backend.gni
 @@ -164,7 +164,7 @@ vulkan_backend_dma_buf_sources = [
@@ -305,7 +305,7 @@ index f29c808..4c22513 100644
  }
  
 diff --git a/src/libGLESv2.gni b/src/libGLESv2.gni
-index 2360cc0..8716d18 100644
+index 2360cc03a9..8716d18481 100644
 --- a/src/libGLESv2.gni
 +++ b/src/libGLESv2.gni
 @@ -126,7 +126,7 @@ if (is_android && angle_enable_unwind_backtrace_support) {
@@ -318,7 +318,7 @@ index 2360cc0..8716d18 100644
      "src/common/system_utils_linux.cpp",
      "src/common/system_utils_posix.cpp",
 diff --git a/src/tests/BUILD.gn b/src/tests/BUILD.gn
-index 2c4f581..9efa7e0 100644
+index 2c4f581ca7..9efa7e0c7c 100644
 --- a/src/tests/BUILD.gn
 +++ b/src/tests/BUILD.gn
 @@ -278,7 +278,8 @@ if (is_ios) {
@@ -332,7 +332,7 @@ index 2c4f581..9efa7e0 100644
  
    angle_test("angle_end2end_tests") {
 diff --git a/src/tests/test_utils/angle_test_instantiate.cpp b/src/tests/test_utils/angle_test_instantiate.cpp
-index e46f991..b34d2be 100644
+index e46f9911fb..b34d2be458 100644
 --- a/src/tests/test_utils/angle_test_instantiate.cpp
 +++ b/src/tests/test_utils/angle_test_instantiate.cpp
 @@ -250,7 +250,10 @@ bool IsARM64()
@@ -372,7 +372,7 @@ index e46f991..b34d2be 100644
      {
          // We do not support non-ANGLE bindings on Ozone.
 diff --git a/util/BUILD.gn b/util/BUILD.gn
-index 3196b4b..d833867 100644
+index 3196b4b8ae..d83386753e 100644
 --- a/util/BUILD.gn
 +++ b/util/BUILD.gn
 @@ -45,7 +45,7 @@ if (is_win) {
@@ -403,7 +403,7 @@ index 3196b4b..d833867 100644
  }
  
 diff --git a/util/posix/crash_handler_posix.cpp b/util/posix/crash_handler_posix.cpp
-index b05bbc4..d7672ad 100644
+index b05bbc4d24..d7672add85 100644
 --- a/util/posix/crash_handler_posix.cpp
 +++ b/util/posix/crash_handler_posix.cpp
 @@ -149,8 +149,11 @@ static void Handler(int sig)
@@ -421,7 +421,7 @@ index b05bbc4..d7672ad 100644
  #        if defined(ANGLE_HAS_ADDR2LINE)
  namespace
 diff --git a/util/posix/test_utils_posix.cpp b/util/posix/test_utils_posix.cpp
-index cd7d2ce..520e56c 100644
+index cd7d2cef16..520e56c198 100644
 --- a/util/posix/test_utils_posix.cpp
 +++ b/util/posix/test_utils_posix.cpp
 @@ -35,6 +35,10 @@

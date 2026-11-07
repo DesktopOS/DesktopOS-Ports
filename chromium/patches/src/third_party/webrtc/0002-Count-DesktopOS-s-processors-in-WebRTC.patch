@@ -10,7 +10,7 @@ process that loaded it and assumed one core.
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/rtc_base/cpu_info.cc b/rtc_base/cpu_info.cc
-index fa17252..1c20bdb 100644
+index fa17252c7f..1c20bdb089 100644
 --- a/rtc_base/cpu_info.cc
 +++ b/rtc_base/cpu_info.cc
 @@ -29,7 +29,7 @@

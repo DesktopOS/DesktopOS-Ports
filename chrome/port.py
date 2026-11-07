@@ -67,7 +67,6 @@ def build(port):
             "enable_vr": False,
             "enable_widevine": False,
             "enable_library_cdms": False,
-            "proprietary_codecs": False,
             "use_cups": False,
             "use_dbus": False,
             "use_udev": False,
@@ -75,6 +74,11 @@ def build(port):
             "use_pulseaudio": False,
             "use_kerberos": False,
             "enable_vulkan": False,
+            # The patented codecs, as Google builds Chrome: MP4 and HLS, H.264 and AAC, which FFmpeg's "Chrome"
+            # configuration decodes, and H.264 encoding through OpenH264. HEVC, which Chromium plays only through a
+            # platform's decoder, waits for VA-API decoding (../DesktopOS/drivers/video.md).
+            "proprietary_codecs": True,
+            "ffmpeg_branding": "Chrome",
         },
     )
 

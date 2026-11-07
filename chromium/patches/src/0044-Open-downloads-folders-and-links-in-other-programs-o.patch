@@ -17,10 +17,10 @@ open it, without which Chromium does not prompt or open anything.
  3 files changed, 114 insertions(+), 10 deletions(-)
 
 diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
-index b046a55397..e643fe5c03 100644
+index 4f8109d332..5ef8a316c9 100644
 --- a/chrome/browser/BUILD.gn
 +++ b/chrome/browser/BUILD.gn
-@@ -1746,6 +1746,13 @@ source_set("core") {
+@@ -1747,6 +1747,13 @@ source_set("core") {
        "shell_integration_desktopos.cc",
      ]
      deps += [ "//components/os_crypt/browser:posix_key_provider" ]

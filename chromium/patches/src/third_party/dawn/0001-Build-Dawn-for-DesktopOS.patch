@@ -26,7 +26,7 @@ memory and semaphore services is built for it.
  7 files changed, 40 insertions(+), 6 deletions(-)
 
 diff --git a/scripts/dawn_features.gni b/scripts/dawn_features.gni
-index 9605846a7..878928593 100644
+index 9605846a7f..8789285936 100644
 --- a/scripts/dawn_features.gni
 +++ b/scripts/dawn_features.gni
 @@ -87,7 +87,8 @@ if (build_with_chromium) {
@@ -49,7 +49,7 @@ index 9605846a7..878928593 100644
                         (is_win && !dawn_is_winuwp) || is_fuchsia ||
                         is_android || dawn_use_swiftshader
 diff --git a/src/dawn/common/BUILD.gn b/src/dawn/common/BUILD.gn
-index b940fb13a..f2f244c2c 100644
+index b940fb13ad..f2f244c2c1 100644
 --- a/src/dawn/common/BUILD.gn
 +++ b/src/dawn/common/BUILD.gn
 @@ -153,7 +153,7 @@ dawn_generator("dawn_gpu_info_gen") {
@@ -62,7 +62,7 @@ index b940fb13a..f2f244c2c 100644
      sources = [
        "Algebra.h",
 diff --git a/src/dawn/common/SystemUtils.cpp b/src/dawn/common/SystemUtils.cpp
-index 79b728d3d..9a60ad959 100644
+index 79b728d3df..9a60ad9591 100644
 --- a/src/dawn/common/SystemUtils.cpp
 +++ b/src/dawn/common/SystemUtils.cpp
 @@ -47,6 +47,11 @@
@@ -104,7 +104,7 @@ index 79b728d3d..9a60ad959 100644
      static int placeholderSymbol = 0;
      Dl_info dlInfo;
 diff --git a/src/dawn/native/BUILD.gn b/src/dawn/native/BUILD.gn
-index dbc686236..7472b36e3 100644
+index dbc686236c..7472b36e32 100644
 --- a/src/dawn/native/BUILD.gn
 +++ b/src/dawn/native/BUILD.gn
 @@ -1047,8 +1047,10 @@ source_set("sources") {
@@ -121,7 +121,7 @@ index dbc686236..7472b36e3 100644
        include_dirs += [ "$dawn_root/third_party/renderdoc" ]
        sources += [
 diff --git a/src/dawn/native/Instance.cpp b/src/dawn/native/Instance.cpp
-index c7122df07..6a1fa9df0 100644
+index c7122df07d..6a1fa9df04 100644
 --- a/src/dawn/native/Instance.cpp
 +++ b/src/dawn/native/Instance.cpp
 @@ -331,13 +331,17 @@ MaybeError InstanceBase::Initialize(const UnpackedPtr<InstanceDescriptor>& descr
@@ -144,7 +144,7 @@ index c7122df07..6a1fa9df0 100644
  
      mInstanceFeatures = {descriptor->requiredFeatures.begin(), descriptor->requiredFeatures.end()};
 diff --git a/src/dawn/native/vulkan/BackendVk.cpp b/src/dawn/native/vulkan/BackendVk.cpp
-index 2f1905056..4baf1f137 100644
+index 2f19050565..4baf1f137a 100644
 --- a/src/dawn/native/vulkan/BackendVk.cpp
 +++ b/src/dawn/native/vulkan/BackendVk.cpp
 @@ -69,6 +69,8 @@ constexpr char kVulkanLibName[] = "vulkan-1.dll";
@@ -157,7 +157,7 @@ index 2f1905056..4baf1f137 100644
  #error "Unimplemented Vulkan backend platform"
  #endif
 diff --git a/src/utils/platform.h b/src/utils/platform.h
-index 4dd58a487..264998463 100644
+index 4dd58a4878..264998463b 100644
 --- a/src/utils/platform.h
 +++ b/src/utils/platform.h
 @@ -48,6 +48,7 @@

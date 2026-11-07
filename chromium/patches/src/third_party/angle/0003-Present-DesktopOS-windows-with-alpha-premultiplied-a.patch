@@ -16,7 +16,7 @@ copies it whatever its alpha holds.
  2 files changed, 12 insertions(+), 3 deletions(-)
 
 diff --git a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
-index 44ef0ad..674f3b9 100644
+index 44ef0ad380..674f3b9b6b 100644
 --- a/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
 +++ b/src/libANGLE/renderer/vulkan/SurfaceVk.cpp
 @@ -1417,6 +1417,13 @@ angle::Result WindowSurfaceVk::initializeImpl(DisplayVk *displayVk, bool *anyMat
@@ -34,7 +34,7 @@ index 44ef0ad..674f3b9 100644
      if ((surfaceCaps.supportedCompositeAlpha & mCompositeAlpha) == 0)
      {
 diff --git a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
-index 50f30e4..26e79eb 100644
+index 50f30e454a..26e79ebdc3 100644
 --- a/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
 +++ b/src/libANGLE/renderer/vulkan/desktopos/DisplayVkDesktopOS.cpp
 @@ -81,7 +81,7 @@ SurfaceImpl *DisplayVkDesktopOS::createWindowSurfaceVk(const egl::SurfaceState &

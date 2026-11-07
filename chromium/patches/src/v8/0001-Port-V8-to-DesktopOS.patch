@@ -26,7 +26,7 @@ Metagen is off, since its libclang does not know the target.
  create mode 100644 src/base/platform/platform-desktopos.cc
 
 diff --git a/BUILD.gn b/BUILD.gn
-index 1df3d4e3..50806cb5 100644
+index 1df3d4e31bc..50806cb5969 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -7689,6 +7689,13 @@ v8_component("v8_libbase") {
@@ -44,7 +44,7 @@ index 1df3d4e3..50806cb5 100644
      sources += [
        "src/base/debug/stack_trace_fuchsia.cc",
 diff --git a/gni/v8.gni b/gni/v8.gni
-index 3fb7d296..b372ea9f 100644
+index 3fb7d2964ab..b372ea9fd54 100644
 --- a/gni/v8.gni
 +++ b/gni/v8.gni
 @@ -38,7 +38,13 @@ declare_args() {
@@ -63,7 +63,7 @@ index 3fb7d296..b372ea9f 100644
    # Support for backtrace_symbols on linux.
    v8_enable_backtrace = ""
 diff --git a/include/v8-platform.h b/include/v8-platform.h
-index abfccd3f..263d9b1c 100644
+index abfccd3f57f..263d9b1c40f 100644
 --- a/include/v8-platform.h
 +++ b/include/v8-platform.h
 @@ -483,6 +483,9 @@ class SharedMemoryHandle {
@@ -87,7 +87,7 @@ index abfccd3f..263d9b1c 100644
  DEFINE_SHARED_MEMORY_HANDLE_WRAPPERS(SharedMemoryHandleFromFileMapping,
                                       FileMappingFromSharedMemoryHandle)
 diff --git a/include/v8config.h b/include/v8config.h
-index b7aeeade..6773b607 100644
+index b7aeeade6b8..6773b6072b1 100644
 --- a/include/v8config.h
 +++ b/include/v8config.h
 @@ -81,6 +81,7 @@ path. Add it with -I<path> to the command line
@@ -112,7 +112,7 @@ index b7aeeade..6773b607 100644
  # define V8_OS_DRAGONFLYBSD 1
 diff --git a/src/base/platform/platform-desktopos.cc b/src/base/platform/platform-desktopos.cc
 new file mode 100644
-index 00000000..e8c411c2
+index 00000000000..e8c411c2089
 --- /dev/null
 +++ b/src/base/platform/platform-desktopos.cc
 @@ -0,0 +1,537 @@
@@ -654,7 +654,7 @@ index 00000000..e8c411c2
 +}  // namespace base
 +}  // namespace v8
 diff --git a/src/base/platform/platform-posix.cc b/src/base/platform/platform-posix.cc
-index 7add12aa..fadc9a30 100644
+index 7add12aa479..fadc9a30ab0 100644
 --- a/src/base/platform/platform-posix.cc
 +++ b/src/base/platform/platform-posix.cc
 @@ -74,7 +74,7 @@
@@ -744,7 +744,7 @@ index 7add12aa..fadc9a30 100644
  // ----------------------------------------------------------------------------
  // POSIX thread support.
 diff --git a/src/base/platform/platform-posix.h b/src/base/platform/platform-posix.h
-index 6836a5b3..3bc35912 100644
+index 6836a5b360a..3bc359127ce 100644
 --- a/src/base/platform/platform-posix.h
 +++ b/src/base/platform/platform-posix.h
 @@ -24,7 +24,7 @@ class PosixTimezoneCache : public TimezoneCache {
@@ -757,7 +757,7 @@ index 6836a5b3..3bc35912 100644
  #endif
  
 diff --git a/src/base/platform/platform.h b/src/base/platform/platform.h
-index 7692528c..170b1a15 100644
+index 7692528c10b..170b1a158dd 100644
 --- a/src/base/platform/platform.h
 +++ b/src/base/platform/platform.h
 @@ -530,6 +530,9 @@ class V8_BASE_EXPORT AddressSpaceReservation {
@@ -782,7 +782,7 @@ index 7692528c..170b1a15 100644
  };
  
 diff --git a/src/libsampler/sampler.cc b/src/libsampler/sampler.cc
-index 16cd153d..ef0e9a09 100644
+index 16cd153d58d..ef0e9a09ffa 100644
 --- a/src/libsampler/sampler.cc
 +++ b/src/libsampler/sampler.cc
 @@ -63,6 +63,14 @@ using zx_thread_state_general_regs_t = zx_arm64_general_regs_t;
@@ -891,7 +891,7 @@ index 16cd153d..ef0e9a09 100644
  
  }  // namespace sampler
 diff --git a/src/libsampler/sampler.h b/src/libsampler/sampler.h
-index 9c75d3a0..ccb39c42 100644
+index 9c75d3a057f..ccb39c4264b 100644
 --- a/src/libsampler/sampler.h
 +++ b/src/libsampler/sampler.h
 @@ -13,7 +13,7 @@
