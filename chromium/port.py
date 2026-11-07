@@ -30,6 +30,9 @@ GCLIENT = {
             "@a355b02da81bc9f350925c73ec0322ce4d5140f1"
         ),
     },
+    # What DEPS fetches only for Linux that DesktopOS builds use too: libdrm, for drm_fourcc.h, the formats and
+    # modifiers of the GPU buffers VA-API decodes into and ANGLE imports.
+    "fetch": ["src/third_party/libdrm/src"],
     # The DEPS hooks that run; every other one is left out. The last three write the version headers the GPU
     # lists, Skia and Dawn include.
     "hooks": ["lastchange", "gpu_lists_version", "lastchange_skia", "lastchange_dawn"],

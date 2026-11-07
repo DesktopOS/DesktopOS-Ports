@@ -27,7 +27,8 @@ rest, V8 15.6.75.36 among them. Upstream links are to the pinned release.
 `build/gclient/chromium` holds the whole `chromium/src` tree without history and every
 dependency its DEPS pins, less what `exclude` in [port.py](port.py) leaves out: the Rust and
 Swift toolchains (the SDK's Rust replaces Chromium's), prebuilt Google programs, and benchmark
-suites and their data. It adds Crubit, which Chromium's Rust toolchain carries built, at the
+suites and their data, and with libdrm, which DEPS fetches only for Linux, for `drm_fourcc.h`
+(`fetch` in [port.py](port.py)). It adds Crubit, which Chromium's Rust toolchain carries built, at the
 revision Chromium builds it from, in `third_party/rust-toolchain-intermediate/crubit`. Of the
 hooks only `lastchange` and the three that write the GPU lists', Skia's and Dawn's version
 headers run (`hooks` in [port.py](port.py)). On 2026-10-22 that came to about 23 GB, 1.4 GB of it

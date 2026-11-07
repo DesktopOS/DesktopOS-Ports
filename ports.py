@@ -253,11 +253,13 @@ def commit_patches(repository: Path, base: str, patches: list[Path], environment
 
 def gclient_trimmed(path: Path, spec: dict) -> tuple[str, list[str]]:
     """The solution's DEPS at its revision without the dependencies the recipe's `exclude` patterns match (fnmatch),
-    and with only the hooks its `hooks` names, which the solution is synced with in place of its own: gclient leaves
-    out a git dependency custom_deps sets to None, but still fetches CIPD packages and Cloud Storage objects.
-    Returns the text, and the dependencies it leaves out."""
+    with the dependencies its `fetch` names fetched whatever their condition, and with only the hooks its `hooks`
+    names, which the solution is synced with in place of its own: gclient leaves out a git dependency custom_deps
+    sets to None, but still fetches CIPD packages and Cloud Storage objects, and custom_deps keeps a dependency's
+    condition. Returns the text, and the dependencies it leaves out."""
     tree = ast.parse(git_output(path, "show", f"{spec['revision']}:DEPS"))
     patterns = spec.get("exclude", [])
+    fetched = set(spec.get("fetch", []))
     matched = set()
     left = []
 
@@ -280,6 +282,13 @@ def gclient_trimmed(path: Path, spec: dict) -> tuple[str, list[str]]:
             value.keys, value.values = [key for key, _ in pairs], [item for _, item in pairs]
             if unknown := set(patterns) - matched:
                 fail(f"GCLIENT exclude matches nothing DEPS names: {', '.join(sorted(unknown))}")
+            for key, item in pairs:
+                if name(key) in fetched and isinstance(item, ast.Dict):
+                    kept = [(k, v) for k, v in zip(item.keys, item.values) if name(k) != "condition"]
+                    item.keys, item.values = [k for k, _ in kept], [v for _, v in kept]
+                    fetched.discard(name(key))
+            if fetched:
+                fail(f"GCLIENT fetch names what DEPS does not: {', '.join(sorted(fetched))}")
         elif variable == "recursedeps" and isinstance(value, ast.List):
             # Each entry is a dependency's name, or a name and the file its DEPS is in.
             value.elts = [
@@ -300,9 +309,9 @@ def gclient_trimmed(path: Path, spec: dict) -> tuple[str, list[str]]:
 
 def gclient_solution(root: Path, spec: dict) -> tuple[str, list[str]]:
     """Checks the solution's repository out at its revision ahead of gclient, which finds the revision there and
-    leaves it, and returns the DEPS file to sync it with: its DEPS less what `exclude` and `hooks` leave out
-    (gclient_trimmed), written beside it as ports.DEPS, and the dependencies it leaves out. Fetched at depth one,
-    as gclient would."""
+    leaves it, and returns the DEPS file to sync it with: its DEPS less what `exclude` and `hooks` leave out, and
+    with what `fetch` names fetched (gclient_trimmed), written beside it as ports.DEPS, and the dependencies it
+    leaves out. Fetched at depth one, as gclient would."""
     path = root / spec["name"]
     if not (path / ".git").is_dir():
         path.mkdir(parents=True)
@@ -332,7 +341,7 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
     spec = module.GCLIENT
     environment = depot_tools()
     deps_file, excluded = "DEPS", []
-    if "exclude" in spec or "hooks" in spec:
+    if "exclude" in spec or "hooks" in spec or "fetch" in spec:
         deps_file, excluded = gclient_solution(root, spec)
     solution = {
         "name": spec["name"],

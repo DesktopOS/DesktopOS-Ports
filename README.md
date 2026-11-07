@@ -211,6 +211,9 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [chrome](chrom
   at its revision without them, written beside it and ignored by git; a pattern that matches
   nothing is an error. A dependency left out that is already on disk is deleted, leaving an empty
   directory where the solution's repository tracks one.
+- **Fetching what DEPS fetches for other systems.** `fetch` names `DEPS` entries to fetch whatever
+  their `condition`, such as one `DEPS` fetches only for Linux; `custom_deps` keeps the condition.
+  A name `DEPS` does not have is an error.
 - **Sharing a checkout.** `CHECKOUT = "<port>"` in a recipe builds from another port's
   checkout and patches instead of its own, as [chrome](chrome/port.py), [v8](v8/port.py),
   [angle](angle/port.py) and [dawn](dawn/port.py) do from chromium's.
