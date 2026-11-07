@@ -89,7 +89,7 @@ Asked to decode them through VA-API, it reported no VA driver, as it must where 
 GPU. x86_64's bundle from the same tree built and was not run.
 
 On 2026-11-07, on the laptop (Picasso, VCN 1.0) in the production build of DesktopOS
-`09a7f7f48`, with that x86_64 bundle: the check's first version decoded the H.264, HEVC, HEVC
-10-bit, VP9 and VP9 profile 2 clips through VA-API to frames identical to the software decode's.
-The MPEG-2 clip's frames differed, which that version, comparing MD5s, counted as a failure; the
-PSNR comparison above replaced it and has not yet run there.
+`24aa628de`, with that x86_64 bundle, `vaapi-check.sh` passed: the H.264, HEVC, HEVC 10-bit, VP9
+and VP9 profile 2 clips decoded through VA-API to frames identical to the software decode's, and
+the MPEG-2 clip's frames were 61.8 dB PSNR from the software decode's on average and 60.8 dB at
+worst.
