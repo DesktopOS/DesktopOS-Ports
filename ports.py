@@ -109,7 +109,8 @@ def patches(name: str) -> list[Path]:
 
 def sync(source: Path, destination: Path) -> None:
     """Makes `destination` hold what `source` does, rewriting only files whose contents differ, so a build
-    of the copy recompiles only what a patch or an upstream update reached."""
+    of the copy recompiles only what a patch or an upstream update reached. Files keep their modes, so a build's
+    own scripts can be run."""
     wanted = set()
     for parent, directories, files in os.walk(source):
         relative = Path(parent).relative_to(source)
@@ -129,6 +130,8 @@ def sync(source: Path, destination: Path) -> None:
                 if target.is_symlink():
                     target.unlink()
                 shutil.copyfile(origin, target)
+            if not origin.is_symlink() and target.stat().st_mode != origin.stat().st_mode:
+                shutil.copymode(origin, target)
     for parent, _, files in os.walk(destination, topdown=False):
         relative = Path(parent).relative_to(destination)
         for file in files:
@@ -628,6 +631,44 @@ class Port:
         if configured and options:
             run([find("meson"), "configure", *[f"-D{key}={value}" for key, value in options.items()], self.build])
         run([find("ninja"), "-C", self.build])
+
+    def tool(self, name: str) -> Path:
+        """One of the SDK's tools, by the name a build system gives it: cc, c++, ar, ranlib, strip, objcopy, nm and
+        pkg-config. nm is the toolchain's, beside its ar; the SDK exports no nm of its own."""
+        exported = {"cc": "desktop-cc", "c++": "desktop-c++", "pkg-config": "desktop-pkg-config"}
+        if name == "nm":
+            return Path(self.sdk.description["tools"]["ar"]["resolved"]).with_name("llvm-nm")
+        return self.sdk.path / "bin" / exported.get(name, name)
+
+    def configure(self, arguments: list[str], source: Path | None = None) -> None:
+        """Runs the configure script of `source` (upstream's by default) in the port's build directory with
+        `arguments`, which name the compilers and tools themselves (tool() gives the SDK's), then builds with make.
+        For a configure script that builds out of its source tree and takes a cross compiler on its command line,
+        as FFmpeg's does. A new export, new arguments or a changed configure script start the build over: nothing in
+        the build tracks the base libraries the driver adds to every link, or what configure found."""
+        source = source or self.source
+        marker = self.build / "ports-sdk.json"
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        current = {
+            "sdk": str(self.sdk.path),
+            "fingerprint": self.sdk.fingerprint(),
+            "arguments": arguments,
+            "script": hashlib.sha256((source / "configure").read_bytes()).hexdigest(),
+        }
+        if previous != current or not (self.build / "Makefile").is_file():
+            shutil.rmtree(self.build, ignore_errors=True)
+            self.build.mkdir(parents=True)
+            run([source / "configure", *arguments], cwd=self.build)
+            # Recorded before building, so a build that stops partway carries on from where it got to.
+            marker.write_text(json.dumps(current))
+        self.make()
+
+    def make(self, targets: list[str] = ()) -> None:
+        """Runs make in the port's build directory, one job per processor."""
+        run([find("make"), "-C", self.build, f"-j{os.cpu_count() or 1}", *targets])
 
     def cargo(
         self,

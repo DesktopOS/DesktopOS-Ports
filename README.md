@@ -17,6 +17,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | [dawn](dawn/README.md) | `dawn_end2end_tests` | [Dawn](https://dawn.googlesource.com/dawn), from chromium's checkout |
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
+| [ffmpeg](ffmpeg/README.md) | `ffmpeg` | [FFmpeg](external/ffmpeg) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [rsync](rsync/README.md) | `rsync` | [openrsync](external/openrsync) |
@@ -63,7 +64,8 @@ Export one in the OS checkout with `ninja -C build/aarch64 sdk`.
 
 Each build first copies the upstream into `build/source/<port>` and applies the patches
 with `git apply`, rewriting only files whose contents changed, so an incremental build
-recompiles only what a patch or an upstream update reached. The port's build directory
+recompiles only what a patch or an upstream update reached. Files keep their modes, so a
+build's own scripts run. The port's build directory
 is configured once with the SDK's cross file. It is configured again when the SDK path
 changes, and cleaned when the SDK's libraries or description change, since nothing in a
 port's own build tracks the base libraries the driver adds to every link.
@@ -125,6 +127,11 @@ provides:
   directory; `port.build`, the build directory; `port.architecture`; and `port.sdk`.
 - `port.meson(options=..., source=...)` configures `source` (the recipe's directory by
   default) with the SDK's cross file and the given `-D` options, then builds it.
+- `port.configure(arguments, source=...)` runs upstream's configure script, or `source`'s, in the
+  build directory with `arguments`, then builds with make (`port.make(targets)`). It is for a
+  script that takes a cross compiler on its command line, as FFmpeg's does; `port.tool(name)` gives
+  the SDK's `cc`, `c++`, `ar`, `ranlib`, `strip`, `objcopy` and `pkg-config`, and the toolchain's
+  `nm`. A new export, new arguments or a changed script start the build over.
 - `port.cmake(source, name, options=...)` builds an upstream CMake dependency with
   the SDK toolchain in `build/<arch>/<port>-<name>/` and returns that directory. SDK
   changes clear this dependency build, as they do the port build.
