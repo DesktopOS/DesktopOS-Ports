@@ -142,9 +142,6 @@ sound is off with a message and the game goes on. A failed stream is not reopene
   (`NET_JoinMulticast6` says so). The sockets offer IPv4 broadcast, which LAN discovery also
   uses; LAN discovery has not been tried.
 - zsh cannot run jobs in the background, so a server and anything else need two Terminals.
-- Enter does not end a command in the tty console; Ctrl+J does. The console turns off canonical
-  mode and keeps `ICRNL`, which the terminal reports as set, but in raw mode the terminal passes
-  carriage returns through unchanged ([services/terminal.md](../../DesktopOS/services/terminal.md)).
 - The tty console misdraws its first line: `Started tty console` begins at the right edge of the
   line before.
 
@@ -232,3 +229,8 @@ data volume holding the bundle and a retail `baseq3`:
   same run against OS commit `b9399afbc00a` had printed `VM_Compile(qagame): mmap failed` and
   fallen back to the interpreter, and, before the log patch, exited with status 1 on opening its log.
 - The x86_64 build was not run.
+
+On 2026-11-07, the same bundle on a production aarch64 build of OS commit `f66ead360` ran
+`+set dedicated 1 +map q3dm17` with the JIT, and its tty console ran `status` and `quit`, each
+ended with Enter; the program exited with status 0. Before OS commit `3ff1ec393`, which translates
+carriage returns outside canonical mode, only Ctrl+J ended a console command.
