@@ -1,10 +1,10 @@
 """Chromium's base and Mojo, the third step of the Chromium port, as their unit tests. See README.md."""
 
-# Chromium 156.0.8078.47, checked out with gclient.
+# Chromium 156.0.8078.88, checked out with gclient.
 GCLIENT = {
     "name": "src",
     "url": "https://chromium.googlesource.com/chromium/src.git",
-    "revision": "1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775",
+    "revision": "8954d18543712dc11b97c3aca0a6e714aa2d7dcd",
     # What DEPS pins that is not fetched: toolchains the SDK's replace or that build only for Apple systems,
     # prebuilt Google programs, and benchmarks and their data.
     "exclude": [

@@ -16,11 +16,11 @@ processes ([results](#results)), and the browser opens a window and loads pages 
 OS offers window surfaces, on the laptop's AMD GPU, and lacks much of the desktop integration a
 browser expects; [next steps](#next-steps) is the plan for those.
 
-Chromium is 156.0.8078.47 (`chromium/src` at `1d17a2e2ee147bb7d6ae2ab6abdb3a2510c17775`), the
-newest stable release when the port started on 2026-10-21, checked out as a
-[gclient port](../README.md#gclient-ports). Its
-[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/DEPS) pins the
-rest, V8 15.6.75.19 among them. Upstream links are to the pinned release.
+Chromium is 156.0.8078.88 (`chromium/src` at `8954d18543712dc11b97c3aca0a6e714aa2d7dcd`), the
+Extended Stable release on 2026-11-06, checked out as a [gclient port](../README.md#gclient-ports).
+The port follows the Extended Stable channel's milestones. Its
+[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/DEPS) pins the
+rest, V8 15.6.75.36 among them. Upstream links are to the pinned release.
 
 ## The checkout
 
@@ -234,7 +234,7 @@ a Unix and its C library gives Chromium what it expects:
 | Windows | A native Ozone platform, under desktop Aura ([chrome](../chrome/README.md#how-it-is-ported)) | Fuchsia's use of desktop Aura |
 | Fonts | The OS's font manager, through Skia alone | Fuchsia |
 | Crash capture | The OS's [crash reporter](../../DesktopOS/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
-| Sandbox | None | Proposed: a [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, as [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.47/sandbox/policy/fuchsia/) grants each child only the services it may use |
+| Sandbox | None | Proposed: a [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, as [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/sandbox/policy/fuchsia/) grants each child only the services it may use |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the compositor and Cap'n Proto services replace them.
@@ -407,12 +407,15 @@ new release means a new `revision` and Crubit revision in [port.py](port.py), th
 onto it (72, in 12 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
-`./ports.py save chromium`; how `ports.py` stops on one has not been tried, since the port has not
-moved release. The SDK's Rust may be older than a new release needs.
+`./ports.py save chromium`. On 2026-11-06 the port moved from 156.0.8078.47 to 156.0.8078.88,
+whose Rust and Crubit revisions were unchanged, and every patch applied as it was, so how
+`ports.py` stops on one that does not has not been tried. The SDK's Rust may be older than a new
+release needs.
 
 Builds set the pace. How long a full build of the browser takes on the 16 GB Mac mini has not been
 recorded; measure it on each architecture, and what an SDK export and a release update each
-rebuild. In one rebuild after a clean build, ccache missed nearly every compile, for a reason not
+rebuild. The move to 156.0.8078.88 rebuilt `chrome` for aarch64 in 11,410 s (about 3 h 10 min) on
+2026-11-06, with other builds running on the machine. In one rebuild after a clean build, ccache missed nearly every compile, for a reason not
 found.
 
 Measure, once the browser is in daily use: cold start, resident memory per process, idle

@@ -3,7 +3,7 @@
 This port builds V8's `d8` shell as the `d8` bundle, the first step of the
 [Chromium port](../chromium/README.md). It builds and runs for aarch64 and x86_64.
 
-V8 is 15.6.75.19, the revision Chromium 156.0.8078.47 pins (`392e44423f46d75904da712fadea4c7d5d97967f`),
+V8 is 15.6.75.36, the revision Chromium 156.0.8078.88 pins (`d72e817d59894a332093c48beae5749fde6f320f`),
 built for `target_os = "desktopos"` from the chromium port's gclient checkout
 ([the checkout](../chromium/README.md#the-checkout)), where its patches are (`CHECKOUT` in
 [port.py](port.py)).

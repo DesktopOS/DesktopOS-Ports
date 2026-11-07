@@ -307,6 +307,14 @@ Google's from the new tab page and the page's, were all under `v11` with no plai
 bundle from the same tree built and was not run. A profile holding data under `v10` from before,
 and a browser run from outside `/User/Apps`, were not tried.
 
+On 2026-11-07 Chromium 156.0.8078.88 was tried on aarch64 under Hypervisor.framework with no
+window, driven by `tools/drive.py` at 1280x800, in the production images of DesktopOS `f66ead360`
+with a bundle built against its SDK (recorded as `7efbf3d6acf0-dirty`, the export of its tree
+before the commits), on the data volume of earlier runs. Opened from the launcher, it showed its
+icon in the caption and the new tab page, `chrome://version` read 156.0.8078.88 and V8 15.6.75.36,
+and `example.com` loaded. That day `./ports.py test --all --arch all` built it for both
+architectures against the same SDKs; x86_64's bundle was not run.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from

@@ -364,6 +364,9 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
         for repository, head in applied.items():
             guard(root / repository, head)
             run(["git", "-C", root / repository, "checkout", "--quiet", "--detach", GCLIENT_UPSTREAM])
+        # gclient leaves an unmanaged solution's own repository where it is, so it moves to the revision here.
+        if (root / spec["name"] / ".git").is_dir():
+            run(["git", "-C", root / spec["name"], "checkout", "--quiet", "--detach", spec["revision"]])
         root.mkdir(parents=True, exist_ok=True)
         (root / ".gclient").write_text(text)
         run(
@@ -371,6 +374,12 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
             cwd=root,
             env=environment,
         )
+        # The patches go onto what gclient checked out, which differs from the tagged revision when the solution
+        # moved to another release, so each patched repository is tagged again below.
+        for repository in sorted({*applied, *found}):
+            path = root / repository
+            if (path / ".git").exists() and git_output(path, "tag", "--list", GCLIENT_UPSTREAM):
+                run(["git", "-C", path, "tag", "--delete", GCLIENT_UPSTREAM], stdout=subprocess.DEVNULL)
         # A dependency the solution leaves out stays on disk if it was fetched from Cloud Storage rather than git,
         # or if it was fetched before the solution left it out. Within the solution's repository, what it tracks
         # stays: a package fetched into a tracked directory is cleaned out of it, and a submodule is left an empty

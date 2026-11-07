@@ -213,9 +213,9 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [chrome](chrom
 - **Patches, in place.** A Chromium checkout is tens of gigabytes, too much to copy for every
   build as other ports' upstreams are. So `<port>/patches/<repository>/*.patch` are applied in the
   checkout itself, as commits on a `desktopos` branch of each repository they change, starting
-  from the revision gclient checked out, which is tagged `ports-upstream`. They are applied again
-  only when a patch changes, and never over uncommitted changes or commits that have not been
-  saved. The commits are made from git's objects with a scratch index, as `git am` would make
+  from the revision gclient checked out, which is tagged `ports-upstream` (again when the solution
+  moves to another revision). They are applied again only when a patch changes, and never over
+  uncommitted changes or commits that have not been saved. The commits are made from git's objects with a scratch index, as `git am` would make
   them, and the repository then moves from its commits to the new ones, so git rewrites only the
   files whose contents differ and the build recompiles only what changed.
 - **Editing.** The checkout is where a gclient port is edited, since its build is the one to test
