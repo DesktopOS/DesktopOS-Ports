@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 7 Nov 2026 19:14:43 -0500
+Subject: [PATCH 4/4] Import P010 dma-bufs on the Vulkan backend
+
+P010, the format 10-bit video decodes into, becomes
+VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16, sampled through a
+YCbCr conversion as NV12 is, and GR1616, its chroma plane imported on
+its own, VK_FORMAT_R16G16_UNORM.
+---
+ src/common/linux/dma_buf_utils.cpp | 6 ++++++
+ src/common/linux/dma_buf_utils.h   | 1 +
+ 2 files changed, 7 insertions(+)
+
+diff --git a/src/common/linux/dma_buf_utils.cpp b/src/common/linux/dma_buf_utils.cpp
+index d9ea5fd94d..2315cf0c2d 100644
+--- a/src/common/linux/dma_buf_utils.cpp
++++ b/src/common/linux/dma_buf_utils.cpp
+@@ -98,6 +98,8 @@ std::vector<int> VkFormatToDrmFourCCFormat(VkFormat format)
+         case VK_FORMAT_R8G8_UNORM:
+         case VK_FORMAT_R8G8_SRGB:
+             return {DRM_FORMAT_GR88};
++        case VK_FORMAT_R16G16_UNORM:
++            return {DRM_FORMAT_GR1616};
+         case VK_FORMAT_R8G8B8_UNORM:
+         case VK_FORMAT_R8G8B8_SRGB:
+             return {DRM_FORMAT_BGR888};
+@@ -131,6 +133,8 @@ std::vector<VkFormat> DrmFourCCFormatToVkFormats(int fourccFormat)
+             return {VK_FORMAT_R16_UNORM};
+         case DRM_FORMAT_GR88:
+             return {VK_FORMAT_R8G8_UNORM, VK_FORMAT_R8G8_SRGB};
++        case DRM_FORMAT_GR1616:
++            return {VK_FORMAT_R16G16_UNORM};
+         case DRM_FORMAT_BGR888:
+             return {VK_FORMAT_R8G8B8_UNORM, VK_FORMAT_R8G8B8_SRGB};
+         case DRM_FORMAT_RGB888:
+@@ -149,6 +153,8 @@ std::vector<VkFormat> DrmFourCCFormatToVkFormats(int fourccFormat)
+             return {VK_FORMAT_B5G6R5_UNORM_PACK16};
+         case DRM_FORMAT_NV12:
+             return {VK_FORMAT_G8_B8R8_2PLANE_420_UNORM};
++        case DRM_FORMAT_P010:
++            return {VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16};
+         default:
+             WARN() << "Unknown dma_buf format " << fourccFormat
+                    << " used to initialize an EGL image.";
+diff --git a/src/common/linux/dma_buf_utils.h b/src/common/linux/dma_buf_utils.h
+index f2c4f2b852..015be453bb 100644
+--- a/src/common/linux/dma_buf_utils.h
++++ b/src/common/linux/dma_buf_utils.h
+@@ -26,6 +26,7 @@
+ #define DRM_FORMAT_R8 FOURCC('R', '8', ' ', ' ')
+ #define DRM_FORMAT_R16 FOURCC('R', '1', '6', ' ')
+ #define DRM_FORMAT_GR88 FOURCC('G', 'R', '8', '8')
++#define DRM_FORMAT_GR1616 FOURCC('G', 'R', '3', '2')
+ #define DRM_FORMAT_RGB565 FOURCC('R', 'G', '1', '6')
+ #define DRM_FORMAT_RGB888 FOURCC('R', 'G', '2', '4')
+ #define DRM_FORMAT_BGR888 FOURCC('B', 'G', '2', '4')

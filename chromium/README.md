@@ -397,8 +397,8 @@ Then:
 ### 5. Media and the rest
 
 Video playback: FFmpeg decodes VP9, H.264 and AAC, and plays them
-([chrome](../chrome/README.md#results)); decoding on the GPU is DesktopOS's
-[plan](../../DesktopOS/drivers/video.md). Capture once the OS records sound and has cameras, with
+([chrome](../chrome/README.md#results)); decoding on the GPU through VA-API, H.264, HEVC and VP9
+on the laptop, is built and has not run yet ([chrome](../chrome/README.md#how-it-is-ported)). Capture once the OS records sound and has cameras, with
 permission prompts. Then accessibility, printing and PDF (built off now), and the locales other
 than American English (118 MB, built but not staged).
 

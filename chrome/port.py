@@ -76,7 +76,8 @@ def build(port):
             "enable_vulkan": False,
             # The patented codecs, as Google builds Chrome: MP4 and HLS, H.264 and AAC, which FFmpeg's "Chrome"
             # configuration decodes, and H.264 encoding through OpenH264. HEVC, which Chromium plays only through a
-            # platform's decoder, waits for VA-API decoding (../DesktopOS/drivers/video.md).
+            # platform's decoder, is decoded through VA-API, which the patches turn on for DesktopOS
+            # (../DesktopOS/drivers/video.md).
             "proprietary_codecs": True,
             "ffmpeg_branding": "Chrome",
         },

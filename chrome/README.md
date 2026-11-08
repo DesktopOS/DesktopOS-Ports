@@ -402,6 +402,20 @@ where DesktopOS is like it and Linux where it is a Unix:
   compositing and rasterization of the windows Viz composites on the GPU; a WebGL canvas in a window
   composited in software has its frames read back. ANGLE's system information lists the Vulkan
   driver's devices, as on Fuchsia. WebGPU is not built.
+- **Video decoding on the GPU** is Chromium's VA-API decoder, built as for Linux (`0058` in
+  [patches/src](../chromium/patches/src)), where the OS has a VA-API driver for the GPU: radeonsi
+  on the laptop's AMD GPU ([video](../../DesktopOS/drivers/video.md)). The GPU process opens
+  the OS's display, libva-desktop's `vaGetDisplayDesktop()`, when a decoder or its list of
+  profiles is first needed, and closes it when the last decoder ends. As on Linux, the driver
+  allocates each frame and exports it, here as libgpu descriptors, and the Ozone platform imports
+  those into ANGLE as dma-bufs (`EGL_EXT_image_dma_buf_import`, `0057`), as one NV12 or P010 image
+  that RADV samples through a YCbCr conversion, with the frame's own matrix: BT.709 too, which
+  upstream passes as BT.601 to match ChromeOS's display overlays. ANGLE imports P010 through
+  [its](../chromium/patches/src/third_party/angle) `0004`. Nothing makes the compositor's reads of a frame wait for its decode, as the fences on a
+  dma-buf do on Linux, so the decoder waits for each frame (`vaSyncSurface`) before it goes out.
+  Where the display cannot be made, as under QEMU and UTM and on aarch64, which has no VA-API
+  driver, FFmpeg decodes in software. Encoding through VA-API is off by default, behind
+  `AcceleratedVideoEncoder`, as on Linux.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
   the key's character, through Ozone's minimal input method. Super+C, X and V, which the compositor
   sends as editing requests rather than keys, arrive as Control with the key, which is what
@@ -481,9 +495,8 @@ where DesktopOS is like it and Linux where it is a Unix:
   `Chrome` configuration in [port.py](port.py)): MP4 and HLS, H.264 and AAC, which FFmpeg decodes
   in software, and H.264 encoding for WebRTC through OpenH264, built without the assembly
   Chromium gives it only on x86 Windows, macOS, Linux and ChromeOS, and counting processors as on
-  Fuchsia (its one patch). HEVC plays in Chromium only through a platform's decoder, and is not offered:
-  decoding on the GPU, through VA-API, is DesktopOS's
-  [plan](../../DesktopOS/drivers/video.md#phases).
+  Fuchsia (its one patch). HEVC plays in Chromium only through a platform's decoder: it is
+  offered where VA-API decodes it ([video decoding](#how-it-is-ported)), and not elsewhere.
 - **Cameras.** There are none: the video capture service lists no devices and opens none, since
   DesktopOS has no camera driver.
 - **System libraries.** zstd, brotli, libwebp, dav1d and opus are the system's, in
@@ -576,6 +589,11 @@ checked in a running browser.
   than the window is cut off at the window's bottom with a scroll arrow. Menus have no outline, so a
   white menu over a white page shows only its items. A popup shown again shows what it last drew
   until it draws again, which can be its old contents for a frame.
+- **Video decoding on the GPU** is built and has not run yet. Each frame is waited for on the
+  processor before it goes out, which holds the decoder's thread while the engine decodes. A frame
+  made elsewhere cannot be given to the decoder or its image processor: Chromium sizes a dma-buf
+  with `lseek`, which a libgpu descriptor refuses. So VA-API cannot convert a format the compositor
+  cannot import; the frames it decodes into, NV12 and P010, both import.
 - **Sound** has one output, the OS's, and no input: capture is silence, since DesktopOS records
   no sound. The delay the browser reports for synchronizing sound with video is an estimate
   ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with

@@ -1,0 +1,975 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 7 Nov 2026 19:14:43 -0500
+Subject: [PATCH 58/58] Decode video through VA-API on DesktopOS
+
+Chromium's VA-API decoder is built for DesktopOS, as for Linux, with
+HEVC. The display is DesktopOS's own: libva-desktop's
+vaGetDisplayDesktop(), loaded through the stubs as libva.so and
+libva-desktop.so, in place of a DRM render node's. It is made when a
+decoder or the list of profiles is first needed rather than whenever
+the GPU process starts, since there is no sandbox for it to precede and
+the driver holds a GPU context while the display is open.
+
+As on Linux, the driver allocates each frame and exports it, here as
+libgpu descriptors, which the Ozone platform imports; the gbm allocator
+is compiled out. Nothing makes a reader of a frame's buffer wait for the
+decode, as the fences on a dma-buf do on Linux, so the decoder waits for
+each frame (vaSyncSurface) before it goes out.
+
+Encoding through VA-API stays off, as on Linux, behind
+AcceleratedVideoEncoder. Linux's encoding in a utility process of its
+own, which video acceleration turns on there, is not built for DesktopOS:
+its launcher and sandbox hook are Linux's. Its sandbox type, which the
+mojoms still define, is handled as DesktopOS's other utility types are.
+---
+ build/config/linux/libva/BUILD.gn             |  3 +-
+ content/browser/gpu/compositor_util.cc        |  6 +--
+ .../renderer_host/render_process_host_impl.h  |  4 +-
+ ...der_process_host_impl_receiver_bindings.cc |  5 +-
+ content/renderer/render_thread_impl.cc        |  6 +--
+ content/utility/services.cc                   |  9 ++--
+ content/utility/utility_main.cc               |  4 +-
+ media/base/media_switches.cc                  |  9 ++--
+ media/base/media_switches.h                   | 10 ++--
+ media/base/video_frame.cc                     |  8 +--
+ media/base/video_frame.h                      | 14 +++---
+ media/gpu/BUILD.gn                            |  4 +-
+ media/gpu/args.gni                            | 14 +++---
+ media/gpu/chromeos/BUILD.gn                   | 14 ++++--
+ .../chromeos/mailbox_video_frame_converter.cc |  4 +-
+ .../chromeos/platform_video_frame_utils.cc    | 19 +++++++
+ media/gpu/chromeos/video_decoder_pipeline.cc  |  8 +--
+ .../gpu_video_encode_accelerator_factory.cc   |  4 +-
+ media/gpu/vaapi/BUILD.gn                      |  9 +++-
+ media/gpu/vaapi/va_desktop.sigs               |  8 +++
+ media/gpu/vaapi/va_stub_header.fragment       |  5 ++
+ media/gpu/vaapi/vaapi_video_decoder.cc        | 16 +++++-
+ media/gpu/vaapi/vaapi_wrapper.cc              | 50 +++++++++++++++++--
+ media/media_options.gni                       | 11 ++--
+ media/mojo/services/BUILD.gn                  |  3 +-
+ sandbox/policy/BUILD.gn                       |  4 ++
+ sandbox/policy/sandbox_type.cc                | 20 ++++++++
+ 27 files changed, 204 insertions(+), 67 deletions(-)
+ create mode 100644 media/gpu/vaapi/va_desktop.sigs
+
+diff --git a/build/config/linux/libva/BUILD.gn b/build/config/linux/libva/BUILD.gn
+index 380da0435a..ca859291c6 100644
+--- a/build/config/linux/libva/BUILD.gn
++++ b/build/config/linux/libva/BUILD.gn
+@@ -4,7 +4,8 @@
+ 
+ import("//build/config/linux/pkg_config.gni")
+ 
+-assert(is_linux || is_chromeos, "This file should only be referenced on Linux")
++assert(is_linux || is_chromeos || is_desktopos,
++       "This file should only be referenced on Linux or DesktopOS")
+ 
+ pkg_config("libva") {
+   packages = [ "libva" ]
+diff --git a/content/browser/gpu/compositor_util.cc b/content/browser/gpu/compositor_util.cc
+index 57b3aa71bf..5f52f8cff1 100644
+--- a/content/browser/gpu/compositor_util.cc
++++ b/content/browser/gpu/compositor_util.cc
+@@ -144,9 +144,9 @@ std::vector<GpuFeatureData> GetGpuFeatureData(
+       "video_decode",
+       SafeGetFeatureStatus(
+           gpu_feature_info, gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_DECODE,
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+           !base::FeatureList::IsEnabled(media::kAcceleratedVideoDecodeLinux) ||
+-#endif  // BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+               command_line.HasSwitch(switches::kDisableAcceleratedVideoDecode)),
+       DisableInfo::Problem(
+           "Accelerated video decode has been disabled, either via blocklist, "
+@@ -156,7 +156,7 @@ std::vector<GpuFeatureData> GetGpuFeatureData(
+       "video_encode",
+       SafeGetFeatureStatus(
+           gpu_feature_info, gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_ENCODE,
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+           !base::FeatureList::IsEnabled(media::kAcceleratedVideoEncodeLinux)),
+ #else
+           command_line.HasSwitch(switches::kDisableAcceleratedVideoEncode)),
+diff --git a/content/browser/renderer_host/render_process_host_impl.h b/content/browser/renderer_host/render_process_host_impl.h
+index b5089e9661..dab60fcfe2 100644
+--- a/content/browser/renderer_host/render_process_host_impl.h
++++ b/content/browser/renderer_host/render_process_host_impl.h
+@@ -1046,7 +1046,9 @@ class CONTENT_EXPORT RenderProcessHostImpl
+     std::unique_ptr<service_manager::BinderRegistry> binders_;
+     mojo::Receiver<mojom::ChildProcessHost> receiver_{this};
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++// DesktopOS encodes, if at all, in the GPU process: the utility process that
++// encodes on Linux is not built for it.
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+     mojo::Remote<media::mojom::VideoEncodeAcceleratorProviderFactory>
+         video_encode_accelerator_factory_remote_;
+ #endif
+diff --git a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
+index eab79a9dd6..e0de89b776 100644
+--- a/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
++++ b/content/browser/renderer_host/render_process_host_impl_receiver_bindings.cc
+@@ -62,7 +62,8 @@
+ #include "content/browser/font_service.h"  // nogncheck
+ #endif
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++// The utility process that encodes video on Linux is not built for DesktopOS.
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "content/browser/media/video_encode_accelerator_provider_launcher.h"
+ #endif
+ 
+@@ -369,7 +370,7 @@ void RenderProcessHostImpl::IOThreadHostImpl::BindHostReceiver(
+   }
+ #endif
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+   if (base::FeatureList::IsEnabled(media::kUseOutOfProcessVideoEncoding)) {
+     if (auto r = receiver.As<media::mojom::VideoEncodeAcceleratorProvider>()) {
+       if (!video_encode_accelerator_factory_remote_.is_bound()) {
+diff --git a/content/renderer/render_thread_impl.cc b/content/renderer/render_thread_impl.cc
+index fe688f282a..a246ee1717 100644
+--- a/content/renderer/render_thread_impl.cc
++++ b/content/renderer/render_thread_impl.cc
+@@ -988,16 +988,16 @@ media::GpuVideoAcceleratorFactories* RenderThreadImpl::GetGpuFactories() {
+           viz::command_buffer_metrics::ContextType::MEDIA);
+ 
+   const bool enable_video_decode_accelerator =
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+       base::FeatureList::IsEnabled(media::kAcceleratedVideoDecodeLinux) &&
+-#endif  // BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+       !cmd_line->HasSwitch(switches::kDisableAcceleratedVideoDecode) &&
+       (gpu_channel_host->gpu_feature_info()
+            .status_values[gpu::GPU_FEATURE_TYPE_ACCELERATED_VIDEO_DECODE] ==
+        gpu::kGpuFeatureStatusEnabled);
+ 
+   const bool enable_video_encode_accelerator =
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+       base::FeatureList::IsEnabled(media::kAcceleratedVideoEncodeLinux) &&
+ #else
+       !cmd_line->HasSwitch(switches::kDisableAcceleratedVideoEncode) &&
+diff --git a/content/utility/services.cc b/content/utility/services.cc
+index 02374bbad1..48eff9a8cb 100644
+--- a/content/utility/services.cc
++++ b/content/utility/services.cc
+@@ -105,7 +105,8 @@ extern sandbox::TargetServices* g_utility_target_services;
+ #include "media/mojo/services/oop_video_decoder_factory_process_service.h"  // nogncheck
+ #endif  // BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++// The utility process that encodes video on Linux is not built for DesktopOS.
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "content/common/features.h"
+ #include "media/mojo/services/mojo_video_encode_accelerator_provider_factory.h"
+ #endif
+@@ -385,7 +386,7 @@ auto RunOOPVideoDecoderFactoryProcessService(
+ }
+ #endif  // BUILDFLAG(ENABLE_OOP_VIDEO_DECODER)
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+ auto RunVideoEncodeAcceleratorProviderFactory(
+     mojo::PendingReceiver<media::mojom::VideoEncodeAcceleratorProviderFactory>
+         receiver) {
+@@ -460,9 +461,9 @@ void RegisterMainThreadServices(mojo::ServiceFactory& services) {
+ #endif  // BUILDFLAG(IS_CHROMEOS) && \
+         // BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+   services.Add(RunVideoEncodeAcceleratorProviderFactory);
+-#endif  // BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++#endif  // BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+ #if BUILDFLAG(ENABLE_ACCESSIBILITY_SERVICE)
+   if (::features::IsAccessibilityServiceEnabled())
+     services.Add(RunAccessibilityService);
+diff --git a/content/utility/utility_main.cc b/content/utility/utility_main.cc
+index edf9a9cafa..aa60fdc127 100644
+--- a/content/utility/utility_main.cc
++++ b/content/utility/utility_main.cc
+@@ -61,7 +61,9 @@
+ #include "services/screen_ai/buildflags/buildflags.h"
+ #include "services/shape_detection/shape_detection_sandbox_hook.h"
+ 
+-#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++// Video is decoded and encoded in the GPU process on DesktopOS, so its utility
++// processes have none of Linux's sandbox hooks for it.
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "gpu/config/gpu_info_collector.h"
+ #include "media/gpu/sandbox/hardware_video_encoding_sandbox_hook_linux.h"
+ // gn check is not smart enough to realize that this include is guarded behind
+diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
+index 9e219d53ca..42e1434da4 100644
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -1465,7 +1465,7 @@ BASE_FEATURE(kShowForceRespectUiGainsToggle, base::FEATURE_ENABLED_BY_DEFAULT);
+ 
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ // Reduces the number of buffers needed in the output video frame pool to
+ // populate the Renderer pipeline for hardware accelerated VideoDecoder in
+ // non-low latency scenarios.
+@@ -1480,7 +1480,8 @@ BASE_FEATURE(kUseOutOfProcessVideoEncoding, base::FEATURE_DISABLED_BY_DEFAULT);
+ BASE_FEATURE(kV4L2H264TemporalLayerHWEncoding,
+              base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) ||
++        // BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+ // TODO(b:502631767): Remove this flag once the migration is done.
+@@ -1492,7 +1493,7 @@ BASE_FEATURE(kFuchsiaMediacodecVideoEncoder, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+ #endif  // BUILDFLAG(IS_FUCHSIA)
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ // Enable vaapi/v4l2 video decoding on linux. This is already enabled by default
+ // on chromeos, but needs an experiment on linux.
+ BASE_FEATURE(kAcceleratedVideoDecodeLinux,
+@@ -1523,7 +1524,7 @@ BASE_FEATURE(kPulseaudioLoopbackForScreenShare,
+ // implementations.
+ BASE_FEATURE(kVaapiIgnoreDriverChecks, base::FEATURE_DISABLED_BY_DEFAULT);
+ 
+-#endif  // BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_MAC)
+ // Enables application audio capture for getDisplayMedia (gDM) window capture in
+diff --git a/media/base/media_switches.h b/media/base/media_switches.h
+index 5f3c3bdb47..945fc86fe8 100644
+--- a/media/base/media_switches.h
++++ b/media/base/media_switches.h
+@@ -449,18 +449,20 @@ MEDIA_EXPORT BASE_DECLARE_FEATURE(kIgnoreUiGains);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kShowForceRespectUiGainsToggle);
+ #endif  // BUILDFLAG(IS_CHROMEOS)
+ 
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kReduceHardwareVideoDecoderBuffers);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kUseOutOfProcessVideoEncoding);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kV4L2H264TemporalLayerHWEncoding);
+-#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) ||
++        // BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_FUCHSIA)
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kFuchsiaCdmStoragePathMigration);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kFuchsiaMediacodecVideoEncoder);
+ #endif  // BUILDFLAG(IS_FUCHSIA)
+ 
+-#if BUILDFLAG(IS_LINUX)
++// DesktopOS decodes and encodes through VA-API as Linux does.
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kAcceleratedVideoDecodeLinux);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kAcceleratedVideoDecodeLinuxGL);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kAcceleratedVideoEncodeLinux);
+@@ -471,7 +473,7 @@ MEDIA_EXPORT BASE_DECLARE_FEATURE(kPreferV4L2VideoAcceleration);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kPulseaudioLoopbackForCast);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kPulseaudioLoopbackForScreenShare);
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kVaapiIgnoreDriverChecks);
+-#endif  // BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if BUILDFLAG(IS_MAC)
+ MEDIA_EXPORT BASE_DECLARE_FEATURE(kApplicationAudioCaptureMac);
+diff --git a/media/base/video_frame.cc b/media/base/video_frame.cc
+index bb127f72ec..f9cdf76331 100644
+--- a/media/base/video_frame.cc
++++ b/media/base/video_frame.cc
+@@ -86,7 +86,7 @@ std::string VideoFrame::StorageTypeToString(
+       return "OWNED_MEMORY";
+     case VideoFrame::STORAGE_SHMEM:
+       return "SHMEM";
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+     case VideoFrame::STORAGE_DMABUFS:
+       return "DMABUFS";
+ #endif
+@@ -507,7 +507,7 @@ scoped_refptr<VideoFrame> VideoFrame::WrapMappableSharedImage(
+         plane_size.width() * VideoFrame::BytesPerElement(*format, plane);
+   }
+   uint64_t modifier = gfx::NativePixmapHandle::kNoModifier;
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   if (shared_image->GetGpuMemoryBufferType() ==
+       gfx::GpuMemoryBufferType::NATIVE_PIXMAP) {
+     const auto gmb_handle = shared_image->CloneGpuMemoryBufferHandle();
+@@ -772,7 +772,7 @@ scoped_refptr<VideoFrame> VideoFrame::WrapExternalYuvaData(
+   return frame;
+ }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ // static
+ scoped_refptr<VideoFrame> VideoFrame::WrapExternalDmabufs(
+     const VideoFrameLayout& layout,
+@@ -1504,7 +1504,7 @@ scoped_refptr<gpu::ClientSharedImage> VideoFrame::shared_image() const {
+   return wrapped_frame_ ? wrapped_frame_->shared_image() : shared_image_;
+ }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ size_t VideoFrame::NumDmabufFds() const {
+   if (wrapped_frame_) {
+     return wrapped_frame_->NumDmabufFds();
+diff --git a/media/base/video_frame.h b/media/base/video_frame.h
+index 57084b446b..68cba52cb3 100644
+--- a/media/base/video_frame.h
++++ b/media/base/video_frame.h
+@@ -40,9 +40,9 @@
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/gfx/hdr_metadata.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ #include "base/files/scoped_file.h"
+-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ 
+ class SkPixmap;
+ class SkYUVAInfo;
+@@ -87,7 +87,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
+     STORAGE_UNOWNED_MEMORY = 2,  // External, non owned data pointers.
+     STORAGE_OWNED_MEMORY = 3,  // VideoFrame has allocated its own data buffer.
+     STORAGE_SHMEM = 4,         // Backed by read-only shared memory.
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+     STORAGE_DMABUFS = 5,  // Each plane is stored into a DmaBuf.
+ #endif
+     STORAGE_MAPPABLE_SHARED_IMAGE = 6,
+@@ -308,7 +308,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
+       base::span<const uint8_t> uv_data,
+       base::TimeDelta timestamp);
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   // Wraps provided dmabufs
+   // (https://www.kernel.org/doc/html/latest/driver-api/dma-buf.html) with a
+   // VideoFrame. The frame will take ownership of |dmabuf_fds|, and will
+@@ -616,7 +616,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
+   // wait for the included sync point.
+   scoped_refptr<gpu::ClientSharedImage> shared_image() const;
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   // The number of DmaBufs will be equal or less than the number of planes of
+   // the frame. If there are less, this means that the last FD contains the
+   // remaining planes. Should be > 0 for STORAGE_DMABUFS.
+@@ -629,7 +629,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
+   // caller shall not close them, or use them after the VideoFrame is destroyed.
+   // For such use cases, use dup() to obtain your own copy of the FDs.
+   int GetDmabufFd(size_t i) const;
+-#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+ 
+   // Sets the mailbox release callback.
+   //
+@@ -821,7 +821,7 @@ class MEDIA_EXPORT VideoFrame : public base::RefCountedThreadSafe<VideoFrame> {
+   base::ReadOnlySharedMemoryRegion owned_shm_region_;
+   base::ReadOnlySharedMemoryMapping owned_shm_mapping_;
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   // Dmabufs for the frame, used when storage is STORAGE_DMABUFS. Size is either
+   // equal or less than the number of planes of the frame. If it is less, then
+   // the memory area represented by the last FD contains the remaining planes.
+diff --git a/media/gpu/BUILD.gn b/media/gpu/BUILD.gn
+index 03a858eef8..bedcfc2039 100644
+--- a/media/gpu/BUILD.gn
++++ b/media/gpu/BUILD.gn
+@@ -27,7 +27,7 @@ buildflag_header("buildflags") {
+ }
+ 
+ if (use_linux_video_acceleration) {
+-  assert(is_linux || is_chromeos)
++  assert(is_linux || is_chromeos || is_desktopos)
+ }
+ 
+ component("gpu") {
+@@ -449,7 +449,7 @@ source_set("common") {
+   }
+ }
+ 
+-if (is_linux || is_chromeos) {
++if (is_linux || is_chromeos || is_desktopos) {
+   # The buffer validation functionality is in its own component so that it can
+   # be depended on without pulling the entire //media/gpu target.
+   component("buffer_validation") {
+diff --git a/media/gpu/args.gni b/media/gpu/args.gni
+index c373e8c1e0..db2fa239cb 100644
+--- a/media/gpu/args.gni
++++ b/media/gpu/args.gni
+@@ -12,11 +12,13 @@ declare_args() {
+   # platforms which have v4l2 hardware encoder / decoder.
+   use_v4l2_codec = false
+ 
+-  # Indicates if VA-API-based hardware acceleration is to be used.
++  # Indicates if VA-API-based hardware acceleration is to be used. DesktopOS
++  # decodes through its own libva display (vaGetDisplayDesktop).
+   use_vaapi =
+-      is_linux && !is_castos &&
+-      (ozone_platform_x11 || ozone_platform_wayland) &&
+-      (target_cpu == "x86" || target_cpu == "x64" || target_cpu == "arm64")
++      (is_linux && !is_castos &&
++       (ozone_platform_x11 || ozone_platform_wayland) &&
++       (target_cpu == "x86" || target_cpu == "x64" || target_cpu == "arm64")) ||
++      is_desktopos
+ 
+   # Indicates if ChromeOS protected media support exists. This is used
+   # to enable the CDM daemon in Chrome OS as well as support for
+@@ -57,6 +59,6 @@ use_linux_video_acceleration = use_vaapi || use_v4l2_codec
+ 
+ declare_args() {
+   # A platform that is capable of hardware av1 decoding.
+-  use_av1_hw_decoder =
+-      is_chromeos || (is_linux && use_vaapi) || is_win || is_apple
++  use_av1_hw_decoder = is_chromeos || ((is_linux || is_desktopos) && use_vaapi) ||
++                      is_win || is_apple
+ }
+diff --git a/media/gpu/chromeos/BUILD.gn b/media/gpu/chromeos/BUILD.gn
+index 5d02bce8e6..a57b82633f 100644
+--- a/media/gpu/chromeos/BUILD.gn
++++ b/media/gpu/chromeos/BUILD.gn
+@@ -10,8 +10,8 @@ import("//third_party/protobuf/proto_library.gni")
+ 
+ assert(use_linux_video_acceleration)
+ 
+-# V4L2 or Vaapi imply the OS is Linux or ChromeOS
+-assert(is_linux || is_chromeos)
++# V4L2 or Vaapi imply the OS is Linux or ChromeOS, or DesktopOS for Vaapi
++assert(is_linux || is_chromeos || is_desktopos)
+ 
+ # This target can depend on targets in //media/gpu/{v4l2,vaapi}.
+ source_set("chromeos") {
+@@ -130,10 +130,14 @@ source_set("common") {
+     "//ui/gfx:memory_buffer",
+     "//ui/gfx/geometry",
+     "//ui/gfx/linux:drm",
+-    "//ui/gfx/linux:gbm",
+     "//ui/gl",
+   ]
+ 
++  # DesktopOS has no gbm; its VA-API driver allocates the frames.
++  if (!is_desktopos) {
++    deps += [ "//ui/gfx/linux:gbm" ]
++  }
++
+   if (enable_vulkan) {
+     sources += [
+       "vulkan_overlay_adaptor.cc",
+@@ -210,9 +214,11 @@ source_set("video_frame_utils") {
+     "//ui/gfx:gfx_switches",
+     "//ui/gfx:memory_buffer",
+     "//ui/gfx/linux:drm",
+-    "//ui/gfx/linux:gbm",
+     "//ui/ozone",
+   ]
++  if (!is_desktopos) {
++    deps += [ "//ui/gfx/linux:gbm" ]
++  }
+ }
+ 
+ source_set("video_frame_mapper") {
+diff --git a/media/gpu/chromeos/mailbox_video_frame_converter.cc b/media/gpu/chromeos/mailbox_video_frame_converter.cc
+index 06c0e58bf0..475e4456aa 100644
+--- a/media/gpu/chromeos/mailbox_video_frame_converter.cc
++++ b/media/gpu/chromeos/mailbox_video_frame_converter.cc
+@@ -231,9 +231,9 @@ MailboxVideoFrameConverter::GenerateSharedImage(
+                            VideoPixelFormatToString(origin_frame->format()));
+     return nullptr;
+   }
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+   // If format is true multiplanar format, we prefer external sampler on
+-  // ChromeOS and Linux.
++  // ChromeOS, Linux and DesktopOS.
+   if (si_format->is_multi_plane()) {
+     si_format->SetPrefersExternalSampler();
+   }
+diff --git a/media/gpu/chromeos/platform_video_frame_utils.cc b/media/gpu/chromeos/platform_video_frame_utils.cc
+index b576ede995..ba1e62b204 100644
+--- a/media/gpu/chromeos/platform_video_frame_utils.cc
++++ b/media/gpu/chromeos/platform_video_frame_utils.cc
+@@ -5,7 +5,12 @@
+ #include "media/gpu/chromeos/platform_video_frame_utils.h"
+ 
+ #include <drm_fourcc.h>
++
++#include "build/build_config.h"
++
++#if !BUILDFLAG(IS_DESKTOPOS)
+ #include <xf86drm.h>
++#endif
+ 
+ #include <limits>
+ #include <optional>
+@@ -39,11 +44,13 @@
+ #include "ui/gfx/buffer_types.h"
+ #include "ui/gfx/gpu_memory_buffer_handle.h"
+ #include "ui/gfx/linux/drm_util_linux.h"
++#if !BUILDFLAG(IS_DESKTOPOS)
+ #include "ui/gfx/linux/gbm_buffer.h"
+ #include "ui/gfx/linux/gbm_defines.h"
+ #include "ui/gfx/linux/gbm_device.h"
+ #include "ui/gfx/linux/gbm_util.h"
+ #include "ui/gfx/linux/gbm_wrapper.h"
++#endif
+ #include "ui/gfx/linux/native_pixmap_dmabuf.h"
+ #include "ui/gfx/native_pixmap.h"
+ #include "ui/gfx/switches.h"
+@@ -53,6 +60,17 @@ namespace media {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS has no gbm and no render nodes: the VA-API driver allocates the
++// frames it decodes into and exports them (VaapiVideoDecoder's custom
++// allocator), so nothing is allocated here.
++std::optional<gfx::NativePixmapHandle> AllocateNativePixmapHandle(
++    VideoPixelFormat pixel_format,
++    const gfx::Size& coded_size,
++    gfx::BufferUsage buffer_usage) {
++  return std::nullopt;
++}
++#else
+ struct DrmVersionDeleter {
+   void operator()(drmVersion* version) const { drmFreeVersion(version); }
+ };
+@@ -291,6 +309,7 @@ std::optional<gfx::NativePixmapHandle> AllocateNativePixmapHandle(
+   return GbmDeviceWrapper::Get()->CreateNativePixmapHandle(
+       *si_format, coded_size, buffer_usage);
+ }
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ 
+ }  // namespace
+ 
+diff --git a/media/gpu/chromeos/video_decoder_pipeline.cc b/media/gpu/chromeos/video_decoder_pipeline.cc
+index 414cd5cf6d..470c2601f0 100644
+--- a/media/gpu/chromeos/video_decoder_pipeline.cc
++++ b/media/gpu/chromeos/video_decoder_pipeline.cc
+@@ -1179,9 +1179,9 @@ VideoDecoderPipeline::PickDecoderOutputFormat(
+   }
+ #endif
+ 
+-#if BUILDFLAG(IS_LINUX)
+-  // Linux: behavior depends on which backend the decoder represents, signaled
+-  // by whether it supplied a custom allocator.
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
++  // Linux and DesktopOS: behavior depends on which backend the decoder
++  // represents, signaled by whether it supplied a custom allocator.
+   if (allocator.has_value()) {
+ #if BUILDFLAG(USE_VAAPI)
+     // VA-API path: a custom allocator (libva-backed) is mandatory and must be
+@@ -1373,7 +1373,7 @@ VideoDecoderPipeline::PickDecoderOutputFormat(
+              << " VideoFrames";
+     auxiliary_frame_pool_->set_parent_task_runner(decoder_task_runner_);
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+     // The custom allocator creates frames backed by NativePixmap, which uses a
+     // VideoFrame::StorageType of VideoFrame::STORAGE_DMABUFS.
+     auxiliary_frame_pool_->AsPlatformVideoFramePool()->SetCustomFrameAllocator(
+diff --git a/media/gpu/gpu_video_encode_accelerator_factory.cc b/media/gpu/gpu_video_encode_accelerator_factory.cc
+index f66ccc9020..b9dbca2c78 100644
+--- a/media/gpu/gpu_video_encode_accelerator_factory.cc
++++ b/media/gpu/gpu_video_encode_accelerator_factory.cc
+@@ -71,11 +71,11 @@ std::unique_ptr<VideoEncodeAccelerator> CreateV4L2VEA() {
+ 
+ #if BUILDFLAG(USE_VAAPI)
+ std::unique_ptr<VideoEncodeAccelerator> CreateVaapiVEA() {
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+   if (!base::FeatureList::IsEnabled(kAcceleratedVideoEncodeLinux)) {
+     return nullptr;
+   }
+-#endif  // BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+   return base::WrapUnique<VideoEncodeAccelerator>(
+       new VaapiVideoEncodeAccelerator());
+ }
+diff --git a/media/gpu/vaapi/BUILD.gn b/media/gpu/vaapi/BUILD.gn
+index 0dae890813..e4ef00f9ed 100644
+--- a/media/gpu/vaapi/BUILD.gn
++++ b/media/gpu/vaapi/BUILD.gn
+@@ -8,7 +8,7 @@ import("//media/media_options.gni")
+ import("//testing/test.gni")
+ import("//tools/generate_stubs/rules.gni")
+ 
+-assert(is_linux || is_chromeos)
++assert(is_linux || is_chromeos || is_desktopos)
+ assert(use_vaapi)
+ 
+ # Ensure Ozone is the default configuration.
+@@ -20,7 +20,12 @@ generate_stubs("libva_stubs") {
+   if (is_chromeos) {
+     sigs += [ "va_prot.sigs" ]
+   }
+-  sigs += [ "va_drm.sigs" ]
++  # DesktopOS's display is its own, not a DRM render node's.
++  if (is_desktopos) {
++    sigs += [ "va_desktop.sigs" ]
++  } else {
++    sigs += [ "va_drm.sigs" ]
++  }
+ 
+   output_name = "va_stubs"
+   deps = [
+diff --git a/media/gpu/vaapi/va_desktop.sigs b/media/gpu/vaapi/va_desktop.sigs
+new file mode 100644
+index 0000000000..9c8cce0114
+--- /dev/null
++++ b/media/gpu/vaapi/va_desktop.sigs
+@@ -0,0 +1,8 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++//------------------------------------------------
++// Functions from DesktopOS's libva-desktop used in chromium code.
++//------------------------------------------------
++VADisplay vaGetDisplayDesktop(void);
+diff --git a/media/gpu/vaapi/va_stub_header.fragment b/media/gpu/vaapi/va_stub_header.fragment
+index a60c2d2521..ed79abdb4c 100644
+--- a/media/gpu/vaapi/va_stub_header.fragment
++++ b/media/gpu/vaapi/va_stub_header.fragment
+@@ -1,11 +1,16 @@
+ // The extra include header needed in the generated stub file for defining
+ // various libva types.
+ 
++#include "build/build_config.h"
+ #include "media/gpu/buildflags.h"
+ 
+ extern "C" {
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include <va/va_desktop.h>
++#else
+ #include <va/va_drm.h>
++#endif
+ #include <va/va.h>
+ 
+ }
+diff --git a/media/gpu/vaapi/vaapi_video_decoder.cc b/media/gpu/vaapi/vaapi_video_decoder.cc
+index 952720dd66..14ec278203 100644
+--- a/media/gpu/vaapi/vaapi_video_decoder.cc
++++ b/media/gpu/vaapi/vaapi_video_decoder.cc
+@@ -624,6 +624,18 @@ void VaapiVideoDecoder::SurfaceReady(
+   gfx::HDRMetadata hdr_metadata = static_hdr_metadata_;
+   hdr_metadata.MergeMetadataFrom(dynamic_hdr_metadata);
+   frame->set_hdr_metadata(hdr_metadata);
++
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Nothing on DesktopOS makes a reader of the frame's buffer wait for the
++  // decode to finish, as the fences the kernel keeps on a dma-buf do on Linux,
++  // so the frame is waited for here, on the processor, before it goes out.
++  if (!vaapi_wrapper_->SyncSurface(va_surface_id)) {
++    SetState({DecoderStatus::Codes::kFailed,
++              "failed to wait for the decoded surface"});
++    return;
++  }
++#endif
++
+   output_cb_.Run(std::move(frame));
+ }
+ 
+@@ -802,7 +814,7 @@ void VaapiVideoDecoder::ApplyResolutionChangeWithScreenSizes(
+   const gfx::Size decoder_natural_size =
+       aspect_ratio_.GetNaturalSize(decoder_visible_rect);
+ 
+-#if BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+   std::optional<DmabufVideoFramePool::CreateFrameCB> allocator =
+       base::BindRepeating(&AllocateCustomFrameProxy, weak_this_);
+   std::vector<ImageProcessor::PixelLayoutCandidate> candidates = {
+@@ -832,7 +844,7 @@ void VaapiVideoDecoder::ApplyResolutionChangeWithScreenSizes(
+       {.fourcc = *format_fourcc,
+        .size = decoder_pic_size,
+        .modifier = dummy_frame->layout().modifier()}};
+-#endif  // BUILDFLAG(IS_LINUX)
++#endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+ 
+   const size_t num_codec_reference_frames = decoder_->GetNumReferenceFrames();
+   // Verify |num_codec_reference_frames| has a reasonable value. Anecdotally 16
+diff --git a/media/gpu/vaapi/vaapi_wrapper.cc b/media/gpu/vaapi/vaapi_wrapper.cc
+index 8a230900d5..c803a8cdac 100644
+--- a/media/gpu/vaapi/vaapi_wrapper.cc
++++ b/media/gpu/vaapi/vaapi_wrapper.cc
+@@ -10,11 +10,19 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ #include <va/va.h>
+-#include <va/va_drm.h>
+ #include <va/va_drmcommon.h>
+ #include <va/va_str.h>
+ #include <va/va_version.h>
++
++#include "build/build_config.h"
++
++// DesktopOS opens its own VA display rather than a DRM render node's.
++#if BUILDFLAG(IS_DESKTOPOS)
++#include <va/va_desktop.h>
++#else
++#include <va/va_drm.h>
+ #include <xf86drm.h>
++#endif
+ 
+ #include <algorithm>
+ #include <array>
+@@ -88,14 +96,20 @@ using media_gpu_vaapi::kModuleVa_prot;
+ #endif
+ 
+ using media_gpu_vaapi::InitializeStubs;
+-using media_gpu_vaapi::IsVa_drmInitialized;
+ using media_gpu_vaapi::IsVaInitialized;
+ using media_gpu_vaapi::kModuleVa;
++#if BUILDFLAG(IS_DESKTOPOS)
++using media_gpu_vaapi::IsVa_desktopInitialized;
++using media_gpu_vaapi::kModuleVa_desktop;
++#else
++using media_gpu_vaapi::IsVa_drmInitialized;
+ using media_gpu_vaapi::kModuleVa_drm;
++#endif
+ using media_gpu_vaapi::StubPathMap;
+ 
+ namespace media {
+ 
++#if !BUILDFLAG(IS_DESKTOPOS)
+ namespace {
+ // Returns a DRM FD and whether this FD should be skipped.
+ std::pair<base::ScopedFD, bool> LoadDrmFD(const base::FilePath& dev_path) {
+@@ -136,6 +150,7 @@ std::pair<base::ScopedFD, bool> LoadDrmFD(const base::FilePath& dev_path) {
+                         /*should_skip=*/false);
+ }
+ }  // namespace
++#endif  // !BUILDFLAG(IS_DESKTOPOS)
+ 
+ // These values are logged to UMA. Entries should not be renumbered and numeric
+ // values should never be reused. Please keep in sync with
+@@ -298,8 +313,10 @@ class VADisplayStateSingleton {
+   // reference counting would cause a deadlock.
+   base::Lock lock_;
+ 
++#if !BUILDFLAG(IS_DESKTOPOS)
+   // DRM FD used to obtain access to the driver interface by VA.
+   base::ScopedFD drm_fd_ GUARDED_BY(lock_);
++#endif
+ 
+   int refcount_ GUARDED_BY(lock_) = 0;
+ 
+@@ -1626,6 +1643,11 @@ void VADisplayStateSingleton::PreSandboxInitialization(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The display is the system's, with no device to open first: libva-desktop
++  // finds the GPU when the display is made, in GetHandle().
++  return;
++#else
+   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
+           switches::kHardwareVideoDevicePath)) {
+     auto [drm_fd, should_skip] =
+@@ -1724,6 +1746,7 @@ void VADisplayStateSingleton::PreSandboxInitialization(
+ 
+   drmFreeDevices(devices.data(), ret);
+   return;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ }
+ 
+ // static
+@@ -1746,6 +1769,10 @@ VADisplayStateHandle VADisplayStateSingleton::GetHandle() {
+     return VADisplayStateHandle();
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  const bool libraries_initialized =
++      IsVaInitialized() && IsVa_desktopInitialized();
++#else
+   if (!va_display_state.drm_fd_.is_valid()) {
+     VLOGF(1)
+         << "Either VADisplayStateSingleton::PreSandboxInitialization() hasn't "
+@@ -1754,6 +1781,7 @@ VADisplayStateHandle VADisplayStateSingleton::GetHandle() {
+   }
+ 
+   const bool libraries_initialized = IsVaInitialized() && IsVa_drmInitialized();
++#endif
+   if (!libraries_initialized) {
+     return {};
+   }
+@@ -1776,7 +1804,11 @@ bool VADisplayStateSingleton::Initialize() {
+     env->SetVar(libva_log_level_env, "1");
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  const VADisplay va_display = vaGetDisplayDesktop();
++#else
+   const VADisplay va_display = vaGetDisplayDRM(drm_fd_.get());
++#endif
+   absl::Cleanup va_display_cleaner_cb = [va_display] {
+     if (vaDisplayIsValid(va_display)) {
+       vaTerminate(va_display);
+@@ -3361,11 +3393,17 @@ void VaapiWrapper::PreSandboxInitialization(
+ 
+   VADisplayStateSingleton::PreSandboxInitialization(workarounds, gpu_info);
+ 
+-  const std::string va_suffix(base::NumberToString(VA_MAJOR_VERSION + 1));
+   StubPathMap paths;
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The system's libraries, which have no versioned names.
++  paths[kModuleVa].push_back("libva.so");
++  paths[kModuleVa_desktop].push_back("libva-desktop.so");
++#else
++  const std::string va_suffix(base::NumberToString(VA_MAJOR_VERSION + 1));
+   paths[kModuleVa].push_back(std::string("libva.so.") + va_suffix);
+   paths[kModuleVa_drm].push_back(std::string("libva-drm.so.") + va_suffix);
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   paths[kModuleVa_prot].push_back(std::string("libva.so.") + va_suffix);
+ #endif
+@@ -3383,12 +3421,18 @@ void VaapiWrapper::PreSandboxInitialization(
+ #endif
+   }
+ 
++#if !BUILDFLAG(IS_DESKTOPOS)
+   // VASupportedProfiles::Get creates VADisplayStateSingleton and in so doing
+   // driver associated libraries are dlopen(), to know:
+   // i965_drv_video.so
+   // hybrid_drv_video.so (platforms that support it)
+   // libcmrt.so (platforms that support it)
++  //
++  // DesktopOS has no sandbox for this to precede, so its driver is loaded
++  // when the profiles are first asked for, rather than whenever the GPU
++  // process starts: the driver holds a GPU context while the display is open.
+   VASupportedProfiles::Get();
++#endif
+ }
+ 
+ VaapiWrapper::VaapiWrapper(base::PassKey<VaapiWrapper>,
+diff --git a/media/media_options.gni b/media/media_options.gni
+index e68879c1c0..fa7e24fb2f 100644
+--- a/media/media_options.gni
++++ b/media/media_options.gni
+@@ -123,10 +123,11 @@ declare_args() {
+ 
+   # Enable inclusion of the HEVC/H265 parser and also enable HEVC/H265 decoding
+   # with hardware acceleration assist. Enabled by default for fuzzer builds,
+-  # Windows, Mac, and Android.
++  # Windows, Mac, and Android, and for DesktopOS, which decodes HEVC through
++  # VA-API.
+   enable_hevc_parser_and_hw_decoder =
+-      proprietary_codecs &&
+-      (use_fuzzing_engine || is_win || is_apple || is_android || is_linux)
++      proprietary_codecs && (use_fuzzing_engine || is_win || is_apple ||
++                             is_android || is_linux || is_desktopos)
+ 
+   # Determines if a GpuChannel is needed between media capture utility process
+   # and gpu process for a given platform.
+@@ -168,8 +169,8 @@ declare_args() {
+ 
+ declare_args() {
+   platform_has_optional_hevc_decode_support =
+-      enable_platform_hevc &&
+-      (is_win || is_chromeos || is_linux || is_apple || is_android)
++      enable_platform_hevc && (is_win || is_chromeos || is_linux || is_apple ||
++                               is_android || is_desktopos)
+   platform_has_optional_hevc_encode_support =
+       enable_platform_hevc && (is_win || is_apple || is_android)
+ }
+diff --git a/media/mojo/services/BUILD.gn b/media/mojo/services/BUILD.gn
+index 60cb16ff80..eb4f7dcb23 100644
+--- a/media/mojo/services/BUILD.gn
++++ b/media/mojo/services/BUILD.gn
+@@ -114,7 +114,8 @@ component("services") {
+   } else if (is_win) {
+     sources += [ "gpu_mojo_media_client_win.cc" ]
+   } else if (use_linux_video_acceleration) {
+-    if (is_linux) {
++    # DesktopOS decodes through VA-API as Linux does.
++    if (is_linux || is_desktopos) {
+       sources += [ "gpu_mojo_media_client_linux.cc" ]
+     } else {
+       sources += [ "gpu_mojo_media_client_cros.cc" ]
+diff --git a/sandbox/policy/BUILD.gn b/sandbox/policy/BUILD.gn
+index 6d3e33f528..64feb0c4c2 100644
+--- a/sandbox/policy/BUILD.gn
++++ b/sandbox/policy/BUILD.gn
+@@ -198,6 +198,10 @@ component("policy") {
+       "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.ui.composition:fuchsia.ui.composition_hlcpp",
+     ]
+   }
++  if (is_desktopos) {
++    # Whether VA-API, and so its encoding sandbox type, is built.
++    deps += [ "//media/gpu:buildflags" ]
++  }
+ }
+ 
+ buildflag_header("chromecast_sandbox_allowlist_buildflags") {
+diff --git a/sandbox/policy/sandbox_type.cc b/sandbox/policy/sandbox_type.cc
+index e8189a895a..a715378898 100644
+--- a/sandbox/policy/sandbox_type.cc
++++ b/sandbox/policy/sandbox_type.cc
+@@ -16,6 +16,8 @@
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+ #include "media/gpu/buildflags.h"  // nogncheck
+ #include "media/media_buildflags.h"  // nogncheck
++#elif BUILDFLAG(IS_DESKTOPOS)
++#include "media/gpu/buildflags.h"  // nogncheck
+ #endif
+ 
+ namespace sandbox::policy {
+@@ -81,6 +83,12 @@ constexpr char kHardwareVideoEncodingSandbox[] = "hardware_video_encoding";
+ #endif
+ #endif
+ 
++// DesktopOS, with VA-API, has the type the media mojoms give encoding in a
++// utility process, as Linux does, though nothing there confines a process.
++#if BUILDFLAG(IS_DESKTOPOS) && BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++constexpr char kHardwareVideoEncodingSandbox[] = "hardware_video_encoding";
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ constexpr char kImeSandbox[] = "ime";
+ constexpr char kTtsSandbox[] = "tts";
+@@ -158,6 +166,9 @@ void SetCommandLineFlagsForSandboxType(base::CommandLine* command_line,
+     case Sandbox::kHardwareVideoEncoding:
+ #endif
+ #endif
++#if BUILDFLAG(IS_DESKTOPOS) && BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++    case Sandbox::kHardwareVideoEncoding:
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+     case Sandbox::kIme:
+     case Sandbox::kTts:
+@@ -317,6 +328,10 @@ std::string StringFromUtilitySandboxType(Sandbox sandbox_type) {
+       return kHardwareVideoEncodingSandbox;
+ #endif  // BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_DESKTOPOS) && BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++    case Sandbox::kHardwareVideoEncoding:
++      return kHardwareVideoEncodingSandbox;
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+     case Sandbox::kIme:
+       return kImeSandbox;
+@@ -445,6 +460,11 @@ sandbox::mojom::Sandbox UtilitySandboxTypeFromString(
+   }
+ #endif
+ #endif
++#if BUILDFLAG(IS_DESKTOPOS) && BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++  if (sandbox_string == kHardwareVideoEncodingSandbox) {
++    return Sandbox::kHardwareVideoEncoding;
++  }
++#endif
+ #if BUILDFLAG(IS_CHROMEOS)
+   if (sandbox_string == kImeSandbox) {
+     return Sandbox::kIme;

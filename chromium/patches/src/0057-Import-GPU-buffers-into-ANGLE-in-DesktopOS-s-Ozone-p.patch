@@ -1,0 +1,330 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 7 Nov 2026 19:14:30 -0500
+Subject: [PATCH 57/58] Import GPU buffers into ANGLE in DesktopOS's Ozone
+ platform
+
+A GPU buffer made elsewhere, such as a frame VA-API decodes into, comes
+as a native pixmap whose planes' descriptors are DesktopOS's libgpu
+descriptors, which RADV takes for dma-bufs. The GPU process now supports
+native pixmaps: the surface factory wraps a handle in a
+NativePixmapDmaBuf, and the GL side imports it into ANGLE through
+EGL_EXT_image_dma_buf_import with NativePixmapEGLBinding, as Wayland's
+does. Nothing is allocated through the factory.
+
+libdrm's headers give the formats and modifiers (drm_fourcc.h), with a
+<sys/ioccom.h> that forwards to <sys/ioctl.h>, where DesktopOS's C
+library keeps the ioctl macros; its library is not built.
+
+A BT.709 frame is imported with its own matrix: upstream passes BT.601
+to match ChromeOS's display overlays, which DesktopOS does not use.
+---
+ build/config/linux/libdrm/BUILD.gn            | 10 +++-
+ third_party/libdrm/BUILD.gn                   |  7 ++-
+ third_party/libdrm/desktopos/sys/ioccom.h     | 14 ++++++
+ ui/gfx/BUILD.gn                               |  7 +++
+ ui/gfx/linux/BUILD.gn                         |  2 +-
+ ui/ozone/common/BUILD.gn                      |  3 +-
+ ui/ozone/common/native_pixmap_egl_binding.cc  |  8 ++++
+ ui/ozone/platform/desktopos/BUILD.gn          |  2 +
+ .../desktopos/desktopos_surface_factory.cc    | 46 +++++++++++++++++++
+ .../desktopos/desktopos_surface_factory.h     | 11 ++++-
+ .../desktopos/ozone_platform_desktopos.cc     |  9 ++++
+ 11 files changed, 113 insertions(+), 6 deletions(-)
+ create mode 100644 third_party/libdrm/desktopos/sys/ioccom.h
+
+diff --git a/build/config/linux/libdrm/BUILD.gn b/build/config/linux/libdrm/BUILD.gn
+index 421ae5d1a9..305d3f14ea 100644
+--- a/build/config/linux/libdrm/BUILD.gn
++++ b/build/config/linux/libdrm/BUILD.gn
+@@ -5,7 +5,7 @@ import("//build/config/cast.gni")
+ import("//build/config/chromeos/args.gni")
+ import("//build/config/linux/pkg_config.gni")
+ 
+-assert(is_linux || is_chromeos)
++assert(is_linux || is_chromeos || is_desktopos)
+ 
+ declare_args() {
+   # Controls whether the build should use the version of libdrm library shipped
+@@ -14,7 +14,13 @@ declare_args() {
+   use_system_libdrm = is_chromeos_device
+ }
+ 
+-if (use_system_libdrm) {
++if (is_desktopos) {
++  # DesktopOS has no DRM devices: only libdrm's headers are used, for the
++  # formats and modifiers of GPU buffers (drm_fourcc.h).
++  group("libdrm") {
++    public_configs = [ "//third_party/libdrm:libdrm_config" ]
++  }
++} else if (use_system_libdrm) {
+   assert(!is_linux, "System libdrm is not supported in linux")
+ 
+   pkg_config("libdrm_config") {
+diff --git a/third_party/libdrm/BUILD.gn b/third_party/libdrm/BUILD.gn
+index 43cc4de4ef..17d0c881df 100644
+--- a/third_party/libdrm/BUILD.gn
++++ b/third_party/libdrm/BUILD.gn
+@@ -1,7 +1,7 @@
+ # Copyright 2016 The Chromium Authors
+ # Use of this source code is governed by a BSD-style license that can be
+ # found in the LICENSE file.
+-assert(is_linux || is_chromeos)
++assert(is_linux || is_chromeos || is_desktopos)
+ 
+ generated_static_table_fourcc_file =
+     "$target_gen_dir/src/generated_static_table_fourcc.h"
+@@ -27,6 +27,11 @@ config("libdrm_config") {
+     "src/include",
+     "src/include/drm",
+   ]
++
++  # The one header drm.h expects that DesktopOS's C library names differently.
++  if (is_desktopos) {
++    include_dirs += [ "desktopos" ]
++  }
+ }
+ 
+ config("libdrm_private_config") {
+diff --git a/third_party/libdrm/desktopos/sys/ioccom.h b/third_party/libdrm/desktopos/sys/ioccom.h
+new file mode 100644
+index 0000000000..c7b629c164
+--- /dev/null
++++ b/third_party/libdrm/desktopos/sys/ioccom.h
+@@ -0,0 +1,14 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef THIRD_PARTY_LIBDRM_DESKTOPOS_SYS_IOCCOM_H_
++#define THIRD_PARTY_LIBDRM_DESKTOPOS_SYS_IOCCOM_H_
++
++// libdrm's drm.h takes the ioctl request macros from <sys/ioccom.h> on
++// anything but Linux, as the BSDs keep them. DesktopOS's C library keeps them
++// in <sys/ioctl.h>, as glibc does. Only drm.h's types and drm_fourcc.h's
++// formats and modifiers are used on DesktopOS.
++#include <sys/ioctl.h>
++
++#endif  // THIRD_PARTY_LIBDRM_DESKTOPOS_SYS_IOCCOM_H_
+diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
+index b8ff2f5a72..ff37ea8982 100644
+--- a/ui/gfx/BUILD.gn
++++ b/ui/gfx/BUILD.gn
+@@ -639,6 +639,13 @@ source_set("memory_buffer_sources") {
+     ]
+ 
+     deps += [ "//build/config/linux/libdrm" ]
++  } else if (is_desktopos) {
++    # GPU buffers that DesktopOS's libgpu descriptors stand for, as dma-bufs
++    # do on Linux: the frames VA-API decodes into.
++    sources += [
++      "linux/native_pixmap_dmabuf.cc",
++      "linux/native_pixmap_dmabuf.h",
++    ]
+   }
+ 
+   if (is_linux || is_chromeos || is_android) {
+diff --git a/ui/gfx/linux/BUILD.gn b/ui/gfx/linux/BUILD.gn
+index 142b78b458..e04c55a26b 100644
+--- a/ui/gfx/linux/BUILD.gn
++++ b/ui/gfx/linux/BUILD.gn
+@@ -5,7 +5,7 @@
+ import("//build/config/ozone.gni")
+ import("//build/config/ui.gni")
+ 
+-assert(is_linux || is_chromeos)
++assert(is_linux || is_chromeos || is_desktopos)
+ 
+ source_set("drm") {
+   sources = [
+diff --git a/ui/ozone/common/BUILD.gn b/ui/ozone/common/BUILD.gn
+index 808b393c4f..4f536eb327 100644
+--- a/ui/ozone/common/BUILD.gn
++++ b/ui/ozone/common/BUILD.gn
+@@ -43,7 +43,8 @@ source_set("common") {
+     "//ui/gl:buildflags",
+   ]
+ 
+-  if (ozone_platform_drm || ozone_platform_wayland || ozone_platform_x11) {
++  if (ozone_platform_drm || ozone_platform_wayland || ozone_platform_x11 ||
++      ozone_platform_desktopos) {
+     sources += [
+       "native_pixmap_egl_binding.cc",
+       "native_pixmap_egl_binding.h",
+diff --git a/ui/ozone/common/native_pixmap_egl_binding.cc b/ui/ozone/common/native_pixmap_egl_binding.cc
+index 31877f4459..5252203530 100644
+--- a/ui/ozone/common/native_pixmap_egl_binding.cc
++++ b/ui/ozone/common/native_pixmap_egl_binding.cc
+@@ -10,6 +10,7 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "base/notreached.h"
+ #include "base/numerics/safe_conversions.h"
++#include "build/build_config.h"
+ #include "ui/gfx/linux/drm_util_linux.h"
+ #include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_surface_egl.h"
+@@ -133,6 +134,13 @@ bool NativePixmapEGLBinding::InitializeFromNativePixmap(
+       case gfx::ColorSpace::MatrixID::BT2020_NCL:
+         attrs.push_back(EGL_ITU_REC2020_EXT);
+         break;
++#if BUILDFLAG(IS_DESKTOPOS)
++      // DesktopOS promotes no video to overlays, so a frame is composited
++      // with its own matrix.
++      case gfx::ColorSpace::MatrixID::BT709:
++        attrs.push_back(EGL_ITU_REC709_EXT);
++        break;
++#endif
+       default:
+         attrs.push_back(EGL_ITU_REC601_EXT);
+     }
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index bcc8da6cf0..1de452bd99 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -38,6 +38,7 @@ source_set("desktopos") {
+ 
+   deps = [
+     "//base",
++    "//components/viz/common/resources:shared_image_format",
+     "//mojo/public/cpp/bindings",
+     "//mojo/public/cpp/platform",
+     "//skia",
+@@ -52,6 +53,7 @@ source_set("desktopos") {
+     "//ui/events/ozone/layout",
+     "//ui/events/platform",
+     "//ui/gfx",
++    "//ui/gfx:memory_buffer",
+     "//ui/gfx/geometry",
+     "//ui/gl",
+     "//ui/ozone:ozone_base",
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index b4ced98854..4b014596a4 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -18,12 +18,16 @@
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
++#include "components/viz/common/resources/shared_image_format.h"
+ #include "skia/ext/legacy_display_globals.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "third_party/skia/include/core/SkCanvas.h"
+ #include "third_party/skia/include/core/SkSurface.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/linux/native_pixmap_dmabuf.h"
++#include "ui/gfx/native_pixmap.h"
++#include "ui/gfx/native_pixmap_handle.h"
+ #include "ui/gfx/presentation_feedback.h"
+ #include "ui/gfx/swap_result.h"
+ #include "ui/gfx/vsync_provider.h"
+@@ -34,6 +38,7 @@
+ #include "ui/gl/gl_surface_egl.h"
+ #include "ui/ozone/common/egl_util.h"
+ #include "ui/ozone/common/gl_ozone_egl.h"
++#include "ui/ozone/common/native_pixmap_egl_binding.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_presenter.h"
+ #include "ui/ozone/public/surface_ozone_canvas.h"
+@@ -286,6 +291,29 @@ class GLOzoneEGLDesktopOS : public GLOzoneEGL {
+             display->GetAs<gl::GLDisplayEGL>(), size));
+   }
+ 
++  // GPU buffers made elsewhere, such as the frames VA-API decodes into, are
++  // imported as dma-bufs are on Linux: their descriptors are libgpu's, which
++  // RADV, under ANGLE, takes for dma-bufs (EGL_EXT_image_dma_buf_import).
++  bool CanImportNativePixmap(viz::SharedImageFormat format) override {
++    if (!gl::GLSurfaceEGL::GetGLDisplayEGL()
++             ->ext->b_EGL_EXT_image_dma_buf_import) {
++      return false;
++    }
++    return NativePixmapEGLBinding::IsSharedImageFormatSupported(format);
++  }
++  std::unique_ptr<NativePixmapGLBinding> ImportNativePixmap(
++      scoped_refptr<gfx::NativePixmap> pixmap,
++      viz::SharedImageFormat plane_format,
++      std::optional<int> plane_index,
++      gfx::Size plane_size,
++      const gfx::ColorSpace& color_space,
++      GLenum target,
++      GLuint texture_id) override {
++    return NativePixmapEGLBinding::Create(pixmap, plane_format, plane_index,
++                                          plane_size, color_space, target,
++                                          texture_id);
++  }
++
+  protected:
+   // GLOzoneEGL:
+   gl::EGLDisplayPlatform GetNativeDisplay() override {
+@@ -320,4 +348,22 @@ DesktopOSSurfaceFactory::CreateCanvasForWidget(gfx::AcceleratedWidget widget) {
+   return std::make_unique<DesktopOSCanvas>(widget);
+ }
+ 
++bool DesktopOSSurfaceFactory::CanCreateNativePixmapForFormat(
++    viz::SharedImageFormat format) {
++  return NativePixmapEGLBinding::IsSharedImageFormatSupported(format);
++}
++
++scoped_refptr<gfx::NativePixmap>
++DesktopOSSurfaceFactory::CreateNativePixmapFromHandle(
++    gfx::AcceleratedWidget widget,
++    gfx::Size size,
++    viz::SharedImageFormat format,
++    gfx::NativePixmapHandle handle) {
++  if (handle.planes.empty()) {
++    return nullptr;
++  }
++  return base::MakeRefCounted<gfx::NativePixmapDmaBuf>(size, format,
++                                                       std::move(handle));
++}
++
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.h b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+index a93485eb8b..b6de8855dc 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.h
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+@@ -16,7 +16,8 @@ namespace ui {
+ // through ANGLE's window surface, on a channel to the window of its own; one it
+ // composites in software goes through a canvas that copies each frame into the
+ // window's buffers, through the channel to it the browser gave this process
+-// (DesktopOSPresenters).
++// (DesktopOSPresenters). GPU buffers made elsewhere, such as decoded video
++// frames, are imported as dma-bufs are on Linux.
+ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+  public:
+   DesktopOSSurfaceFactory();
+@@ -32,6 +33,14 @@ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+   GLOzone* GetGLOzone(const gl::GLImplementationParts& implementation) override;
+   std::unique_ptr<SurfaceOzoneCanvas> CreateCanvasForWidget(
+       gfx::AcceleratedWidget widget) override;
++  // Buffers are made elsewhere, as by the VA-API driver, and imported here;
++  // nothing is allocated through the factory.
++  bool CanCreateNativePixmapForFormat(viz::SharedImageFormat format) override;
++  scoped_refptr<gfx::NativePixmap> CreateNativePixmapFromHandle(
++      gfx::AcceleratedWidget widget,
++      gfx::Size size,
++      viz::SharedImageFormat format,
++      gfx::NativePixmapHandle handle) override;
+ 
+  private:
+   std::unique_ptr<GLOzone> angle_;
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index b091d4c51b..9b81003adf 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -69,6 +69,15 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+       PlatformWindowInitProperties properties) override {
+     return std::make_unique<DesktopOSWindow>(delegate, properties);
+   }
++  // In the GPU process, images can be made of GPU buffers made elsewhere, such
++  // as decoded video frames (DesktopOSSurfaceFactory).
++  const PlatformRuntimeProperties& GetPlatformRuntimeProperties() override {
++    static PlatformRuntimeProperties properties;
++    if (has_initialized_gpu()) {
++      properties.supports_native_pixmaps = true;
++    }
++    return properties;
++  }
+   const PlatformProperties& GetPlatformProperties() override {
+     static base::NoDestructor<PlatformProperties> properties;
+     // A menu or popup is an anchored popup of the window it belongs to.
