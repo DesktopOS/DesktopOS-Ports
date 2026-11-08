@@ -343,8 +343,9 @@ So did a copy of the H.264 clip with the HEVC clip's layout, video first with ed
 two launches before that, 8-bit HEVC and 10-bit HEVC stayed on their first frame. The one captured,
 8-bit, ran after a 312-second suspend, and its decoder went idle after 14 buffers and 12 frames with
 no VA error, past the 10 buffers and 7 frames at which the clock started in the launch that played.
-10-bit HEVC has not been tried since. Chromium does not play MPEG-2 in a transport stream, and
-downloads it.
+On DesktopOS `bd2792324`, after a 36-second suspend, 8-bit HEVC, 10-bit HEVC and the H.264 clip each
+decoded all 82 frames and played to the end with sound, so a suspend alone does not bring the freeze
+on; its cause is not known. Chromium does not play MPEG-2 in a transport stream, and downloads it.
 
 On 2026-11-08, with `0059`, on aarch64 under Hypervisor.framework driven by DesktopOS's
 `tools/drive.py` at 1280x800 with `system.display` scale 1.25, in the production images of DesktopOS
