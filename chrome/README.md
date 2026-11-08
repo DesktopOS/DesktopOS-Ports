@@ -346,6 +346,14 @@ no VA error, past the 10 buffers and 7 frames at which the clock started in the 
 10-bit HEVC has not been tried since. Chromium does not play MPEG-2 in a transport stream, and
 downloads it.
 
+On 2026-11-08, with `0059`, on aarch64 under Hypervisor.framework driven by DesktopOS's
+`tools/drive.py` at 1280x800 with `system.display` scale 1.25, in the production images of DesktopOS
+`bd2792324` with a bundle built against its SDK (recorded as `ec76d12bc4b6-dirty`), run with
+`--disable-gpu`: a page using Hacker News's font rules, whose `sans-serif` resolves to Arimo, measured
+fractional glyph advances in device pixels (`i` at 7pt 2.594, where the same build without the patch
+gave 3.000), and its small text was evenly spaced. x86_64's bundle from the same tree, against
+`a711668e184d`, built and was not run.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
@@ -495,7 +503,9 @@ where DesktopOS is like it and Linux where it is a Unix:
   its fallback follows the page's language, so Han characters take the forms of the language the
   page declares. Its typefaces are FreeType's rather than Fontations', so Chromium's FreeType keeps
   COLR color layers for the system's COLRv1 emoji. Blink and gfx take fonts through Skia alone, as
-  on Fuchsia.
+  on Fuchsia. Pages are drawn with `gfx`'s Skia defaults, which `0059` hands to the renderers:
+  slight hinting, which FreeType's autohinter applies vertically only, with subpixel positioning
+  and linear advances, at every display scale.
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
   against the Chrome Root Store alone, and network changes are not followed: the connection's type
   is always unknown, which Chromium and pages take as online.

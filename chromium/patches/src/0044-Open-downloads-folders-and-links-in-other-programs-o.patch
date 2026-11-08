@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 2 Nov 2026 17:22:51 -0500
-Subject: [PATCH 44/58] Open downloads, folders and links in other programs on
+Subject: [PATCH 44/59] Open downloads, folders and links in other programs on
  DesktopOS
 
 platform_util did nothing on DesktopOS. A download opened, or the folder of

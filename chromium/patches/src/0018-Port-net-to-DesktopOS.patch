@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:42:04 -0400
-Subject: [PATCH 18/58] Port net to DesktopOS
+Subject: [PATCH 18/59] Port net to DesktopOS
 
 - DNS: DesktopOS has no resolv.h, since its resolver lives in the
   network service. Its DnsConfigService never reads a configuration,

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 26 Oct 2026 02:26:35 -0400
-Subject: [PATCH 32/58] Translate DesktopOS's target OS in gnrt
+Subject: [PATCH 32/59] Translate DesktopOS's target OS in gnrt
 
 The known target triples include DesktopOS's, so gnrt's generated
 RustTargetOs has a variant for it, which needs its GN condition,

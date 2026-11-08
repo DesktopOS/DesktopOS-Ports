@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 8 Nov 2026 11:03:30 -0500
+Subject: [PATCH 59/59] Apply the system's font settings to DesktopOS's
+ renderers
+
+Renderers left to RendererPreferences' defaults hint normally with
+whole-pixel advances. On a font without TrueType instructions, such as
+Arimo, FreeType then runs its full autohinter, which moves stems and
+rounds each glyph's advance, so letters sit unevenly at small sizes.
+
+gfx's Skia defaults ask for slight hinting, which is vertical only, and
+subpixel positioning with linear advances.
+---
+ chrome/browser/renderer_preferences_util.cc | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/chrome/browser/renderer_preferences_util.cc b/chrome/browser/renderer_preferences_util.cc
+index 680a3df2d5..6eb8828c49 100644
+--- a/chrome/browser/renderer_preferences_util.cc
++++ b/chrome/browser/renderer_preferences_util.cc
+@@ -114,7 +114,7 @@ void UpdateFromSystemSettings(blink::RendererPreferences* prefs,
+                               Profile* profile) {
+   const PrefService* pref_service = profile->GetPrefs();
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
+-    BUILDFLAG(IS_WIN)
++    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_DESKTOPOS)
+   content::UpdateFontRendererPreferencesFromSystemSettings(prefs);
+ #endif
+   prefs->focus_ring_color = BUILDFLAG(IS_MAC) ? SkColorSetRGB(0x00, 0x5F, 0xCC)
