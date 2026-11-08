@@ -324,6 +324,13 @@ the three; HEVC was neither. It played Chromium's own `bear-1280x720.mp4` (H.264
 to its end: 82 frames at 1280x720 shown and none dropped, and 25,053 bytes of audio decoded.
 x86_64's bundle from the same tree built and was not run.
 
+On 2026-11-08, with VA-API decoding built (`0057`, `0058`), on aarch64 under Hypervisor.framework
+driven by DesktopOS's `tools/drive.py` at 1280x800, in the production images of DesktopOS
+`b15e63cb7` with a bundle built against its SDK (recorded as `4446ed5ab66d-dirty`): opened from a
+Terminal on `file:///Home/bear.mp4`, the browser started and played the clip to its end in
+software, where there is no VA-API driver, with no warning from the Loader but the one about
+`liboptimization_guide_internal.so` it always gives. Decoding on the GPU needs the laptop.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
