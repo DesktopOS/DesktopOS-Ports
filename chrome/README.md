@@ -331,6 +331,21 @@ Terminal on `file:///Home/bear.mp4`, the browser started and played the clip to 
 software, where there is no VA-API driver, with no warning from the Loader but the one about
 `liboptimization_guide_internal.so` it always gives. Decoding on the GPU needs the laptop.
 
+On the laptop on 2026-11-08, x86_64's bundle from the same tree, on production builds of DesktopOS
+from `b15e63cb7` on, opened from a Terminal on clips copied to `/Home/vaapi`. `chrome://media-internals`
+named `VaapiVideoDecoder` for `bear-1280x720.mp4` (H.264 and AAC), which looked right, and for
+`buck-1280x720-vp9.webm`, `bear-vp9.webm` and `bear-320x240-vp9_profile2.webm`; the two below 360
+lines need `--disable-features=ResolutionBasedDecoderPriority`, without which Chromium chooses
+software for them. `bear-1280x720-hevc.mp4` played to its end on `VaapiVideoDecoder`, in its third
+launch: all 82 frames decoded, and video and sound both reached their ends, by the
+`media/filters` and `media/renderers` logs (`--vmodule=video_renderer_impl=3,renderer_impl=3,audio_renderer_impl=2,mojo_video_decoder=3`).
+So did a copy of the H.264 clip with the HEVC clip's layout, video first with edit lists. In the
+two launches before that, 8-bit HEVC and 10-bit HEVC stayed on their first frame. The one captured,
+8-bit, ran after a 312-second suspend, and its decoder went idle after 14 buffers and 12 frames with
+no VA error, past the 10 buffers and 7 frames at which the clock started in the launch that played.
+10-bit HEVC has not been tried since. Chromium does not play MPEG-2 in a transport stream, and
+downloads it.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
@@ -596,7 +611,8 @@ checked in a running browser.
   than the window is cut off at the window's bottom with a scroll arrow. Menus have no outline, so a
   white menu over a white page shows only its items. A popup shown again shows what it last drew
   until it draws again, which can be its old contents for a frame.
-- **Video decoding on the GPU** is built and has not run yet. Each frame is waited for on the
+- **Video decoding on the GPU** has frozen on the first frame of HEVC clips in some launches, for
+  reasons not yet found ([results](#results)). Each frame is waited for on the
   processor before it goes out, which holds the decoder's thread while the engine decodes. A frame
   made elsewhere cannot be given to the decoder or its image processor: Chromium sizes a dma-buf
   with `lseek`, which a libgpu descriptor refuses. So VA-API cannot convert a format the compositor
