@@ -35,7 +35,7 @@ external/<upstream>             one submodule per upstream, never modified
 <port>/src/                     DesktopOS-specific code, such as Doom's adapter
 <port>/icons.json, icons/       the bundle's icon set: its manifest and SVGs
 <port>/meson.build              only when upstream's build cannot be used
-<port>/README.md                the port, and the OS commit it last built and ran against
+<port>/README.md                the port: building, running, how it is ported, what is unresolved
 crates/<name>-<version>/*.patch changes to crates.io crates, for every Rust port that locks them
 build/source/<port>/            the patched copy of upstream
 build/<arch>/<port>/            the port's build

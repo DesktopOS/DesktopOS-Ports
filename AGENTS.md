@@ -9,7 +9,7 @@
 - A crates.io crate that needs a change for DesktopOS gets `crates/<name>-<version>/*.patch`, made with `./ports.py crate-edit <name>-<version>`, committed in `work/crates/<name>-<version>`, and written back with `./ports.py crate-save <name>-<version>`. Never edit `build/crates`. A crate patch belongs to every port that locks that release, so keep it to what DesktopOS needs.
 - Upstream's bundled dependencies are built as their own targets of the port. Don't bundle a library the SDK exports; `port.stage` refuses one unless `shadows` names it, and shadowing binds the bundle's copy for every object in the process, system libraries included.
 - Every port that a person launches gets a launcher entry and an icon: `APPLICATION` in `port.py` and an `icons.json` with its SVGs in `<port>/icons`, as README.md#launcher-entries describes. Check the row and its icon in the launcher, and the icon in the window's caption, when testing in the OS.
-- Keep each port's README current: what works, what doesn't, how to launch it, and the OS commit it last built and ran against (`ports.py` prints it when staging).
+- Keep each port's README current: what the port is, how to build and launch it, how it is ported, what doesn't work and what is unresolved. A README is not a log: no test results, no record of what ran against which OS commit or build, no dates of runs and no history of the port.
 
 ## When the fault is in the OS
 - If a port shows the SDK is wrong or missing something (a header, an export, a pkg-config package, driver behavior), fix it in `../DesktopOS` (`tools/mksdk.py`, `tools/desktop-cc.py`, or the library itself) rather than working around it in the port. Follow DesktopOS's AGENTS.md for that change, including its headless test runs, re-export with `ninja -C ../DesktopOS/build/<arch> sdk`, and commit each repository separately.
@@ -30,7 +30,7 @@
 
 ## Documentation
 - Describe current behavior. Verify names, behavior and limitations against the code before documenting them.
-- Qualify guarantees, and give results the command, configuration and date they came from. Distinguish what was tested from what is assumed.
+- Qualify guarantees, and say where something is assumed rather than known.
 - Label proposals as proposals. Don't explain why something changed from the way it used to be.
 - Fix existing comments and docs that are out of date when you encounter them.
 - Use American spelling.

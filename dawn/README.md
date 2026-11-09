@@ -44,51 +44,34 @@ tests turns batching off (`//gpu/dawn_end2end_tests_main.cc`), so without
 `--test-launcher-batch-limit` one child runs every test, and a test that hangs or crashes leaves
 the rest to the launcher's retry pass, which runs them one child at a time.
 
-## Results
+## Known problems
 
-These ran on 2026-11-04 on aarch64, in the UTM machine (UTM 5.0.8, its QEMU `v10.0.12-utm` with
-MoltenVK) on an Apple M4 Mac, in the production images of DesktopOS `a124706ee`, with the bundle
-built against the SDK of `bd4aca5d` (recorded as `bd4aca5d6215-dirty`). Dawn's adapter was
-"Virtio-GPU Venus (Apple M4)", Mesa 26.2.2's Venus.
+Over Venus under UTM with MoltenVK on an Apple GPU, most of the suite passes, and Dawn skips the
+tests of features the adapter lacks. The rest:
 
-- **The whole suite.** `./dawn_end2end_tests --backend=vulkan --test-launcher-jobs=2
-  --test-launcher-batch-limit=10` ran all 10,291 tests it listed, in 2 hours 50 minutes: 9,536
-  passed, 558 were skipped by Dawn for features the adapter lacks, 81 failed, 99 crashed, 14 timed
-  out and 3 failed on exit. These are the launcher's results after its retry pass, which ran the
-  301 tests that had not passed, or had not run because their batch crashed, again one per
-  process.
-- **Failures.** All 81 read back wrong values: 34 depth and depth-stencil copies
-  (`DepthCopyTests`, `DepthStencilCopyTests`), 24 immediate-data tests, 10 resource-table tests,
-  and 13 sampling, multisampling and depth tests (`TextureSampleCompare2DTest`,
-  `DawnLoadResolveTextureTest`, `FragDepthTests`, `MultisampledSamplingTest`,
-  `MultisampledInterpolationTest`, `ReadWriteStorageTextureTests`, `SubgroupSizeControlTests`).
-  Whether Venus, MoltenVK or Metal gets them wrong has not been looked into.
-- **Crashes.** Every crashed test's process aborted (signal 6): 42 workgroup atomic arrays
-  (`ShaderAtomicTests.WorkgroupAtomicArray`), 21 timestamp-query tests, 13 compute memory-layout
-  tests (`ComputeLayoutMemoryBufferTests`), all 8 `ClipDistancesTest.UseClipDistances`, 8
-  resource-table tests, and 7 others, among them `BufferViewTest.ArrayLengthFunctions` and
-  `BufferZeroInitTest.ResolveQuerySet`. For those two and the clip distances with 1 to 4
-  distances, the host's log on 2026-11-03 showed MoltenVK failing to compile the test's shader
-  ("array type 'float[4]' is not assignable" for the clip distances), after which the host ends
-  the test's Venus context and Venus in the guest aborts the process. This run's host log was not
-  kept, so that the rest crash the same way is assumed.
-- **Timeouts and failures on exit.** 14 tests ran past the launcher's timeout: 5 resource-table
-  tests, 4 `QueueWriteTextureTests.VaryingArrayBytesPerRow`, 3 texture copies,
-  `MultithreadTests.T2BThenMapInParallel` and
-  `BindGroupTests.MaxBindingsPerBindGroupVisibility_ExternalTexture`, which also does when it runs
-  alone. Whether the others hang or are only slow has not been looked into. 3 tests passed or were
-  skipped and their process then aborted in teardown.
+- **Wrong values.** Depth and depth-stencil copies (`DepthCopyTests`, `DepthStencilCopyTests`),
+  immediate data, resource tables, and some sampling, multisampling and depth tests
+  (`TextureSampleCompare2DTest`, `DawnLoadResolveTextureTest`, `FragDepthTests`,
+  `MultisampledSamplingTest`, `MultisampledInterpolationTest`, `ReadWriteStorageTextureTests`,
+  `SubgroupSizeControlTests`). Whether Venus, MoltenVK or Metal gets them wrong has not been looked
+  into.
+- **Crashes.** Workgroup atomic arrays (`ShaderAtomicTests.WorkgroupAtomicArray`), timestamp
+  queries, compute memory layouts (`ComputeLayoutMemoryBufferTests`),
+  `ClipDistancesTest.UseClipDistances`, resource tables and a few others abort their process. For
+  `BufferViewTest.ArrayLengthFunctions`, `BufferZeroInitTest.ResolveQuerySet` and the clip distances
+  with 1 to 4 distances, MoltenVK fails to compile the test's shader ("array type 'float[4]' is not
+  assignable" for the clip distances), after which the host ends the test's Venus context and Venus
+  in the guest aborts the process. That the rest crash the same way is assumed.
+- **Timeouts.** Some resource-table tests, `QueueWriteTextureTests.VaryingArrayBytesPerRow`, some
+  texture copies, `MultithreadTests.T2BThenMapInParallel` and
+  `BindGroupTests.MaxBindingsPerBindGroupVisibility_ExternalTexture`, which also times out when it
+  runs alone. Whether the others hang or are only slow has not been looked into.
 - **Ended contexts.** The host ends a Venus context whose commands it cannot carry out, and on
   macOS its virglrenderer does not notice that by itself; the OS's UTM launcher makes it notice
   ([A crashed render worker](../../DesktopOS/tools/utm/README.md#a-crashed-render-worker)), without
   which every program after about the sixth ended context waits forever at its first submission.
-  This run's 129 aborts, retries included, did not stop it.
 
-RADV on the laptop and x86_64 in the OS have not been tried.
-
-On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
-exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
-the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+Not tried: RADV on the laptop, and x86_64 in the OS.
 
 ## How it is ported
 

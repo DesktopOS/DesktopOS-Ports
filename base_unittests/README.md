@@ -3,8 +3,7 @@
 Chromium's `base_unittests` and `mojo_unittests`, as the `base_unittests` bundle. They test base and
 Mojo, the layers the browser is built on ([how they are ported](../chromium/README.md#base-and-mojo)).
 The bundle is built from the [chromium](../chromium/README.md) port's checkout, where its patches
-are (`CHECKOUT` in [port.py](port.py)), for aarch64 and x86_64, and on both its tests run in child
-processes ([results](#results)).
+are (`CHECKOUT` in [port.py](port.py)), for aarch64 and x86_64. The tests run in child processes.
 
 ## Building and installing
 
@@ -41,40 +40,17 @@ fit. In Terminal:
 /User/Apps/base_unittests/mojo_unittests
 ```
 
-## Results
+## Known failures
 
-Each run installed the bundle in the production data volume, and a script run from Terminal ran
-each test program in full with `--test-launcher-jobs=2`. The test launcher runs every batch of
-tests in a child process, and Mojo's multi-process tests start further children with channels
-passed at launch. QEMU ran the build's `qemu-command.txt` with 4 processors and 4 GB on the Apple
-silicon Mac. On 2026-10-28 both architectures ran bundles built against the SDK of DesktopOS
-`d5a75f40`, in its production images: aarch64 under Hypervisor.framework, x86_64 emulated.
-
-| Program | Architecture | Tests | Passed | Failed | Timed out | Crashed | Time |
-|---|---|---|---|---|---|---|---|
-| `base_unittests` | aarch64 | 8,414 | 8,398 | 13 | 1 | 2 | 217 s |
-| `base_unittests` | x86_64 | 8,430 | 8,415 | 13 | 0 | 2 | 272 s |
-| `mojo_unittests` | aarch64 | 1,502 | 1,502 | 0 | 0 | 0 | 36 s |
-| `mojo_unittests` | x86_64 | 1,502 | 1,502 | 0 | 0 | 0 | 42 s |
-
-The tests that fail are the same on both architectures, but for the symbolic link watcher, which
-timed out on aarch64 and passed on x86_64 in 12 seconds.
-
-Not run: 80 to 95 of base's tests and 8 of Mojo's, which upstream disables, or the port does because
-they test what DesktopOS does not have: permission bits and ACLs, named pipes, `/proc` and access
-times (`0015` in [patches/src](../chromium/patches/src)), which also leaves out a test of the kernel's
-version.
-
-Mojo's handle passing takes time in proportion to the files passed: its test passed 64, 128, 255
-and 512 files in 49, 95, 190 and 434 ms on aarch64, and in 436, 840, 1,664 and 3,210 ms on
-x86_64.
-
-What fails, by cause:
+Upstream disables some of the tests, and the port disables those that test what DesktopOS does not
+have: permission bits and ACLs, named pipes, `/proc`, access times and the kernel's version (`0015`
+in [patches/src](../chromium/patches/src)). Of the rest, all of Mojo's pass, and these of base's
+fail:
 
 - **File watching through a symbolic link.** `FilePathWatcherTest.RecursiveWithSymLink` watches
   a link and expects to hear of changes where it leads, which `desktop::vfs::PathWatch` does not
-  follow ([how it is ported](../chromium/README.md#base-and-mojo)). It timed out on aarch64; why it passed on
-  x86_64 has not been looked into.
+  follow ([how it is ported](../chromium/README.md#base-and-mojo)). It times out on aarch64 and
+  passes on x86_64, for a reason not looked into.
 - **Unix file semantics the OS doesn't have:**
   - `FD_CLOEXEC`, which isn't kept (`OpenFileNoInheritance`);
   - one large `SetLength` (`FileTest.Length`).
@@ -100,14 +76,6 @@ cache directory (`PathServiceTest.Get`), nothing said about what a volume is sto
 (`DriveInfoTest`), a working directory that stays readable once removed
 (`MakeAbsoluteFilePathNoResolveSymbolicLinks`), and a path's `..` removed as text
 (`ImportantFileWriterTest.FailedWriteWithObserver`).
-
-On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
-exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
-the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
-
-On 2026-10-26, on aarch64 built against the SDK of DesktopOS `8f2aa3c6`, the 117 tests
-`base_unittests '--gtest_filter=*Rust*:*rust*:JSONReaderTest*:*JsonReader*:*JSONParser*'` runs
-passed, base's Rust tests and its test of Crubit's bindings (`RustCcBindingsFromRs`) among them.
 
 ## What is particular to the tests
 

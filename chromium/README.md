@@ -13,15 +13,14 @@ what a person does not launch (`CHECKOUT` in their recipes):
 - [angle](../angle/README.md) and [dawn](../dawn/README.md), the end-to-end tests of ANGLE and
   Dawn, Chromium's OpenGL ES and WebGPU, over the OS's Vulkan drivers.
 
-Each builds for aarch64 and x86_64. aarch64 is tested first, since QEMU runs it on the Apple
-silicon Mac's own processor. On both, the browser opens a window and loads pages from the internet
-([results](#results)). It has no sandbox, draws on the GPU only where the OS offers window
+Each builds for aarch64 and x86_64. On both, the browser opens a window and loads pages from the
+internet. It has no sandbox, draws on the GPU only where the OS offers window
 surfaces, on the laptop's AMD GPU, and lacks much of the desktop integration a browser expects;
 [next steps](#next-steps) is the plan for those. Its optional features are off, but for the
 patented codecs.
 
-Chromium is 156.0.8078.88 (`chromium/src` at `8954d18543712dc11b97c3aca0a6e714aa2d7dcd`), the
-Extended Stable release on 2026-11-06, checked out as a [gclient port](../README.md#gclient-ports).
+Chromium is 156.0.8078.88 (`chromium/src` at `8954d18543712dc11b97c3aca0a6e714aa2d7dcd`), an
+Extended Stable release, checked out as a [gclient port](../README.md#gclient-ports).
 The port follows the Extended Stable channel's milestones. Its
 [DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/DEPS) pins the
 rest, V8 15.6.75.36 among them. Upstream links are to the pinned release.
@@ -37,7 +36,7 @@ GN loads only `//chrome:chrome` and what it depends on (`labels` in [port.py](po
 is in `build/gclient/chromium/src/out/chromium-<arch>`, and it stages `out/<arch>/Chromium`:
 
 ```
-Chromium/Chromium                        the program, stripped (367 MB on aarch64, 409 MB on x86_64, on 2026-11-09)
+Chromium/Chromium                        the program, stripped (about 370 MB on aarch64, 410 MB on x86_64)
 Chromium/resources.pak                   the browser's resources
 Chromium/chrome_100_percent.pak          images at each scale
 Chromium/chrome_200_percent.pak
@@ -70,8 +69,7 @@ suites and their data, and with libdrm, which DEPS fetches only for Linux, for `
 (`fetch` in [port.py](port.py)). It adds Crubit, which Chromium's Rust toolchain carries built, at the
 revision Chromium builds it from, in `third_party/rust-toolchain-intermediate/crubit`. Of the
 hooks only `lastchange` and the three that write the GPU lists', Skia's and Dawn's version
-headers run (`hooks` in [port.py](port.py)). On 2026-10-22 that came to about 23 GB, 1.4 GB of it
-the `src` repository's history-free objects.
+headers run (`hooks` in [port.py](port.py)). The checkout is about 23 GB.
 
 ## How it is ported
 
@@ -259,7 +257,9 @@ Linux where it is a Unix:
   and everything draws in software. Where it can, WebGL draws on the GPU, and so does Chromium's
   compositing and rasterization of the windows Viz composites on the GPU; a WebGL canvas in a window
   composited in software has its frames read back. ANGLE's system information lists the Vulkan
-  driver's devices, as on Fuchsia. WebGPU is not built.
+  driver's devices, as on Fuchsia. Chromium rasterizes on the GPU by default only on Windows, macOS,
+  ChromeOS and Android, and elsewhere through a field trial, so `0052` turns it on for DesktopOS.
+  WebGPU is not built.
 - **Video decoding on the GPU** is Chromium's VA-API decoder, built as for Linux (`0058` in
   [patches/src](patches/src)), where the OS has a VA-API driver for the GPU: radeonsi
   on the laptop's AMD GPU ([video](../../DesktopOS/drivers/video.md)). The GPU process opens
@@ -338,6 +338,9 @@ Linux where it is a Unix:
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
   against the Chrome Root Store alone, and network changes are not followed: the connection's type
   is always unknown, which Chromium and pages take as online.
+- **Identity.** The User-Agent names the platform `X11; DesktopOS x86_64` on both architectures,
+  since Google Search gives a bare `(DesktopOS)` a simplified results page (`0060`).
+  `navigator.platform` is `DesktopOS` and the `Sec-CH-UA-Platform` client hint is `"DesktopOS"`.
 - **Sound.** Chromium's audio manager plays each of its output streams through the OS's
   [audio service](../../DesktopOS/services/audio.md), on a connection and a thread of its own,
   as signed 16-bit samples at the stream's own rate, one or two channels, which the service mixes
@@ -443,16 +446,11 @@ than the SDK's release has.
 
 ## Limitations
 
-These are limitations of the build; those not named in the [results](#results) have not been
-checked in a running browser.
-
 - **No sandbox.** Every child runs with the browser's authority. Confining renderers is a
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
-- **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). Compositing
-  top-level windows and popups and rasterizing on the GPU have run on the laptop, though no run
-  there has recorded that translucent windows clear around their content. WebGPU is not built. The
-  GPU needs a Vulkan device on
+- **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). WebGPU is not
+  built. The GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
   MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
@@ -476,14 +474,15 @@ checked in a running browser.
   than the window is cut off at the window's bottom with a scroll arrow. Menus have no outline, so a
   white menu over a white page shows only its items. A popup shown again shows what it last drew
   until it draws again, which can be its old contents for a frame.
-- **Video decoding on the GPU** stayed on the first frame of an HEVC clip in two launches on
-  2026-11-08 ([results](#results)). The one captured followed a suspend, and the HDA driver's loss
-  of sound across a suspend, fixed in DesktopOS `e18a1d9e7`, stops a video the same way; whether a
-  stream was playing at that suspend was not recorded, so the cause is not confirmed. Each frame is waited for on the
-  processor before it goes out, which holds the decoder's thread while the engine decodes. A frame
-  made elsewhere cannot be given to the decoder or its image processor: Chromium sizes a dma-buf
-  with `lseek`, which a libgpu descriptor refuses. So VA-API cannot convert a format the compositor
-  cannot import; the frames it decodes into, NV12 and P010, both import.
+- **Video decoding on the GPU.** An HEVC clip has stayed on its first frame in some launches, with
+  no VA error. The cause is not known; a video follows its audio clock, so losing the audio stream
+  would look the same. Each frame is waited for on the processor before it goes out, which holds
+  the decoder's thread while the engine decodes. A frame made elsewhere cannot be given to the
+  decoder or its image processor: Chromium sizes a dma-buf with `lseek`, which a libgpu descriptor
+  refuses. So VA-API cannot convert a format the compositor cannot import; the frames it decodes
+  into, NV12 and P010, both import. Below 360 lines Chromium chooses software unless given
+  `--disable-features=ResolutionBasedDecoderPriority`, and it downloads MPEG-2 in a transport stream
+  rather than playing it. `chrome://media-internals` names the decoder a stream uses.
 - **Sound** has one output, the OS's, and no input: capture is silence, since DesktopOS records
   no sound. The delay the browser reports for synchronizing sound with video is an estimate
   ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with
@@ -505,375 +504,18 @@ checked in a running browser.
 - **Removable storage.** `chrome.imageWriterPrivate` lists no devices.
 - **Proxy settings.** The settings page's link to the system's proxy settings does nothing.
 - **Locales.** Only American English is staged.
-- **Stores made just before a stop.** Twice of three times, an IndexedDB store the browser made 45
-  to 50 seconds before the machine was stopped by cutting its power came back empty, its LevelDB
-  files gone but for `LOG` and `LOCK` ([results](#results)). The cause, in the browser's writes or
-  the OS's file system, is not known; 37 more cuts the same day, on DesktopOS `3a2ed3e6`, lost
-  nothing.
+- **Stores made just before a stop.** An IndexedDB store the browser makes within a minute of the
+  machine's power being cut can come back empty, its LevelDB files gone but for `LOG` and `LOCK`
+  ([next steps](#1-what-the-fundamentals-left-open)). It is intermittent, and the cause, in the
+  browser's writes or the OS's file system, is not known.
 - **Google services.** The build has no Google API keys, so sync, translation, safe browsing's
   lookups and the other services that need them are off, and an infobar says so.
-
-## Results
-
-These are in date order, so the last says which OS commit the browser last built and ran against.
-
-On 2026-10-27, on aarch64 (built against the SDK of DesktopOS `ea509f64`) and on x86_64 (built
-against the SDK of `f1f9248f`, run under QEMU's TCG with the build's Haswell CPU), the browser
-opened from the launcher after the review sheet, drew its window with the tab strip, the omnibox
-and the new tab page, and loaded `example.com` from the internet with its Arabic, Chinese and
-Cyrillic text drawn. On aarch64 the profile in `/User/State/Chromium` lasted from one boot to the
-next.
-
-On 2026-10-28 the browser's fundamentals were tried on aarch64, under Hypervisor.framework on the
-Apple silicon Mac with 4 GB and 4 processors and no window, driven through QMP, in the production
-images of DesktopOS `9a7409f2` and later `d5a75f40`. The first pass ran the bundle built on
-2026-10-27; the second, a bundle built against the SDK of `9a7409f2` (recorded as `b4d4e786-dirty`,
-the export of its tree before the commit) with the storage, file dialog and downloads changes
-the list below describes, on a fresh data volume.
-
-- **Clicks and keys.** Clicks reached the page (a link on `example.com` loaded IANA's page) and the
-  browser's own UI: the omnibox, back, a tab, the app menu, a bubble's close button, the sad
-  tab's Reload and the download button. Ctrl+T, Ctrl+W, Ctrl+N, Ctrl+Shift+W, Ctrl+D, Ctrl+H and
-  Ctrl+L did what they do elsewhere.
-- **Resizing.** With a Terminal moved into the right half of the screen (Super+Shift+Right), the
-  browser took the left half and laid its pages out again at the new width.
-- **Tabs and windows.** A second tab opened its own renderer. A second window, like any new window,
-  became a tab of the focused window's stack ([windows](../../DesktopOS/services/windows.md)).
-  The same placement explains what the 2026-10-27 run saw, the Terminal's text across "Chromium's
-  half" of the screen: the Terminal opened as the second tab of the browser's stack, which divides
-  the caption between the two tabs and shows one window over the whole stack.
-- **Menus and bubbles.** The app menu, a `<select>` list in Settings, the bookmark bubble, the
-  download bubble and the "Restore pages?" bubble opened as popups and took clicks.
-- **Settings, history and bookmarks.** Settings opened from the menu; turning on the home button
-  showed it in the toolbar. History listed the day's visits and those of the boot before. The
-  bookmark manager first hung (below); in the second pass it listed the bookmark Ctrl+D had made.
-- **Local storage.** In the first pass every page that touched `localStorage` hung, the bookmark
-  manager among them. LevelDB in the storage service had asked the browser for its directory, to
-  sync it; the browser's reply carried the directory's descriptor, which cannot pass between
-  processes, so Mojo's channel to the service stopped writing and the service waited for replies
-  that never came ([storage](#how-it-is-ported)). In the second pass `localStorage` and IndexedDB
-  read and wrote.
-- **Downloads.** In the first pass a download from a browser started in a Terminal, which sees
-  everything, went to `/User/Home/Downloads`, and one from a browser opened from the launcher,
-  which did not see that folder, stopped the browser in the file dialog Chromium falls back to. In
-  the second pass, with the folder declared, a download from the launcher's browser went there,
-  and Ctrl+S and Ctrl+O did nothing, as a dialog that is closed at once does.
-- **Ending a renderer.** `ps` and `free` in a Terminal beside the browser, first pass:
-
-  | Step | Chromium processes | Used memory |
-  |---|---|---|
-  | `example.com` in one tab | 7 | 524 MB |
-  | `wikipedia.org` in a second tab | 9 | 632 MB |
-  | the second tab closed | 6 | 501 MB |
-  | `chrome://kill` in the first tab | 5 | 458 MB |
-  | reloaded, then `chrome://crash` | 5 | 456 MB |
-
-  `chrome://kill` and `chrome://crash` each showed the "Aw, Snap!" page, with error codes 15 and 11
-  (the signal that ended the renderer), its process was gone from `ps`, and Reload loaded the page
-  again in a new one. `sysctl memory.unattributed`, pageset pages no process pays for, stayed at
-  73,728 throughout, so no shared buffer outlived the processes that held it.
-- **Stopping the machine during writes.** A page wrote `localStorage`, IndexedDB and a history
-  entry every 20 ms, from a browser started in a Terminal, and QEMU was quit three times while it
-  did. Each time `mkdesktopfs.py --check` found the data volume sound and the browser started again
-  and offered to restore its pages. The 16 SQLite databases of the profile, copied off the volume
-  after the third stop with their journals, all passed `PRAGMA integrity_check`, History with
-  2,231 visits. LevelDB opened every time. Where the origin's IndexedDB store had existed for
-  minutes before the writes, 1,477 of about 1,500 records survived. Where the writes made the store,
-  twice its directory held only LevelDB's `LOG` and `LOCK` after the stop, nothing else of the 45 to
-  50 seconds of writes, and the browser made the store again empty; a fourth stop, of a new store
-  on another origin, kept its files. Local storage kept 251 to 752 of 1,500 to 2,400 keys, Chromium
-  itself writing them to LevelDB in batches. Why a new store's other names were lost is not known
-  yet; the volume's checks find nothing wrong with what it holds.
-
-On 2026-10-30 `www.apple.com` and `maps.google.com` were loaded on both architectures, from a
-browser started in a Terminal, with no window, driven by DesktopOS's `tools/drive.py` at 1280x800:
-on aarch64 under Hypervisor.framework, and on x86_64 under TCG. The production images were
-DesktopOS `5fe16281`, with another piece of work's uncommitted changes to the key service in its
-tree; the bundles were built against the SDK of that tree (recorded as `5fe16281e812-dirty`) with
-`0037` and `0038`, which report the connection's type as unknown and list no cameras. Both pages
-drew in full: Apple's page its banner, and
-Maps its map, search box and location button. Maps showed no "No internet" banner, and the log had
-no message from the quota manager or the video capture service. On x86_64 the log has "Slow
-network is detected", Blink's notice that it shows fallback fonts while web fonts load, for
-`apple.com`; on aarch64 it does not, so the network quality estimator is taken to have measured
-TCG's slowness. A bundle built on 2026-10-27, before the storage fix above, drew only Apple's
-navigation bar and kept loading after four minutes, with the storage service ending itself after 15
-seconds with no connection.
-
-Later on 2026-10-30, on aarch64 under Hypervisor.framework, driven the same way from the launcher
-after the review sheet, in the production images of DesktopOS `ac19b661` with a bundle built
-against its SDK: F11 hid the tab strip and toolbar with Chromium's "press and hold Esc" notice
-and F11 brought them back, and a page's button calling `requestFullscreen()` gave the page the
-whole window until Esc. Before, a page entering fullscreen ended the browser with "DCHECK failed:
-fullscreen == IsFullscreen()" (an x86_64 laptop's log that day). The boot's log had no WebRTC
-complaint about counting processors. x86_64's bundle was built and not run.
-
-Later on 2026-10-30, on aarch64 under Hypervisor.framework, in the production images of DesktopOS
-`41b00f15` with a bundle built against the SDK of `cfd94091`: over a `data:` page, a link showed
-the hand, and elements styled `grab`, `grabbing`, `not-allowed`, `move`, `crosshair`, `progress`,
-`help`, `zoom-in` and `zoom-out` showed the OS's cursors of those names. After the End key scrolled
-another element under a still pointer, the cursor stayed the previous element's until the pointer
-moved.
-
-On 2026-11-02, on aarch64 under Hypervisor.framework, with QEMU's virtio sound device writing to
-a WAV file on the Mac, in the production images of DesktopOS `665070277` with a bundle built
-against its SDK (recorded as `665070277c38-dirty`): the review sheet listed "Play and record
-sound", and the browser, opened from the launcher, played a `file:` page's sound after a click on
-it. A Web Audio oscillator at 440 Hz played for its 4 seconds, then an `<audio>` element its 3
-seconds of an 880 Hz WAV file, decoded by FFmpeg, and the element's `ended` event fired. The tab
-showed its speaker while the sound played. In the WAV file each tone had the level the page gave
-it times the OS's master volume (75%, −12.5 dB), with no gap: every 5 ms of both tones reached
-the full level. The AudioContext's rate was 48 kHz. Latency and audio-video synchronization were
-not measured. x86_64's bundle was built and not run.
-
-On 2026-11-02 the desktop integration was tried on aarch64, under Hypervisor.framework with 4 GB
-and no window, driven by DesktopOS's `tools/drive.py` at 1280x800, from the launcher: first in the
-production images of DesktopOS `2b61bf0ce` with a bundle built against its SDK (recorded as
-`e2457ec69e76-dirty`, the export of its tree before its commits), for the file input, Ctrl+O, the
-clipboard and opening a download; then in those of `f30bb6780` (recorded as `9c8407bc4d1c-dirty`)
-for the rest. The review sheet asked again, for "Open applications and files".
-
-- **File dialogs.** A page's file input showed the OS's Open dialog over the browser, listing
-  `/Home` though the browser saw only its downloads folder, and the page read the contents of the
-  file chosen there. Ctrl+O opened `/Home/pick.html` chosen the same way, and Ctrl+S saved a page
-  as `/Home/saved.html`, its 1,092 bytes of HTML written. "Save link as…" to `/Home` failed
-  ([limitations](#limitations)).
-- **The clipboard.** The address the omnibox copied with Super+C pasted into a Terminal with
-  Super+V, and text copied in the Terminal pasted into the omnibox.
-- **Opening.** Clicking a downloaded `hello.txt` in the download bubble opened it in vi in a
-  Terminal beside the browser, and its Show in folder opened Files on `/Home/Downloads`. A
-  `settings:system.display` link brought Chromium's prompt, "Open Settings?", whose button opened
-  Settings on System / Display.
-- **Crashes.** `chrome://inducebrowsercrashforrealz` brought the desktop's notice, "Chromium quit
-  unexpectedly."; Details named the abort, two frames in libbase and one in Chromium by its
-  offset, and the report, and Restart opened the browser again. Each crash of the browser left a
-  report and a minidump in `/User/State/CrashReporter`. A renderer's `chrome://crash` showed
-  "Aw, Snap!" with error code 11 within 3 seconds and nothing on the desktop, and the reporter
-  logged it as it logged the others.
-- **A crash in the OS.** In the first images the browser crashed three times, at startup, on
-  Ctrl+J and on Ctrl+S, writing into a read-only page of libbase from the OS's statistics library, which two
-  of its pool threads were in at once through `statvfs`. The crash reporter's log, every thread's
-  frames, showed both; DesktopOS `18fc5c9cd` gives such calls turns, and with it the browser did
-  not crash again.
-
-x86_64's bundle was built and not run.
-
-Later on 2026-11-02 submenus and fullscreen were tried on aarch64, the same way, at 1280x800 with
-a scale of 2, in the production images of DesktopOS `047062135` with a bundle built against the
-export of its tree before that commit (recorded as `bd4aca5d6215-dirty`).
-
-- **Submenus.** In the browser's menu, against the screen's right edge, pointing at History opened
-  its submenu on the menu's left, moved up to fit the screen, and pointing at a "3 tabs" item in it
-  opened a third menu right of that item and level with it, since its left had no room. Escape
-  closed only the third. Clicking New tab in the first menu while the second was open opened a tab
-  and closed both. A page's `<select>` list still opened below it and took the arrow keys and Enter.
-- **Fullscreen.** F11 covered the display, panel and frame included, and Super+Enter brought back
-  the window and the browser's tab strip and toolbar; Super+Enter on the window put the browser in
-  its own fullscreen. A page's button calling `document.body.requestFullscreen()` covered the
-  display, after a reload too, and Esc or Super+Enter ended it. Before the browser's window host
-  followed the compositor, Super+Enter left the page fullscreen inside the restored window. With
-  the machine stopped while the browser was fullscreen, the next run's window opened fullscreen, as
-  the compositor remembers for any application, and the browser in its own fullscreen.
-
-x86_64's bundle was built, against the SDK of `047062135`, and not run.
-
-On 2026-11-04 Viz ran in a GPU process of its own, on aarch64 under Hypervisor.framework with 4 GB
-and no window, driven by DesktopOS's `tools/drive.py` at 1280x800 from the launcher, in the
-production images of DesktopOS `98932ba99` with a bundle built against the SDK of `a124706ee`
-(recorded as `a124706eeffa-dirty`). The new tab page, `chrome://gpu`, which reported canvas,
-compositing and rasterization as software only, and `example.com` drew in the window, and the app
-menu and the "Restore pages?" bubble in their popups; `ps` listed eight Chromium processes.
-`chrome://gpucrash` ended the GPU process, which the crash reporter logged as a helper's crash, with
-nothing on the desktop, and the browser started another: `example.com` then loaded and drew, and the
-app menu opened and drew. x86_64's bundle was built, against the SDK of `98932ba99`, and not run.
-
-Later on 2026-11-04 WebGL was built over ANGLE's Vulkan backend and tried on aarch64, the same
-way, with a page that made WebGL 1 and WebGL 2 contexts, drew a triangle and read its pixels back,
-logging to Chromium's log from a browser started in a Terminal:
-
-- **Without a Vulkan device**, under QEMU's own virtio-gpu, in the production images of DesktopOS
-  `36ca10fcb` with a bundle built against the SDK of its tree before the commit (recorded as
-  `a175d34ce50e-dirty`), ANGLE found no device, three GPU processes in a row ended at startup, and
-  the browser went on in software: the new tab page, `chrome://gpu` and `example.com` drew as before.
-  In the run before, the review sheet asked for "Draw with the graphics processor", with its
-  caution.
-- **Under UTM 5.0.8 with MoltenVK** (`tools/drive.py --graphics vulkan`), with the same images and
-  bundle, ANGLE made its display on Venus but offered OpenGL ES 2.0 at most, so the GPU process's ES
-  3.0 context failed and it ended, twice, and the page got no WebGL context of either version.
-- **With KosmicKrisp** as UTM's Vulkan driver in place of MoltenVK, through a wrapper around
-  `tools/drive.py` that pointed the UTM runtime at it, in the production images of `98932ba99` with
-  the bundle built before the Vulkan loader's rename, ANGLE offered ES 3.0. The GPU process started,
-  and the page made both contexts, whose renderer was "ANGLE (Apple, Vulkan 1.4.343 (Virtio-GPU
-  Venus (Apple M4) (0x00000064)), venus)". Each GPU process then ended on the context's first draw:
-  the host's renderer refused a blob for memory ANGLE was mapping (`RESOURCE_CREATE_BLOB` failed in
-  UTM's QEMU), and ANGLE stopped on an assertion in its buffer pool's error path. After two such
-  ends the page's contexts were lost; the browser went on.
-
-x86_64's bundle, built against the SDK of `36ca10fcb`, ran on the laptop (AMD Picasso, Radeon Vega
-8 graphics, RADV RAVEN) on 2026-11-04, on a production system volume sealed `ddd72c6a7179`: the GPU
-process started on RADV with nothing in the log about it, `chrome://gpu` reported
-WebGL as "Hardware accelerated but at reduced performance", Chromium's words for WebGL drawn on the
-GPU and read back for software compositing, and the spinning cubes of `get.webgl.org` and
-`get.webgl.org/webgl2/` drew. This version's `chrome://gpu` has no line for WebGL 2.
-
-Later on 2026-11-04, with opaque top-level windows composited on the GPU, x86_64's bundle ran on the
-laptop again, on the same system volume. The first such bundle's GPU process used ANGLE's headless
-display rather than its DesktopOS one, which Chromium's build had not chosen, and crashed reading a
-window's channel as the headless display's window, three times, after which the browser drew in
-software. With the DesktopOS display (Ports `5a92b3f`), `chrome://gpu` reported compositing and
-WebGL as hardware accelerated, and rasterization as software only: Chromium rasterizes on the GPU
-by default only on Windows, macOS, ChromeOS and Android, and elsewhere through a field trial,
-which DesktopOS's builds now stand in for by turning it on. With it on (Ports `19d4041`),
-`chrome://gpu` reported rasterization as hardware accelerated too. In that run the browser once
-stopped on a debug check, `policy_applier_` being null after the compositor refused a cursor
-message, which has not happened again.
-
-Later on 2026-11-04 popups that keep their compositor windows were tried on aarch64 under
-Hypervisor.framework with no window, driven by `tools/drive.py` at 1280x960 with a scale of 2, in
-the production images of DesktopOS `7776cf507` with a bundle built against its SDK. With no Vulkan
-device there, every window was composited in software, so this tried the popups' lifecycle and not
-their GPU surfaces. The "Restore pages?" and Memory Saver bubbles drew in their popups, and the app
-menu with its "Bookmarks and lists" submenu beside it. The omnibox's suggestions opened, narrowed
-as more was typed, hid on Escape and showed again, placed as before, on the next key. A page's
-`<select>` list opened, took the arrow keys and Enter, and opened again with the new choice. One
-tooltip moved from the reload button to the back button with new text and a new size.
-
-x86_64's bundle from the same tree (Ports `1489093`) then ran on the laptop, with popups composited
-on the GPU. Menus opened and drew, but the space around the app menu's rounded
-corners was blue. Views makes a window's compositor clear to transparent only when its platform
-window says its contents should be, which DesktopOS's did not, so a translucent menu cleared to
-the frame's color, and Viz on the GPU, with debug checks on, first cleared its root pass to blue to
-show what it had not drawn. With the platform window saying so (`0054` in
-[patches/src](patches/src)), the app menu over a black page on aarch64, in software,
-showed black around its corners. No run on the laptop has recorded those corners since.
-
-Later on 2026-11-04 a browser window hidden in a stack was tried on aarch64, the same way, in the
-production images of DesktopOS `bf679fc4d` with a bundle built against the export of its tree
-before that commit (recorded as `7776cf507b28-dirty`).
-A page put its visibility and a count of its animation frames in its title. A Terminal opened from
-the launcher became a tab of the browser's stack and hid it: the browser's tab label read
-"hidden 139", and five seconds later still did. Showing the browser's tab again with
-Super+Page Up made it "visible" and counting again.
-
-The logs have Chromium's notes about what DesktopOS's Ozone platform and base do not implement
-(the screen saver and idle time, modal windows, the battery, resident page counts), a missing
-`liboptimization_guide_internal.so` that Chromium only loads if it is there, and a repeated
-"Requested load of chrome://newtab/ for incorrect profile type". Before DesktopOS `b1d30dda`, the
-C library also logged a missing `if_nametoindex` for each of the network process's interface
-addresses, as a `FATL` line, though the call only failed; and before `ac19b661`, Chromium's own
-stack trace for a crash stopped at the C library's signal trampoline.
-
-On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
-exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
-the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
-
-On 2026-11-06 the key for saved passwords and cookies
-([how it is ported](#how-it-is-ported)) was tried on aarch64 under Hypervisor.framework with no
-window, driven by `tools/drive.py` at 1280x800, in the production images of DesktopOS `b9399afbc`
-with a bundle built against its SDK, on the data volume the build had made. Opened from the
-launcher, after its review sheet, which does not list the secret, the browser had the key agent make
-its secret at its first start. A page served from the Mac at `10.0.2.2` set a cookie lasting a day,
-which the browser sent back when the page was reloaded. Closed from its caption and opened again from
-the launcher, the browser sent the cookie with its first request to the page, and the agent made no
-second secret. Read from the stopped machine's data volume, the profile's three cookies, two of
-Google's from the new tab page and the page's, were all under `v11` with no plain value, and
-`keys secrets` in a Terminal listed `/User/Apps/Chromium/Chromium` and `safe-storage`. x86_64's
-bundle from the same tree built and was not run. A profile holding data under `v10` from before,
-and a browser run from outside `/User/Apps`, were not tried.
-
-On 2026-11-07 Chromium 156.0.8078.88 was tried on aarch64 under Hypervisor.framework with no
-window, driven by `tools/drive.py` at 1280x800, in the production images of DesktopOS `f66ead360`
-with a bundle built against its SDK (recorded as `7efbf3d6acf0-dirty`, the export of its tree
-before the commits), on the data volume of earlier runs. Opened from the launcher, it showed its
-icon in the caption and the new tab page, `chrome://version` read 156.0.8078.88 and V8 15.6.75.36,
-and `example.com` loaded. That day `./ports.py test --all --arch all` built it for both
-architectures against the same SDKs; x86_64's bundle was not run.
-
-Later on 2026-11-07, with the patented codecs built, the same way in the production images of
-DesktopOS `e6534881e` with a bundle built against the SDK of `9cf70d8b1` (recorded as
-`9cf70d8b1b77-dirty`), a `file:` page in `/Home` opened from a Terminal reported `canPlayType`
-"probably" for H.264 and AAC in MP4 and VP9 in WebM, and `MediaSource.isTypeSupported` true for
-the three; HEVC was neither. It played Chromium's own `bear-1280x720.mp4` (H.264 and AAC), muted,
-to its end: 82 frames at 1280x720 shown and none dropped, and 25,053 bytes of audio decoded.
-x86_64's bundle from the same tree built and was not run.
-
-On 2026-11-08, with VA-API decoding built (`0057`, `0058`), on aarch64 under Hypervisor.framework
-driven by DesktopOS's `tools/drive.py` at 1280x800, in the production images of DesktopOS
-`b15e63cb7` with a bundle built against its SDK (recorded as `4446ed5ab66d-dirty`): opened from a
-Terminal on `file:///Home/bear.mp4`, the browser started and played the clip to its end in
-software, where there is no VA-API driver, with no warning from the Loader but the one about
-`liboptimization_guide_internal.so` it always gives. Decoding on the GPU needs the laptop.
-
-On the laptop on 2026-11-08, x86_64's bundle from the same tree, on production builds of DesktopOS
-from `b15e63cb7` on, opened from a Terminal on clips copied to `/Home/vaapi`. `chrome://media-internals`
-named `VaapiVideoDecoder` for `bear-1280x720.mp4` (H.264 and AAC), which looked right, and for
-`buck-1280x720-vp9.webm`, `bear-vp9.webm` and `bear-320x240-vp9_profile2.webm`; the two below 360
-lines need `--disable-features=ResolutionBasedDecoderPriority`, without which Chromium chooses
-software for them. `bear-1280x720-hevc.mp4` played to its end on `VaapiVideoDecoder`, in its third
-launch: all 82 frames decoded, and video and sound both reached their ends, by the
-`media/filters` and `media/renderers` logs (`--vmodule=video_renderer_impl=3,renderer_impl=3,audio_renderer_impl=2,mojo_video_decoder=3`).
-So did a copy of the H.264 clip with the HEVC clip's layout, video first with edit lists. In the
-two launches before that, 8-bit HEVC and 10-bit HEVC stayed on their first frame. The one captured,
-8-bit, ran after a 312-second suspend, and its decoder went idle after 14 buffers and 12 frames with
-no VA error, past the 10 buffers and 7 frames at which the clock started in the launch that played.
-On DesktopOS `bd2792324`, after a 36-second suspend, 8-bit HEVC, 10-bit HEVC and the H.264 clip each
-decoded all 82 frames and played to the end with sound, so a suspend with nothing playing does not
-bring the freeze on. A suspend during playback did, until DesktopOS `e18a1d9e7`: the HDA driver lost
-submissions made while it slept, after which no stream's audio moved or could start, and a video
-follows its audio clock. Whether a stream was playing at that 312-second suspend was not recorded.
-Chromium does not play MPEG-2 in a transport stream, and downloads it.
-
-On 2026-11-08, with `0059`, on aarch64 under Hypervisor.framework driven by DesktopOS's
-`tools/drive.py` at 1280x800 with `system.display` scale 1.25, in the production images of DesktopOS
-`bd2792324` with a bundle built against its SDK (recorded as `ec76d12bc4b6-dirty`), run with
-`--disable-gpu`: a page using Hacker News's font rules, whose `sans-serif` resolves to Arimo, measured
-fractional glyph advances in device pixels (`i` at 7pt 2.594, where the same build without the patch
-gave 3.000), and its small text was evenly spaced. x86_64's bundle from the same tree, against
-`a711668e184d`, built and was not run.
-
-On 2026-11-09, on aarch64 under Hypervisor.framework driven by DesktopOS's `tools/drive.py` at
-1280x800, in production images built from a DesktopOS working tree at `459bdabc0` with uncommitted
-edits, with a bundle built against the SDK recorded as `4affb159f956-dirty`: opened from the launcher,
-the browser reached the New Tab page and stayed up for the 40 seconds watched, with the window titled.
-x86_64's bundle from the same tree built and was not run. A bundle built before `4affb159f` aborts
-on a DesktopOS with that commit, seconds after launch, in `Check failed: widget_destroying_handled_`
-(x86_64's on the laptop, 2026-11-09).
-
-The browser's User-Agent names the platform `X11; DesktopOS x86_64` on both architectures,
-`navigator.platform` is `DesktopOS` and the `Sec-CH-UA-Platform` client hint is `"DesktopOS"`. On
-2026-11-09, on aarch64 under Hypervisor.framework at 1280x800, in production images built from a
-DesktopOS working tree at `d7305c7e2` with uncommitted edits, with a bundle built against the SDK recorded as
-`4affb159f956-dirty`: one Google search (`python programming language`) got the full results page,
-with AI Overview, site icons and the Sign in button, and the User-Agent and `navigator.platform` read
-back from a page as above. With a platform of a bare `(DesktopOS)`, the same search in the same
-session got a simplified page of plain results without site icons. Other sites have not been compared.
-x86_64's bundle built and was not run.
-
-Later on 2026-11-09, with `0061` and `0062`, on aarch64 under Hypervisor.framework driven by
-DesktopOS's `tools/drive.py` at 2000x1600 with a scale of 2, in production images built from a
-DesktopOS working tree at `791830594` with uncommitted edits, with a bundle built against the SDK
-recorded as `4affb159f956-dirty`, opened from the launcher. In the browser's menu, a click on "Open
-bookmarks manager" in the "Bookmarks and lists" submenu opened `chrome://bookmarks`, a click on
-"Name window…" in "More tools" showed its dialog, and a click on "Import bookmarks and settings…"
-opened `chrome://settings/importData` with the import dialog over it, offering a bookmarks HTML
-file; its Choose File button opened the OS's file dialog, which was cancelled, so importing a file
-has not been tried. Settings' Autofill page loaded, and the log had no error from a page's script.
-Before `0061`, a click on an item of any submenu closed the menus and did nothing else; before
-`0062`, the import dialog did not open and the log had errors from the bookmark manager's and
-Settings' scripts. x86_64's bundle built and was not run.
-
-## Milestones
-
-The port was planned in six milestones on 2026-10-21. Where each stands:
-
-| Milestone | Exit evidence | Where it stands |
-|---|---|---|
-| 1. The build | A `desktopos` GN toolchain, and `d8` cross-built against the SDK | Done for both architectures; `d8` runs on both ([v8](../v8/README.md#what-was-tried)) |
-| 2. Runtime primitives | V8's JIT and WebAssembly; memory protection, aligned reservations, threads, timers, nonblocking streams, child exit and IPC | `d8`'s JIT compiles and runs code on both, WebAssembly traps out-of-bounds loads (through the trap handler on x86_64, by checks in code on aarch64), and mjsunit passes but for the tests [v8](../v8/README.md#what-was-tried) names. Whether the V8 sandbox gets its full reservation has not been checked, and test262 has not been run |
-| 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([base_unittests](../base_unittests/README.md#results)) |
-| 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([results](#results)) |
-| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off but for the patented codecs: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [limitations](#limitations) name |
-| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([results](#results)). Viz runs in a GPU process of its own, and composites, rasterizes and draws WebGL on the laptop's GPU through ANGLE's Vulkan backend ([GPU](#4-the-gpu-process-and-acceleration)). Video plays, in software through FFmpeg and on the laptop's GPU through VA-API ([media](#5-media-and-the-rest)). The port has moved to a new release once ([staying current](#staying-current)). Accessibility and Electron are not started |
+- **The log.** Expect Chromium's notes about what DesktopOS's Ozone platform and base do not
+  implement (the screen saver and idle time, modal windows, the battery, resident page counts), a
+  missing `liboptimization_guide_internal.so`, which it loads only if it is there, and a repeated
+  "Requested load of chrome://newtab/ for incorrect profile type".
+- **Not tried.** Importing bookmarks from a file, a profile holding data under `v10`, and a browser
+  run from outside `/User/Apps`. Latency and audio-video synchronization have not been measured.
 
 ## Next steps
 
@@ -881,22 +523,18 @@ This section is a proposal. The steps are in order; staying current runs beside 
 
 ### 1. What the fundamentals left open
 
-Trying the browser's fundamentals on 2026-10-28 ([results](#results))
-left these, which come before the rest:
+These come before the rest:
 
-- **A store made just before a power cut.** Twice of three times, an IndexedDB store the browser
-  made 45 to 50 seconds before QEMU was quit came back with only LevelDB's `LOG` and `LOCK`, while
-  the volume checked sound and stores made earlier kept nearly everything. A shell loop making,
-  writing, renaming and removing files in a new directory the same way kept them all, once, and 37
-  more cuts of the browser the same day, on DesktopOS `3a2ed3e6`, lost nothing. What
-  differs is that the browser makes the store's files for the storage service and passes their
+- **A store made just before a power cut.** An IndexedDB store the browser made within a minute of
+  a power cut has come back with only LevelDB's `LOG` and `LOCK`, while the volume checked sound and
+  stores made earlier kept nearly everything. A shell loop making, writing, renaming and removing
+  files in a new directory the same way kept them all, and most cuts of the browser lose nothing.
+  What differs is that the browser makes the store's files for the storage service and passes their
   descriptors to it; whether the names are lost in the browser's writes or in the file system is
   the question.
-- **A kernel panic on aarch64.** Once in two of aarch64's mjsunit runs on 2026-10-29 the kernel
-  stopped with a page fault on an unmapped page of its own pool while `d8`s that had aborted were
-  ending ([v8](../v8/README.md#mjsunit)). x86_64's panic in the same place on 2026-10-28 was a slab
-  allocator race, since fixed; this one has not been seen with a production kernel that prints the
-  faulting instruction, which they have since DesktopOS `77c5a506`.
+- **A kernel panic on aarch64.** Running V8's mjsunit on aarch64, the kernel has stopped with a page
+  fault on an unmapped page of its own pool while `d8`s that had aborted were ending. It has not
+  recurred on a production kernel that prints the faulting instruction.
 - **Directories between processes.** No directory's descriptor can pass between processes, so the
   sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
   service that is given a directory would have to be given it by path. Confining the processes
@@ -961,29 +599,28 @@ Viz draws in the GPU process, into the windows the browser process opens and giv
 to, on the GPU through ANGLE's Vulkan backend where it can and in software elsewhere
 ([how it is ported](#how-it-is-ported)). Chromium's GPU process needs OpenGL ES 3.0,
 which ANGLE offers on the laptop's RADV, where WebGL 1 and 2 draw, but not on Venus over UTM's
-MoltenVK, which lacks `VK_EXT_provoking_vertex` ([ANGLE's results](../angle/README.md#results)).
+MoltenVK, which lacks `VK_EXT_provoking_vertex` ([ANGLE](../angle/README.md#known-problems)).
 Then:
 
 - a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
-  KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE maps
-  ([results](#results));
-- checking on the laptop that translucent popups clear around their corners, which no run there
-  has recorded ([results](#results)). The OS offers window surfaces only where the compositor
-  composes on the AMD GPU
+  KosmicKrisp offers it, but UTM's renderer cannot make the memory ANGLE maps: the host's
+  `RESOURCE_CREATE_BLOB` fails on the context's first draw, and ANGLE stops on an assertion in its
+  buffer pool's error path;
+- checking on the laptop that translucent popups clear around their corners. The OS offers window
+  surfaces only where the compositor composes on the AMD GPU
   ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), so under
   QEMU and UTM Viz goes on compositing in software;
 - Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
-  its Vulkan backend with its end-to-end tests, of which 9,536 of 10,291 passed over Venus under
-  UTM on 2026-11-04 and 558 were skipped ([Dawn's results](../dawn/README.md#results)). RADV has
+  its Vulkan backend with its end-to-end tests, which mostly pass over Venus under UTM
+  ([known problems](../dawn/README.md#known-problems)). RADV has
   not been tried. Dawn builds none of its Vulkan external memory or semaphore services for
   DesktopOS, which a GPU process sharing images with the compositor would need.
 
 ### 5. Media and the rest
 
-Video playback: FFmpeg decodes VP9, H.264 and AAC, and plays them
-([results](#results)); H.264, HEVC and VP9 decode on the laptop's GPU through
-VA-API ([how it is ported](#how-it-is-ported)), and HEVC froze on its first frame in two launches on
-2026-11-08 ([limitations](#limitations)). Capture once the OS records sound and has cameras, with
+Video playback: FFmpeg decodes VP9, H.264 and AAC; H.264, HEVC and VP9 decode on the laptop's GPU
+through VA-API ([how it is ported](#how-it-is-ported)), and the HEVC freeze in the
+[limitations](#limitations) is unresolved. Capture once the OS records sound and has cameras, with
 permission prompts. Then accessibility, printing and PDF (built off now), and the locales other
 than American English (118 MB, built but not staged).
 
@@ -991,24 +628,20 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (80 on 2026-11-09, in 13 repositories), the standard library's rules regenerated with
-[std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
-is fixed in the checkout with `./ports.py edit chromium` and written back with
-`./ports.py save chromium`. On 2026-11-06 the port moved from 156.0.8078.47 to 156.0.8078.88,
-whose Rust and Crubit revisions were unchanged, and every patch applied as it was, so how
-`ports.py` stops on one that does not has not been tried. The SDK's Rust may be older than a new
-release needs.
+onto it, the standard library's rules regenerated with [std_rules.py](std_rules.py), and both
+architectures built again. A patch that no longer applies is fixed in the checkout with
+`./ports.py edit chromium` and written back with `./ports.py save chromium`; how `ports.py` stops on
+such a patch has not been tried. The SDK's Rust may be older than a new release needs.
 
-Builds set the pace. How long a full build of the browser takes on the 16 GB Mac mini has not been
-recorded; measure it on each architecture, and what an SDK export and a release update each
-rebuild. The move to 156.0.8078.88 rebuilt `chrome` for aarch64 in 11,410 s (about 3 h 10 min) on
-2026-11-06, with other builds running on the machine. In one rebuild after a clean build, ccache
-missed nearly every compile, for a reason not found.
+Builds set the pace. A release update rebuilds `chrome` for aarch64 in about three hours on the
+16 GB Mac mini. How long a full build takes, and what an SDK export rebuilds, should be measured on
+each architecture. ccache has missed nearly every compile in a rebuild after a clean build, for a
+reason not found.
 
 Measure, once the browser is in daily use: cold start, resident memory per process, idle
 processor time, input and frame latency, and IPC load ([tracing](../../DesktopOS/library/trace.md)).
 QEMU runs get the build's `qemu_memory`, 2,048 MB by default, unless `tools/run.py --memory` asks
-for more; the browser's runs used 4 GB.
+for more; give the browser 4 GB.
 
 ### Electron on top
 

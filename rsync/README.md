@@ -91,53 +91,6 @@ command run without arguments from the launcher would only print its usage.
   files (`-D`) have nothing to become on DesktopOS, which has neither; neither was tried.
 - **Ctrl-C** ends rsync without its cleanup, which can leave a temporary file behind, and cannot
   end the server or ssh it started, since `kill()` reaches only its own process. Not tried.
-
-## Testing
-
-On 2026-10-26, against SDKs and the aarch64 production build of OS commit `68ba2a1c`: `./ports.py
-test rsync --arch all` passed. In QEMU on macOS, aarch64 under HVF, started from `qemu-command.txt`
-with `-display none` and driven over QMP, a zsh script (not committed) was run from Terminal, and
-all of these exited 0 with the copies comparing equal to the source with `toybox cmp`:
-
-- A local `-av` copy of a tree holding an 8 MiB file, then `-aI --no-whole-file --stats` after
-  64 KiB of that file was rewritten: 66,792 bytes unmatched, the rest matched.
-- A push and a `-c` pull through a stand-in remote shell (`-e "zsh script"`, the script running
-  the command it is given, with `--rsync-path` naming the bundle).
-- A push and a pull over real ssh to the Mac, through an sshd for the run on its loopback (as
-  `tools/run.py` provides for the suite's `useSsh`), with the Mac's `/usr/bin/rsync` as the server.
-
-On 2026-10-24, against SDKs and production builds of OS commit `7d9ad183`, with the other side
-started on two pipes rather than the socket pair: `./ports.py test rsync --arch all` passed. It
-builds the port; there are no host checks, since upstream's tests are shell
-scripts that run a reference rsync. In QEMU 11.1.2 on macOS 27.0.1, started from
-`qemu-command.txt` with `-display none` and driven over QMP, a zsh script in `/Home` (not
-committed) was run from Terminal with its output in a file, read back from `Data.img` with
-`mkdesktopfs.py --read`. On aarch64 and x86_64 alike:
-
-- Local copies with `-av`: files, a directory and a symbolic link, then `--delete` with a changed
-  file; a 32 MiB file in 0.13 s on aarch64 (HVF), compared equal with `cmp`.
-- A 4 MiB file with 64 KiB rewritten in place, then `-a --no-whole-file` and `-aI
-  --no-whole-file`: whichever sent the change sent 65,536 bytes as literal data and matched the
-  rest, and the result compared equal. In some runs the first skipped the change, as under
-  Limitations.
-- Through a stand-in remote shell (`-e "zsh script"`, the script running the command it is given,
-  with `--rsync-path` naming the bundle): a push, a pull with `-c`, and a compressed (`-z`) push of
-  a changed file, which sent 19 bytes of literal data.
-- `ssh` to a closed port and an rsync:// daemon on a closed port: both fail with the connection
-  error, exit 255 and 1.
-
-On aarch64, over real ssh to the Mac running the run, through an sshd for the run on its loopback
-(as `tools/run.py` provides for the suite's `useSsh`), with the Mac's `/usr/bin/rsync`, Apple's
-openrsync (protocol 29), as the server: a push of a tree, a second push adding a file to a pushed
-directory, a pull of the tree, and a pull with `-aI --no-whole-file` of a file changed in place,
-which sent 65,548 bytes of literal data. All exited 0 and compared equal; the pushed files and
-directories were 0755 on the Mac.
-
-Not tried: rsync 3.x as the other side, an rsync:// daemon that answers, anything larger than
-32 MiB, and long transfers. The pull failure was also reproduced with openrsync built for macOS
-from the unpatched submodule; the rolling checksum's needs an unsigned `char`, which macOS's is
-not.
-
-On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
-exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
-the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+- **Other implementations.** Pushes and pulls over ssh work with Apple's openrsync as the server.
+  rsync 3.x as the other side, an rsync:// daemon that answers, transfers larger than 32 MiB and
+  long transfers have not been tried.

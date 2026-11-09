@@ -53,9 +53,8 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
   from its source, as Chromium does ([Rust](../chromium/README.md#rust)), which needed: the
   DesktopOS triples among the known ones, no `profiler_builtins`, no `rustfmt` for bindgen's
   output, no check against Chromium's pinned Rust, and no function merging in the allocator shim,
-  whose empty weak functions Mach-O would otherwise make local. On 2026-10-26, on aarch64, `d8`
-  built that way printed a `Temporal.PlainDate` sum, which V8 computes in Rust. The clang-24
-  warning `-Wno-stringop-overread` is left out.
+  whose empty weak functions Mach-O would otherwise make local. The clang-24 warning
+  `-Wno-stringop-overread` is left out.
 - **V8, `v8`.** `V8_OS_DESKTOPOS` in `v8config.h` and `src/base/platform/platform-desktopos.cc`,
   modeled on `platform-fuchsia.cc`: memory is placed in reservations with `vmarReserve`,
   `vmarAlloc`, `vmarProtect`, `vmarDecommit` and `vmarFree`, and shared memory is a pageset mapped
@@ -79,93 +78,30 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
 Built inside Chromium's tree, V8 does not use PartitionAlloc (`v8_enable_partition_alloc` is off
 whenever `build_with_chromium` is), so its array buffers come from malloc.
 
-## What was tried
+## Running mjsunit
 
-On 2026-10-28, `d8` built against the SDK of DesktopOS `d5a75f40` on x86_64, and of `9a7409f2` on
-aarch64 (recorded as `b4d4e786-dirty`, the export of its tree before the commit), ran in the
-production images of DesktopOS `d5a75f40` with 4 GB and 4 processors: aarch64 under
-Hypervisor.framework on the Apple silicon Mac, x86_64 under QEMU's TCG with the build's Haswell
-CPU. A script run with `--allow-natives-syntax --expose-gc` printed, on both, `42 15.6.75.19`,
-Maglev code for an optimized function (status 41), a WebAssembly load in bounds and
-`RuntimeError: memory access out of bounds` for one past the end, `Intl.NumberFormat("de-DE")`, a
-`Temporal.PlainDate` sum, `gc()` after allocating 200 arrays, and a number a `Worker` sent back.
-WebAssembly's trap handler was on on x86_64 and off on aarch64, where V8 checks bounds in code. A
-loop of 3×10⁸ iterations took 429 ms on aarch64 and 3,527 ms on x86_64; with `--jitless`, 3×10⁷
-took 337 ms and 6,141 ms, about 8 and 17 times longer per iteration.
+V8's runner cannot start a program in DesktopOS, so the suite takes three steps. On the Mac,
+`tools/run-tests.py --variants=default` is given a command prefix that records each command it would
+run instead of running it, along with the variables a test's `// Environment Variables:` line sets.
+In DesktopOS, a script runs those commands with the staged `d8`, from a copy of `test/mjsunit` and
+the `tools` modules its tests import, keeping each one's status and output. Back on the Mac,
+`run-tests.py` runs again with a prefix that plays each command's recorded result back, so V8's own
+status files judge them. The prefixes and the script are not in this repository.
 
-On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
-exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
-the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+## Known problems
 
-### mjsunit
+The default variant of mjsunit has the outcomes V8's status files expect, but for:
 
-V8's runner cannot start a program in DesktopOS, so the suite ran in three steps. On the Mac,
-`tools/run-tests.py --variants=default --random-seed=1234` was given a command prefix that
-recorded each command it would run instead of running it, along with the variables a test's
-`// Environment Variables:` line sets. In DesktopOS, a Python script ran those commands with the
-staged `d8`, from a copy of `test/mjsunit` and the `tools` modules its tests import, four at a
-time, keeping each one's status and output. Back on the Mac, `run-tests.py` ran again with a prefix
-that played each command's recorded result back, so V8's own status files judged them.
+- `regress/regress-rab-proto-oob` makes a resizable ArrayBuffer of 4 GiB and one byte and shrinks
+  it, and V8 zeroes the bytes it gives up with `memset` (`BackingStore::ResizeInPlace` in
+  `src/objects/backing-store.cc`), writing every page. With 4 GB the OS ends `d8` for want of
+  memory; with 8 GB the test passes.
+- `maglev/regress-464612781` runs past its 300-second limit on x86_64 under TCG.
 
-On 2026-10-29, on aarch64, the 9,110 tests of the default variant, given the variables, took 73
-seconds: `d8` built that day against the SDK of DesktopOS `409cc590` with uncommitted changes
-(recorded as `33259c0fd478-dirty`, by its hash before the OS's history was rewritten), in the
-production image of DesktopOS `77c5a506` with 4 GB and 4 processors under
-Hypervisor.framework. 9,109 had the outcome the status files expect. The other,
-`regress/regress-rab-proto-oob`, makes a resizable ArrayBuffer of 4 GiB and one byte and shrinks
-it, and V8 zeroes the bytes it gives up with `memset` (`BackingStore::ResizeInPlace` in
-`src/objects/backing-store.cc`), writing every page. The OS ended `d8` for want of memory, as it
-did on 2026-10-28 after `d8` owned 954,144 pages (3.6 GiB); in a machine of 8 GB the test passed
-in 1.5 seconds. Linux with 4 GB and no swap would be expected to end it too, which was not tried.
+Not tried or not checked:
 
-`wasm/interrupt-worker-with-perf`, which runs with `--prof`, crashed on 2026-10-28, and once in
-eight runs of it alone on 2026-10-29 before DesktopOS `249fef1a`. Standalone `d8` logs every
-isolate to one `v8.log` (`is_standalone_d8_shell` turns `logfile_per_isolate` off), so the
-worker's isolate opened the file with `"w+"` while the main isolate's profiler was writing it. A
-`write()` racing that truncation died in the C library's `memcpy`, an OS bug `249fef1a` fixed
-([writes and durability](../../DesktopOS/services/files.md#writes-and-durability)).
-
-Three tests that timed out after 120 seconds with four running at once on 2026-10-28,
-`compiler/regress-turbolev-phi-unregistered`, `maglev/regress-526294991` and
-`regress/regress-1158124`, each took under 1.2 seconds, and so did every test that had taken more
-than 30 seconds then, with special flags or without, which suggests that run's machine stalled as
-a whole.
-The OS changes between the two runs include that fix and desktopfs committing only what changed
-(`5f17335f`, `7c636e38`); which of them removed the stalls was not isolated.
-
-A first run on 2026-10-29, in the production image of `249fef1a`, ended after about 3,500 tests
-when the kernel stopped with "Page fault at 0xfffffe8010404cb0 (translation fault at level 3,
-syndrome 96000047)", a write to an unmapped page of the kernel's pool, while `d8`s that tests
-expect to abort were ending. A production kernel printed no more than that until `77c5a506`, which
-has every build print the faulting instruction and stack pointer; the run above, which finished,
-was the only one since.
-
-On x86_64, on 2026-10-28, with `d8` built against the SDK of DesktopOS `d5a75f40` in its production
-images, the 9,128 tests, given the variables, took about 15 minutes under TCG, and 9,126 had the
-expected outcome. `regress/regress-rab-proto-oob` was ended for want of memory as on aarch64, and
-`maglev/regress-464612781` timed out after 300 seconds. The profiler test and the three that timed
-out on aarch64 passed. Once, after 8,750 tests, the kernel stopped
-with "Page fault at 0xfffffe802e3a0018 (error 2)" as an aborted `d8` was ending, which was a race
-in the kernel's slab allocator, fixed in DesktopOS `3a2ed3e6`; the 378 tests left ran again without
-it.
-
-The results below are from 2026-10-22, built against the x86_64 production SDK of DesktopOS
-`998be657` (staging recorded `810ef881-dirty`), and from the standalone V8 checkout, against
-DesktopOS `56c51312` on 2026-10-21 with 1 GB, with the JIT timing from the build before, against
-`40d2e6b5`.
-
-- `d8 -e 'print(6*7, version())'` printed `42 15.6.75.19`. V8 froze its flags after
-  initialization, as it does by default: `OS::SetDataReadOnly` makes their page of the image
-  read-only with `mprotect` and stops the shell if that fails.
-- WebAssembly's trap handler is on (`%IsWasmTrapHandlerEnabled()`) on x86_64: 1,000 loads past
-  the end of a one-page memory each trapped as `RuntimeError`, in 486 ms altogether, about half a
-  millisecond per fault. With `--no-wasm-trap-handler`, which checks bounds in code, the same
-  1,000 took 60 ms. Out-of-bounds accesses are rare; the handler saves the checks on the rest.
-
-Not working or not tried yet:
-
-- That a fault outside WebAssembly still crashes the shell, as the handler declining it should,
-  was not tried.
-- Whether the V8 sandbox got its full reservation, rather than falling back to a partially
-  reserved one, was not checked, and test262 has not been run. The stripped shell is 82 MB on
-  x86_64, where the standalone V8 checkout's was 46 MB; the difference has not been looked into.
+- that a fault outside WebAssembly still crashes the shell, as the handler declining it should;
+- whether the V8 sandbox gets its full reservation, rather than falling back to a partially reserved
+  one;
+- test262;
+- why the stripped shell is 82 MB on x86_64, where the standalone V8 checkout's was 46 MB.

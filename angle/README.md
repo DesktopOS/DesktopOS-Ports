@@ -45,53 +45,31 @@ cd /User/Apps/angle_end2end_tests
 
 `--bot-mode` runs the tests in batches in child processes, which ANGLE's runner starts with
 `posix_spawn`, and carries on past a batch that crashes. Without it every test runs in the one
-process. The configurations the tests run are ANGLE's Vulkan ones other than SwiftShader's;
-`--gtest_list_tests` lists 38,348 tests across them.
+process. The configurations the tests run are ANGLE's Vulkan ones other than SwiftShader's.
+ANGLE's runner stops starting tests after its hundredth failure and then writes no results file;
+`--max-failures=100000` lets a whole run finish.
 
-## Results
+## Known problems
 
-These ran on 2026-11-04 on aarch64, in the UTM machine (UTM 5.0.8, its QEMU `v10.0.12-utm` with
-MoltenVK 1.4.2) on an Apple M4 Mac, in the production images of DesktopOS `5e6c2bf34`, with the
-bundle built against the SDK of `bd4aca5d` (recorded as `bd4aca5d6215-dirty`). ANGLE's system
-information named an Apple GPU, which Venus reports from the host.
+Over Venus under UTM with MoltenVK on an Apple GPU:
 
-- **ES 2 and ES 3.** `./angle_end2end_tests --bot-mode --max-processes=2 --batch-size=64
-  --max-failures=100000 --gtest_filter='*/ES2_Vulkan:*/ES3_Vulkan'` ran all 5,907 tests it
-  selected in 14 minutes. Without `--max-failures`, ANGLE's runner stops starting tests after its
-  hundredth failure and writes no results file.
-- **ES 2:** of 1,860 tests, 1,367 passed, 260 were skipped by ANGLE, 192 failed, 38 crashed and 3
-  ran past ANGLE's 60-second limit (`MaxTextureSizeTest.RenderToTexture`,
-  `OcclusionQueriesTest.ExcessiveNumberOfQueries`, `Texture2DTest.ManySupersedingTextureUpdates`).
-- **ES 3 is not offered.** Of the 4,047 ES 3 tests, ANGLE skipped 43, and the other 4,004 failed
-  to make their context (`eglCreateContext` failed with `EGL_BAD_MATCH`) or their window
-  surface. ANGLE's Vulkan backend offers ES 3 only on a device that reports
-  `VK_EXT_provoking_vertex`'s `provokingVertexLast`, and the host's MoltenVK does not offer the
-  extension for the M4: on 2026-11-04 a program on the Mac, opening UTM 5.0.8's MoltenVK 1.4.2
-  directly, found it among the extensions MoltenVK lists for itself but not among the M4 device's,
-  with `MVK_CONFIG_USE_METAL_PRIVATE_API` set or not. UTM's KosmicKrisp offers it, with
-  `provokingVertexLast`, and with KosmicKrisp as the host's driver ANGLE offered ES 3 to Chromium
-  ([chromium](../chromium/README.md#results)).
-- **ES 2 failures.** 135 tests could not create a window surface with the EGL config they chose
-  (`eglCreateWindowSurface` failed with `EGL_BAD_MATCH`): among them the EGL config, sync,
-  context-sharing, print-info, GPU test config and renderer tests. 24 instanced draws of triangle
-  fans (`InstancingTest.*TriFan*`) drew wrong pixels; MoltenVK has no triangle fans, which ANGLE
-  emulates when the driver says so, and whether Venus passes that on has not been looked into. 23
-  multisampled render-to-texture tests (`MSRTTTest`) failed when ANGLE initialized an image's
-  memory (`VK_ERROR_FEATURE_NOT_PRESENT`). The other 10 got wrong values back: 4 state-change
-  tests, and 2 each of `QCOMTextureLodBiasTest`, `SimpleOperationTest` and `TimerQueriesTest`.
-- **Crashes.** 14 `DrawBuffersTest` tests, 11 GLSL tests that write `gl_FragData` or a
-  matrix-array varying, 7 `CopyTexImageTest` conversions, 2 `WebGLCompatibilityTest` draw-buffer
-  tests and 4 others crashed. The host's log shows MoltenVK failing to build 37 pipelines, 35 for
-  their fragment shader and 2 for their vertex shader, most often (30 times) because Metal refused
-  a fragment shader's outputs ("invalid return type ... for fragment function"). The host then
-  ends the test's Venus context and Venus in the guest aborts the process, as with
-  [Dawn's crashes](../dawn/README.md#results).
+- **ES 3 is not offered.** ANGLE's Vulkan backend offers ES 3 only on a device that reports
+  `VK_EXT_provoking_vertex`'s `provokingVertexLast`, and MoltenVK does not offer the extension for
+  the M4, so the ES 3 tests fail to make their context (`eglCreateContext` fails with
+  `EGL_BAD_MATCH`) or their window surface. UTM's KosmicKrisp offers it.
+- **Window surfaces.** Many tests cannot create a window surface with the EGL config they choose
+  (`eglCreateWindowSurface` fails with `EGL_BAD_MATCH`): among them the EGL config, sync,
+  context-sharing, print-info, GPU test config and renderer tests.
+- **Drawing.** Instanced draws of triangle fans (`InstancingTest.*TriFan*`) draw wrong pixels.
+  MoltenVK has no triangle fans, which ANGLE emulates when the driver says so; whether Venus passes
+  that on has not been looked into. Multisampled render-to-texture tests (`MSRTTTest`) fail when
+  ANGLE initializes an image's memory (`VK_ERROR_FEATURE_NOT_PRESENT`).
+- **Crashes.** MoltenVK fails to build some pipelines, most often because Metal refuses a fragment
+  shader's outputs ("invalid return type ... for fragment function"), as in `DrawBuffersTest` and
+  GLSL tests that write `gl_FragData`. The host then ends the test's Venus context and Venus in the
+  guest aborts the process, as with [Dawn's crashes](../dawn/README.md#known-problems).
 
-RADV on the laptop and x86_64 in the OS have not been tried.
-
-On 2026-11-05, `./ports.py build --all --arch all` built it for both architectures against SDKs
-exported from OS commit `7f48d7bd7` (recorded as `a8593a1af4d5-dirty`, the export of its tree before
-the commits), whose toolchain is LLVM 23.1.5 and Rust 1.99.1. It was not run against them.
+Not tried: RADV on the laptop, and x86_64 in the OS.
 
 ## How it is ported
 
