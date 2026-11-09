@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 11:05:43 -0500
+Subject: [PATCH 60/60] Name DesktopOS in a form that sites accept
+
+Google Search answers a User-Agent whose platform is a bare "(DesktopOS)"
+with a simplified results page. "X11; DesktopOS x86_64" gets the full page.
+navigator.platform and Sec-CH-UA-Platform were empty and "Unknown"; both now
+say DesktopOS.
+---
+ base/version_info/version_info.h                          | 2 ++
+ components/embedder_support/user_agent_utils.cc           | 8 +++++---
+ .../renderer/core/execution_context/navigator_base.cc     | 4 +++-
+ 3 files changed, 10 insertions(+), 4 deletions(-)
+
+diff --git a/base/version_info/version_info.h b/base/version_info/version_info.h
+index 3d83451f3a..e3a02117d3 100644
+--- a/base/version_info/version_info.h
++++ b/base/version_info/version_info.h
+@@ -82,6 +82,8 @@ constexpr std::string_view GetOSType() {
+   return "Solaris";
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "Fuchsia";
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return "DesktopOS";
+ #else
+   return "Unknown";
+ #endif
+diff --git a/components/embedder_support/user_agent_utils.cc b/components/embedder_support/user_agent_utils.cc
+index 3e9719e513..e29d77ff18 100644
+--- a/components/embedder_support/user_agent_utils.cc
++++ b/components/embedder_support/user_agent_utils.cc
+@@ -283,11 +283,11 @@ std::string GetUserAgentPlatform() {
+   return "";
+ #elif BUILDFLAG(IS_MAC)
+   return "Macintosh; ";
+-#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   return "X11; ";  // strange, but that's what Firefox uses
+ #elif BUILDFLAG(IS_ANDROID)
+   return "Linux; ";
+-#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++#elif BUILDFLAG(IS_FUCHSIA)
+   return "";
+ #elif BUILDFLAG(IS_IOS)
+   return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET
+@@ -324,7 +324,9 @@ std::string GetUnifiedPlatform() {
+ #elif BUILDFLAG(IS_FUCHSIA)
+   return "Fuchsia";
+ #elif BUILDFLAG(IS_DESKTOPOS)
+-  return "DesktopOS";
++  // Google Search serves a simplified results page to a bare "DesktopOS". As
++  // on Linux, the CPU is fixed so that it does not identify the machine.
++  return "X11; DesktopOS x86_64";
+ #elif BUILDFLAG(IS_LINUX)
+   return "X11; Linux x86_64";
+ #elif BUILDFLAG(IS_IOS)
+diff --git a/third_party/blink/renderer/core/execution_context/navigator_base.cc b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+index d0e3eebd1c..c01eb58590 100644
+--- a/third_party/blink/renderer/core/execution_context/navigator_base.cc
++++ b/third_party/blink/renderer/core/execution_context/navigator_base.cc
+@@ -45,8 +45,10 @@ String GetReducedNavigatorPlatform() {
+   return "MacIntel";
+ #elif BUILDFLAG(IS_WIN)
+   return "Win32";
+-#elif BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
++#elif BUILDFLAG(IS_FUCHSIA)
+   return "";
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return "DesktopOS";
+ #elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   return kLinuxX86_64;
+ #elif BUILDFLAG(IS_IOS)

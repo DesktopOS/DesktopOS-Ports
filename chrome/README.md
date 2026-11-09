@@ -366,6 +366,16 @@ x86_64's bundle from the same tree built and was not run. A bundle built before 
 on a DesktopOS with that commit, seconds after launch, in `Check failed: widget_destroying_handled_`
 (x86_64's on the laptop, 2026-11-09).
 
+The browser's User-Agent names the platform `X11; DesktopOS x86_64` on both architectures,
+`navigator.platform` is `DesktopOS` and the `Sec-CH-UA-Platform` client hint is `"DesktopOS"`. On
+2026-11-09, on aarch64 under Hypervisor.framework at 1280x800, in production images built from a
+DesktopOS working tree at `d7305c7e2` with uncommitted edits, with a bundle built against the SDK recorded as
+`4affb159f956-dirty`: one Google search (`python programming language`) got the full results page,
+with AI Overview, site icons and the Sign in button, and the User-Agent and `navigator.platform` read
+back from a page as above. With a platform of a bare `(DesktopOS)`, the same search in the same
+session got a simplified page of plain results without site icons. Other sites have not been compared.
+x86_64's bundle built and was not run.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
