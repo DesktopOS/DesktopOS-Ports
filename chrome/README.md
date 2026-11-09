@@ -355,6 +355,14 @@ fractional glyph advances in device pixels (`i` at 7pt 2.594, where the same bui
 gave 3.000), and its small text was evenly spaced. x86_64's bundle from the same tree, against
 `a711668e184d`, built and was not run.
 
+On 2026-11-09, on aarch64 under Hypervisor.framework driven by DesktopOS's `tools/drive.py` at
+1280x800, in production images built from a DesktopOS working tree at `459bdabc0` with uncommitted
+edits, with a bundle built against the SDK recorded as `4affb159f956-dirty`: opened from the launcher,
+the browser reached the New Tab page and stayed up for the 40 seconds watched, with the window titled.
+x86_64's bundle from the same tree built and was not run. A bundle built before `4affb159f` aborts
+on a DesktopOS with that commit, seconds after launch, in `Check failed: widget_destroying_handled_`
+(x86_64's on the laptop, 2026-11-09).
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
