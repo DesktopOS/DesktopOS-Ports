@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 7 Nov 2026 19:14:30 -0500
-Subject: [PATCH 57/60] Import GPU buffers into ANGLE in DesktopOS's Ozone
+Subject: [PATCH 57/62] Import GPU buffers into ANGLE in DesktopOS's Ozone
  platform
 
 A GPU buffer made elsewhere, such as a frame VA-API decodes into, comes

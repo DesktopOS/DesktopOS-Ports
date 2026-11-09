@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 13:48:07 -0500
+Subject: [PATCH 61/62] Give a DesktopOS submenu's pointer events to the popup
+ with capture
+
+A menu's first window holds capture for the whole menu, and Aura keeps
+capture per host. A pointer grab sends a submenu's events to that
+window on other platforms, but the compositor delivers them to the
+submenu's own window. There, a press made the submenu's widget take
+capture, the first window lost it and cancelled the menu, and the
+release that chooses an item never came, so a click on any submenu
+item only closed the menus. A popup's motion, buttons and scrolling now
+go to the popup of its chain that has capture, as Wayland's do to its
+grabber.
+---
+ .../platform/desktopos/desktopos_window.cc    | 48 ++++++++++++++++---
+ .../platform/desktopos/desktopos_window.h     |  7 +++
+ 2 files changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index d62d5a720a..b0936af10e 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -293,9 +293,10 @@ gfx::AcceleratedWidget NextWidget() {
+ }
+ 
+ // The window that has Chromium's capture, on the UI thread. The compositor
+-// sends a press's motion and release to the window it began in, so capture
+-// needs nothing from it; Aura releases its own capture only while the
+-// platform window reports having it.
++// sends a press's motion and release to the window it began in, so a window
++// needs nothing from it for its own presses; Aura releases its own capture
++// only while the platform window reports having it. A popup's pointer events
++// go to the popup of its chain that has capture (DispatchLocated).
+ DesktopOSWindow* g_capture = nullptr;
+ 
+ // Every window, by widget, on the UI thread.
+@@ -514,6 +515,39 @@ DesktopOSWindow* DesktopOSWindow::KeyTarget() {
+   return target;
+ }
+ 
++DesktopOSWindow* DesktopOSWindow::ChainRoot() {
++  DesktopOSWindow* window = this;
++  // Bounded by the number of windows, as a chain of owners is.
++  for (size_t steps = 0;
++       window->kind_ == Kind::kPopup && steps < Windows().size(); ++steps) {
++    DesktopOSWindow* owner = ForWidget(window->owner_);
++    if (!owner) {
++      break;
++    }
++    window = owner;
++  }
++  return window;
++}
++
++void DesktopOSWindow::DispatchLocated(LocatedEvent* event) {
++  // A menu's first window holds capture for the whole menu, and Aura keeps
++  // capture per host. A pointer grab sends a submenu's events to that window
++  // on other platforms; delivered to the submenu's own host, a press takes
++  // capture there, and the first window, losing it, cancels the menu before
++  // the release can choose an item.
++  if (kind_ == Kind::kPopup && g_capture && g_capture != this &&
++      g_capture->kind_ == Kind::kPopup &&
++      g_capture->ChainRoot() == ChainRoot()) {
++    const gfx::Vector2dF offset =
++        bounds_.origin() - g_capture->bounds_.origin();
++    event->set_location_f(event->location_f() + offset);
++    event->set_root_location_f(event->root_location_f() + offset);
++    g_capture->delegate_->DispatchEvent(event);
++    return;
++  }
++  delegate_->DispatchEvent(event);
++}
++
+ void DesktopOSWindow::UpdateActivation() {
+   // Only a top-level window is activated; a popup that owns a popup is not.
+   if (closed_ || kind_ != Kind::kTiled) {
+@@ -771,7 +805,7 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+       MouseEvent motion(buttons_ ? EventType::kMouseDragged
+                                  : EventType::kMouseMoved,
+                         pointer_, pointer_, now, modifiers_ | buttons_, 0);
+-      delegate_->DispatchEvent(&motion);
++      DispatchLocated(&motion);
+       break;
+     }
+     case desktop::window::Input::kEnter: {
+@@ -817,7 +851,7 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+       if (!pressed) {
+         buttons_ &= ~button;
+       }
+-      delegate_->DispatchEvent(&mouse);
++      DispatchLocated(&mouse);
+       break;
+     }
+     case desktop::window::Input::kScroll: {
+@@ -827,7 +861,7 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+           gfx::Vector2d(-event.scrollHorizontal, event.scrollVertical),
+           gfx::ToFlooredPoint(pointer_), gfx::ToFlooredPoint(pointer_), now,
+           modifiers_ | buttons_, 0);
+-      delegate_->DispatchEvent(&wheel);
++      DispatchLocated(&wheel);
+       break;
+     }
+     default:
+@@ -857,7 +891,7 @@ void DesktopOSWindow::ReleaseHeld() {
+       MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
+                          modifiers_ | buttons_, button);
+       buttons_ &= ~button;
+-      delegate_->DispatchEvent(&release);
++      DispatchLocated(&release);
+       if (!weak) {
+         return;
+       }
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 3e4c5bb042..ae5e4147b9 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -26,6 +26,8 @@
+ 
+ namespace ui {
+ 
++class LocatedEvent;
++
+ // A Chromium window as a DesktopOS window. A top-level window is tiled: the
+ // compositor places it, sizes it and draws its frame, so its bounds are its
+ // content's size at the origin, and Chromium draws no frame of its own. A
+@@ -144,6 +146,11 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   // and pastes on.
+   void DispatchEditRequest(DomCode code);
+   void DispatchPointer(const desktop::window::Event& event);
++  // The window at the top of this one's chain of owners.
++  DesktopOSWindow* ChainRoot();
++  // Gives a pointer event to this window's delegate, or if another popup of
++  // its chain has capture, to that popup's, at the same place on the screen.
++  void DispatchLocated(LocatedEvent* event);
+   // Releases held keys and buttons, as after lost input or focus.
+   void ReleaseHeld();
+   // A position in the window's logical units, in pixels.
