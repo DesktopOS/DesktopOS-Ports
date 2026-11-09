@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 14:10:12 -0500
+Subject: [PATCH 62/62] Give DesktopOS the extension features that Linux has
+
+Feature::GetCurrentPlatform() had no case for DesktopOS and answered
+UNSPECIFIED_PLATFORM, so every extension API feature limited to a list
+of platforms was unavailable. Among them are the private APIs that
+Chromium's own WebUI pages call: without chrome.autofillPrivate,
+Settings' lazy_load.js threw as it loaded and left everything in it
+undefined, such as the import dialog, and without
+chrome.bookmarkManagerPrivate the bookmark manager threw too. Their
+implementations were built. DesktopOS now counts as Linux here.
+
+With those pages loading, Settings' Autofill page asks for the prefs
+that settings_private lists for the desktop platforms, so DesktopOS is
+one of those too.
+---
+ chrome/browser/extensions/api/settings_private/prefs_util.cc | 2 +-
+ extensions/common/features/feature.cc                        | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/chrome/browser/extensions/api/settings_private/prefs_util.cc b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+index 618a67dabc..e81f5f4a30 100644
+--- a/chrome/browser/extensions/api/settings_private/prefs_util.cc
++++ b/chrome/browser/extensions/api/settings_private/prefs_util.cc
+@@ -243,7 +243,7 @@ const PrefsUtil::TypedPrefMap& PrefsUtil::GetAllowlistedKeys() {
+   (*s_allowlist)[autofill::prefs::kAutofillPaymentCardBenefits] =
+       settings_api::PrefType::kBoolean;
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+   (*s_allowlist)[autofill::prefs::kAutofillBnplEnabled] =
+       settings_api::PrefType::kBoolean;
+   (*s_allowlist)[autofill::prefs::kAutofillAtMemoryDoubleCtrlTriggerEnabled] =
+diff --git a/extensions/common/features/feature.cc b/extensions/common/features/feature.cc
+index d506fb6d19..85a246b507 100644
+--- a/extensions/common/features/feature.cc
++++ b/extensions/common/features/feature.cc
+@@ -21,7 +21,7 @@ namespace extensions {
+ Feature::Platform Feature::GetCurrentPlatform() {
+ #if BUILDFLAG(IS_CHROMEOS)
+   return CHROMEOS_PLATFORM;
+-#elif BUILDFLAG(IS_LINUX)
++#elif BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_DESKTOPOS)
+   return LINUX_PLATFORM;
+ #elif BUILDFLAG(IS_MAC)
+   return MACOSX_PLATFORM;

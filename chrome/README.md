@@ -376,6 +376,19 @@ back from a page as above. With a platform of a bare `(DesktopOS)`, the same sea
 session got a simplified page of plain results without site icons. Other sites have not been compared.
 x86_64's bundle built and was not run.
 
+Later on 2026-11-09, with `0061` and `0062`, on aarch64 under Hypervisor.framework driven by
+DesktopOS's `tools/drive.py` at 2000x1600 with a scale of 2, in production images built from a
+DesktopOS working tree at `791830594` with uncommitted edits, with a bundle built against the SDK
+recorded as `4affb159f956-dirty`, opened from the launcher. In the browser's menu, a click on "Open
+bookmarks manager" in the "Bookmarks and lists" submenu opened `chrome://bookmarks`, a click on
+"Name window…" in "More tools" showed its dialog, and a click on "Import bookmarks and settings…"
+opened `chrome://settings/importData` with the import dialog over it, offering a bookmarks HTML
+file; its Choose File button opened the OS's file dialog, which was cancelled, so importing a file
+has not been tried. Settings' Autofill page loaded, and the log had no error from a page's script.
+Before `0061`, a click on an item of any submenu closed the menus and did nothing else; before
+`0062`, the import dialog did not open and the log had errors from the bookmark manager's and
+Settings' scripts. x86_64's bundle built and was not run.
+
 ## How it is ported
 
 The patches are the chromium port's: those in [patches/src](../chromium/patches/src) from
@@ -419,8 +432,12 @@ where DesktopOS is like it and Linux where it is a Unix:
   go up its chain of owners to the first window that keeps its own, where Chromium looks for them,
   and the top-level window stays active while one of its popups has the focus. A press on the
   top-level window that dismisses its popups is dropped with its release; a press on a menu with
-  its submenu open reaches the menu, which closes the submenu itself. A window Chromium asks to be
-  translucent, such as a menu with rounded corners, is.
+  its submenu open reaches the menu, which closes the submenu itself. A menu's first window holds
+  Chromium's capture for the whole menu, so a popup's motion, buttons and scrolling go to the popup
+  of its chain that has capture, as a pointer grab sends them on other platforms. A window Chromium
+  asks to be translucent, such as a menu with rounded corners, is.
+- **Extension features.** Chromium's own pages reach the browser through private extension APIs,
+  several of which are limited to a list of platforms. DesktopOS counts as Linux for those lists.
 - **Drawing** is by Viz in the GPU process. The browser process opens every compositor window and
   gives the GPU process a channel of its own to each (`Window.connect`,
   [buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), wrapped in
