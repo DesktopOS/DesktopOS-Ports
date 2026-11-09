@@ -70,7 +70,7 @@ information named an Apple GPU, which Venus reports from the host.
   directly, found it among the extensions MoltenVK lists for itself but not among the M4 device's,
   with `MVK_CONFIG_USE_METAL_PRIVATE_API` set or not. UTM's KosmicKrisp offers it, with
   `provokingVertexLast`, and with KosmicKrisp as the host's driver ANGLE offered ES 3 to Chromium
-  ([chrome](../chrome/README.md#results)).
+  ([chromium](../chromium/README.md#results)).
 - **ES 2 failures.** 135 tests could not create a window surface with the EGL config they chose
   (`eglCreateWindowSurface` failed with `EGL_BAD_MATCH`): among them the EGL config, sync,
   context-sharing, print-info, GPU test config and renderer tests. 24 instanced draws of triangle

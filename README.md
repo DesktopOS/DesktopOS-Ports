@@ -12,8 +12,8 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | Port | Bundle | Upstream |
 |---|---|---|
 | [angle](angle/README.md) | `angle_end2end_tests` | [ANGLE](https://chromium.googlesource.com/angle/angle), from chromium's checkout |
-| [chrome](chrome/README.md) | `Chromium` | [Chromium](https://chromium.googlesource.com/chromium/src.git), from chromium's checkout |
-| [chromium](chromium/README.md) | `base_unittests` | [Chromium](https://chromium.googlesource.com/chromium/src.git), a [gclient checkout](#gclient-ports) |
+| [base_unittests](base_unittests/README.md) | `base_unittests` | [Chromium](https://chromium.googlesource.com/chromium/src.git), from chromium's checkout |
+| [chromium](chromium/README.md) | `Chromium` | [Chromium](https://chromium.googlesource.com/chromium/src.git), a [gclient checkout](#gclient-ports) |
 | [dawn](dawn/README.md) | `dawn_end2end_tests` | [Dawn](https://dawn.googlesource.com/dawn), from chromium's checkout |
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
@@ -197,8 +197,9 @@ A Rust port builds with cargo, through the SDK's `desktop-cargo`
 
 Chromium and V8 are checked out with gclient, which fetches a solution and the repositories its
 `DEPS` pins, and built with GN, so a port of either names a gclient solution instead of a
-submodule. [chromium](chromium/port.py) has the one checkout, and [chrome](chrome/port.py),
-[v8](v8/port.py), [angle](angle/port.py) and [dawn](dawn/port.py) build from it.
+submodule. [chromium](chromium/port.py) has the one checkout and builds the browser, and
+[base_unittests](base_unittests/port.py), [v8](v8/port.py), [angle](angle/port.py) and
+[dawn](dawn/port.py) build from it.
 
 - **The checkout.** `GCLIENT` in the recipe is the solution: `name`, `url`, the `revision` to pin,
   and optional `custom_deps` and `custom_vars`. `ports.py` writes it as `build/gclient/<port>/.gclient`
@@ -215,8 +216,8 @@ submodule. [chromium](chromium/port.py) has the one checkout, and [chrome](chrom
   their `condition`, such as one `DEPS` fetches only for Linux; `custom_deps` keeps the condition.
   A name `DEPS` does not have is an error.
 - **Sharing a checkout.** `CHECKOUT = "<port>"` in a recipe builds from another port's
-  checkout and patches instead of its own, as [chrome](chrome/port.py), [v8](v8/port.py),
-  [angle](angle/port.py) and [dawn](dawn/port.py) do from chromium's.
+  checkout and patches instead of its own, as [base_unittests](base_unittests/port.py),
+  [v8](v8/port.py), [angle](angle/port.py) and [dawn](dawn/port.py) do from chromium's.
   gclient and the build scripts come from depot_tools, which `ports.py` clones without history
   into `build/gclient/depot_tools` at `DEPOT_TOOLS_REVISION` and runs with self-updating and
   metrics off.
