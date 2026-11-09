@@ -19,7 +19,7 @@ def build(port):
             "is_debug": False,
             "is_component_build": False,
             "symbol_level": 1,
-            # Blink does not build for DesktopOS yet, so Mojo's tests leave out its variant of their bindings.
+            # Mojo's tests leave out the Blink variant of their bindings, so this build does not need Blink's WTF.
             "mojo_blink_bindings": False,
             # These compile code that must fail to compile, and expect the diagnostics worded as Chromium's own
             # clang words them, which the SDK's does not.

@@ -22,6 +22,7 @@ base_unittests/base_unittests      the program, stripped
 base_unittests/mojo_unittests      Mojo's tests, beside it
 base_unittests/test_child_process  a program base's tests launch
 base_unittests/Libraries/          shared libraries the tests link
+base_unittests/Licenses/           upstream's license
 base_unittests/lib*.so             libraries the tests load by path, beside the program
 base_unittests/icudtl.dat          ICU's data
 base_unittests/base, mojo, gen ... test data, at the paths the tests look for it

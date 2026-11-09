@@ -37,7 +37,7 @@ GN loads only `//chrome:chrome` and what it depends on (`labels` in [port.py](po
 is in `build/gclient/chromium/src/out/chromium-<arch>`, and it stages `out/<arch>/Chromium`:
 
 ```
-Chromium/Chromium                        the program, stripped (359 MB on aarch64, 400 MB on x86_64)
+Chromium/Chromium                        the program, stripped (367 MB on aarch64, 409 MB on x86_64, on 2026-11-09)
 Chromium/resources.pak                   the browser's resources
 Chromium/chrome_100_percent.pak          images at each scale
 Chromium/chrome_200_percent.pak
@@ -45,7 +45,8 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, the GPU, its secret, jit, Downloads
+Chromium/Icons.icons                     its icon, for the launcher and the window's caption
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
 
@@ -174,9 +175,8 @@ expect:
   (`platform_thread_desktopos.cc`). A process can lower its children's priority but not raise
   its own, so `RaiseProcessToHighPriority` does nothing.
 - **Left out:** the allocator shim (malloc stays the C library's), PartitionAlloc as malloc, the
-  signal-based stack copier the sampling profiler uses, crash keys (stubs, as on Fuchsia),
-  Perfetto's IPC, and Mojo's Blink bindings in the tests' build
-  (`mojo_blink_bindings`, a build argument the patches add).
+  signal-based stack copier the sampling profiler uses, crash keys (stubs, as on Fuchsia)
+  and Perfetto's IPC.
 
 `getppid` and the kernel's parent ID name the Loader, which builds every process, so
 `GetParentProcessId` reports the caller as a child's parent when it holds the child's process
@@ -269,8 +269,9 @@ Linux where it is a Unix:
   those into ANGLE as dma-bufs (`EGL_EXT_image_dma_buf_import`, `0057`), as one NV12 or P010 image
   that RADV samples through a YCbCr conversion, with the frame's own matrix: BT.709 too, which
   upstream passes as BT.601 to match ChromeOS's display overlays. ANGLE imports P010 through
-  [its](patches/src/third_party/angle) `0004`. Nothing makes the compositor's reads of a frame wait for its decode, as the fences on a
-  dma-buf do on Linux, so the decoder waits for each frame (`vaSyncSurface`) before it goes out.
+  [its `0004`](patches/src/third_party/angle). Nothing makes the compositor's reads of a frame wait
+  for its decode, as the fences on a dma-buf do on Linux, so the decoder waits for each frame
+  (`vaSyncSurface`) before it goes out.
   Where the display cannot be made, as under QEMU and UTM and on aarch64, which has no VA-API
   driver, FFmpeg decodes in software. Encoding through VA-API is off by default, behind
   `AcceleratedVideoEncoder`, as on Linux.
@@ -449,9 +450,9 @@ checked in a running browser.
   [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
   nothing asks for yet.
 - **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). Compositing
-  top-level windows and popups and rasterizing on the GPU have run on the laptop; translucent
-  windows clear around their content there has not been seen.
-  WebGPU is not built. The GPU needs a Vulkan device on
+  top-level windows and popups and rasterizing on the GPU have run on the laptop, though no run
+  there has recorded that translucent windows clear around their content. WebGPU is not built. The
+  GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
   MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
@@ -475,8 +476,10 @@ checked in a running browser.
   than the window is cut off at the window's bottom with a scroll arrow. Menus have no outline, so a
   white menu over a white page shows only its items. A popup shown again shows what it last drew
   until it draws again, which can be its old contents for a frame.
-- **Video decoding on the GPU** has frozen on the first frame of HEVC clips in some launches, for
-  reasons not yet found ([results](#results)). Each frame is waited for on the
+- **Video decoding on the GPU** stayed on the first frame of an HEVC clip in two launches on
+  2026-11-08 ([results](#results)). The one captured followed a suspend, and the HDA driver's loss
+  of sound across a suspend, fixed in DesktopOS `e18a1d9e7`, stops a video the same way; whether a
+  stream was playing at that suspend was not recorded, so the cause is not confirmed. Each frame is waited for on the
   processor before it goes out, which holds the decoder's thread while the engine decodes. A frame
   made elsewhere cannot be given to the decoder or its image processor: Chromium sizes a dma-buf
   with `lseek`, which a libgpu descriptor refuses. So VA-API cannot convert a format the compositor
@@ -505,11 +508,14 @@ checked in a running browser.
 - **Stores made just before a stop.** Twice of three times, an IndexedDB store the browser made 45
   to 50 seconds before the machine was stopped by cutting its power came back empty, its LevelDB
   files gone but for `LOG` and `LOCK` ([results](#results)). The cause, in the browser's writes or
-  the OS's file system, is not known.
+  the OS's file system, is not known; 37 more cuts the same day, on DesktopOS `3a2ed3e6`, lost
+  nothing.
 - **Google services.** The build has no Google API keys, so sync, translation, safe browsing's
   lookups and the other services that need them are off, and an infobar says so.
 
 ## Results
+
+These are in date order, so the last says which OS commit the browser last built and ran against.
 
 On 2026-10-27, on aarch64 (built against the SDK of DesktopOS `ea509f64`) and on x86_64 (built
 against the SDK of `f1f9248f`, run under QEMU's TCG with the build's Haswell CPU), the browser
@@ -523,7 +529,7 @@ Apple silicon Mac with 4 GB and 4 processors and no window, driven through QMP, 
 images of DesktopOS `9a7409f2` and later `d5a75f40`. The first pass ran the bundle built on
 2026-10-27; the second, a bundle built against the SDK of `9a7409f2` (recorded as `b4d4e786-dirty`,
 the export of its tree before the commit) with the storage, file dialog and downloads changes
-described above, on a fresh data volume.
+the list below describes, on a fresh data volume.
 
 - **Clicks and keys.** Clicks reached the page (a link on `example.com` loaded IANA's page) and the
   browser's own UI: the omnibox, back, a tab, the app menu, a bubble's close button, the sad
@@ -584,7 +590,8 @@ browser started in a Terminal, with no window, driven by DesktopOS's `tools/driv
 on aarch64 under Hypervisor.framework, and on x86_64 under TCG. The production images were
 DesktopOS `5fe16281`, with another piece of work's uncommitted changes to the key service in its
 tree; the bundles were built against the SDK of that tree (recorded as `5fe16281e812-dirty`) with
-the network-type and camera changes above. Both pages drew in full: Apple's page its banner, and
+`0037` and `0038`, which report the connection's type as unknown and list no cameras. Both pages
+drew in full: Apple's page its banner, and
 Maps its map, search box and location button. Maps showed no "No internet" banner, and the log had
 no message from the quota manager or the video capture service. On x86_64 the log has "Slow
 network is detected", Blink's notice that it shows fallback fonts while web fonts load, for
@@ -736,9 +743,9 @@ on the GPU. Menus opened and drew, but the space around the app menu's rounded
 corners was blue. Views makes a window's compositor clear to transparent only when its platform
 window says its contents should be, which DesktopOS's did not, so a translucent menu cleared to
 the frame's color, and Viz on the GPU, with debug checks on, first cleared its root pass to blue to
-show what it had not drawn. With the platform window saying so (Ports `0054` in
+show what it had not drawn. With the platform window saying so (`0054` in
 [patches/src](patches/src)), the app menu over a black page on aarch64, in software,
-showed black around its corners; the x86_64 build with it has not run on the laptop.
+showed black around its corners. No run on the laptop has recorded those corners since.
 
 Later on 2026-11-04 a browser window hidden in a stack was tried on aarch64, the same way, in the
 production images of DesktopOS `bf679fc4d` with a bundle built against the export of its tree
@@ -865,8 +872,8 @@ The port was planned in six milestones on 2026-10-21. Where each stands:
 | 2. Runtime primitives | V8's JIT and WebAssembly; memory protection, aligned reservations, threads, timers, nonblocking streams, child exit and IPC | `d8`'s JIT compiles and runs code on both, WebAssembly traps out-of-bounds loads (through the trap handler on x86_64, by checks in code on aarch64), and mjsunit passes but for the tests [v8](../v8/README.md#what-was-tried) names. Whether the V8 sandbox gets its full reservation has not been checked, and test262 has not been run |
 | 3. base and Mojo | `base_unittests` and `mojo_unittests`, with handles passed at launch | Done on both ([base_unittests](../base_unittests/README.md#results)) |
 | 4. The content layer | A page rendered in a native window, with input, resizing and multiple processes; shared buffers released, and crashed children cleaned up | Done on aarch64: pages render and take clicks and keys, the window resizes, each site has a renderer, and closing a tab or killing or crashing a renderer gives its memory back and lets the tab reload ([results](#results)) |
-| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [limitations](#limitations) name |
-| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([results](#results)). Viz runs in a GPU process of its own, and composites, rasterizes and draws WebGL on the laptop's GPU through ANGLE's Vulkan backend ([GPU](#4-the-gpu-process-and-acceleration)). The rest not started |
+| 5. A usable browser | `//chrome:chrome` with HTTPS, persistent storage, confined renderers and desktop integration; a profile survives a restart; a compromised child is denied | Builds and runs on both with the optional features off but for the patented codecs: tabs, windows, menus, settings, history, bookmarks, downloads, local storage and IndexedDB, and a profile that lasts from one boot to the next, whose SQLite databases came through three power cuts intact. The clipboard, file dialogs, opening downloads and links in other programs, and crash reports go through the OS. No sandbox, and not the rest of the integration the [limitations](#limitations) name |
+| 6. Expand and maintain | Acceleration, media, accessibility, [Electron](#electron-on-top), release updates | Pages play sound through the OS's audio service ([results](#results)). Viz runs in a GPU process of its own, and composites, rasterizes and draws WebGL on the laptop's GPU through ANGLE's Vulkan backend ([GPU](#4-the-gpu-process-and-acceleration)). Video plays, in software through FFmpeg and on the laptop's GPU through VA-API ([media](#5-media-and-the-rest)). The port has moved to a new release once ([staying current](#staying-current)). Accessibility and Electron are not started |
 
 ## Next steps
 
@@ -880,7 +887,8 @@ left these, which come before the rest:
 - **A store made just before a power cut.** Twice of three times, an IndexedDB store the browser
   made 45 to 50 seconds before QEMU was quit came back with only LevelDB's `LOG` and `LOCK`, while
   the volume checked sound and stores made earlier kept nearly everything. A shell loop making,
-  writing, renaming and removing files in a new directory the same way kept them all, once. What
+  writing, renaming and removing files in a new directory the same way kept them all, once, and 37
+  more cuts of the browser the same day, on DesktopOS `3a2ed3e6`, lost nothing. What
   differs is that the browser makes the store's files for the storage service and passes their
   descriptors to it; whether the names are lost in the browser's writes or in the file system is
   the question.
@@ -959,14 +967,11 @@ Then:
 - a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
   KosmicKrisp offers it, but UTM's renderer could not make the memory ANGLE maps
   ([results](#results));
-- compositing and rasterization on the GPU, which Viz does over ANGLE for top-level windows and
-  popups, presenting through `VK_DESKTOP_window_surface`
-  ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), and which
-  composite and rasterize top-level windows and popups on the laptop
-  ([results](#results)), though translucent popups' clear corners there have
-  not been seen yet. The OS offers window
-  surfaces only where the compositor composes on the AMD GPU, so under QEMU and UTM Viz goes on
-  compositing in software, and tooltips composite in software everywhere, as on every platform;
+- checking on the laptop that translucent popups clear around their corners, which no run there
+  has recorded ([results](#results)). The OS offers window surfaces only where the compositor
+  composes on the AMD GPU
+  ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), so under
+  QEMU and UTM Viz goes on compositing in software;
 - Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
   its Vulkan backend with its end-to-end tests, of which 9,536 of 10,291 passed over Venus under
   UTM on 2026-11-04 and 558 were skipped ([Dawn's results](../dawn/README.md#results)). RADV has
@@ -977,8 +982,8 @@ Then:
 
 Video playback: FFmpeg decodes VP9, H.264 and AAC, and plays them
 ([results](#results)); H.264, HEVC and VP9 decode on the laptop's GPU through
-VA-API ([how it is ported](#how-it-is-ported)), and HEVC has sometimes frozen on its first
-frame ([results](#results)). Capture once the OS records sound and has cameras, with
+VA-API ([how it is ported](#how-it-is-ported)), and HEVC froze on its first frame in two launches on
+2026-11-08 ([limitations](#limitations)). Capture once the OS records sound and has cameras, with
 permission prompts. Then accessibility, printing and PDF (built off now), and the locales other
 than American English (118 MB, built but not staged).
 
@@ -986,7 +991,7 @@ than American English (118 MB, built but not staged).
 
 Chromium's stable releases carry its security fixes, so the port has to follow them. Moving to a
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
-onto it (72, in 12 repositories), the standard library's rules regenerated with
+onto it (80 on 2026-11-09, in 13 repositories), the standard library's rules regenerated with
 [std_rules.py](std_rules.py), and both architectures built again. A patch that no longer applies
 is fixed in the checkout with `./ports.py edit chromium` and written back with
 `./ports.py save chromium`. On 2026-11-06 the port moved from 156.0.8078.47 to 156.0.8078.88,
@@ -997,12 +1002,13 @@ release needs.
 Builds set the pace. How long a full build of the browser takes on the 16 GB Mac mini has not been
 recorded; measure it on each architecture, and what an SDK export and a release update each
 rebuild. The move to 156.0.8078.88 rebuilt `chrome` for aarch64 in 11,410 s (about 3 h 10 min) on
-2026-11-06, with other builds running on the machine. In one rebuild after a clean build, ccache missed nearly every compile, for a reason not
-found.
+2026-11-06, with other builds running on the machine. In one rebuild after a clean build, ccache
+missed nearly every compile, for a reason not found.
 
 Measure, once the browser is in daily use: cold start, resident memory per process, idle
 processor time, input and frame latency, and IPC load ([tracing](../../DesktopOS/library/trace.md)).
-QEMU runs get 1,024 MB unless `tools/run.py --memory` asks for more; the browser's runs used 4 GB.
+QEMU runs get the build's `qemu_memory`, 2,048 MB by default, unless `tools/run.py --memory` asks
+for more; the browser's runs used 4 GB.
 
 ### Electron on top
 
