@@ -394,6 +394,8 @@ Linux where it is a Unix:
   offered where VA-API decodes it ([video decoding](#how-it-is-ported)), and not elsewhere.
 - **Cameras.** There are none: the video capture service lists no devices and opens none, since
   DesktopOS has no camera driver.
+- **HID devices.** There are none: WebHID's service lists no devices and opens none, since
+  DesktopOS gives programs no HID devices to open.
 - **Memory.** Every process allocates its shared memory itself, whatever its sandbox, rather than
   through Mojo's broker. ArrayBuffers live in a PartitionAlloc pool inside V8's sandbox, which
   PartitionAlloc commits and frees with `mprotect`, `madvise` and `mmap`; V8 lends each reservation

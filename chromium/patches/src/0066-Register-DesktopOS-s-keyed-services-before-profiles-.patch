@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 21:13:05 -0500
+Subject: [PATCH 66/67] Register DesktopOS's keyed services before profiles
+ start
+
+Five keyed service factories that DesktopOS builds and uses were
+registered only on the platforms that list them, so DesktopOS created
+each one on first use, after registration had closed, and the browser
+stopped on dependency_manager.cc's DCHECK. Copying text in a page did
+it through CrossTabCopyPasteTrackerFactory. DesktopOS now registers
+CrossTabCopyPasteTrackerFactory, CollaborationMessagingObserverFactory,
+ContextualCueingServiceFactory, UserPermissionServiceFactory and
+DesktopProfileSessionDurationsServiceFactory with the others.
+---
+ .../chrome_browser_main_extra_parts_profiles.cc  | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
+index 352402767d..7d8430c6ff 100644
+--- a/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
++++ b/chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.cc
+@@ -494,6 +494,10 @@
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN)
+ #include "chrome/browser/enterprise/network_header_injection/http_header_injection_service_factory.h"  // nogncheck
++#endif
++
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
++    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_DESKTOPOS)
+ #include "chrome/browser/ui/tabs/saved_tab_groups/collaboration_messaging_observer_factory.h"
+ #endif
+ 
+@@ -802,7 +806,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+   autofill::AutofillOfferManagerFactory::GetInstance();
+   autofill::AutofillOptimizationGuideDeciderFactory::GetInstance();
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOPOS)
+   autofill::CrossTabCopyPasteTrackerFactory::GetInstance();
+ #endif
+   autofill::EntitySuppressionManagerFactory::GetInstance();
+@@ -904,7 +908,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+   collaboration::comments::CommentsServiceFactory::GetInstance();
+   collaboration::messaging::MessagingBackendServiceFactory::GetInstance();
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+-    BUILDFLAG(IS_WIN)
++    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_DESKTOPOS)
+   tab_groups::CollaborationMessagingObserverFactory::GetInstance();
+ #endif
+   commerce::ShoppingServiceFactory::GetInstance();
+@@ -917,7 +921,8 @@ void ChromeBrowserMainExtraPartsProfiles::
+   contextual_tasks::ContextualTasksUiServiceFactory::GetInstance();
+ 
+   ContentIndexProviderFactory::GetInstance();
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   glic::ContextualCueingServiceFactory::GetInstance();
+ #endif
+   ContextualSearchServiceFactory::GetInstance();
+@@ -1019,7 +1024,7 @@ void ChromeBrowserMainExtraPartsProfiles::
+   enterprise_reporting::LegacyTechServiceFactory::GetInstance();
+   enterprise_reporting::SaasUsageReportingControllerFactory::GetInstance();
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+-    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_DESKTOPOS)
+   enterprise_signals::UserPermissionServiceFactory::GetInstance();
+ #endif
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+@@ -1166,7 +1171,8 @@ void ChromeBrowserMainExtraPartsProfiles::
+ #if BUILDFLAG(IS_ANDROID)
+   MerchantViewerDataManagerFactory::GetInstance();
+ #endif
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   metrics::DesktopProfileSessionDurationsServiceFactory::GetInstance();
+ #endif
+   private_insights::PrivateInsightsServiceFactory::GetInstance();

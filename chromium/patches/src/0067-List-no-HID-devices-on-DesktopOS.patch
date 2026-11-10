@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 21:14:46 -0500
+Subject: [PATCH 67/67] List no HID devices on DesktopOS
+
+DesktopOS had no HID service, so HidService::Create returned null and
+the browser stopped on HidManagerImpl's DCHECK when anything first
+asked the device service for its HID manager, as a page using WebHID
+does. A service that lists no devices and opens none takes its place,
+since DesktopOS gives programs no HID devices to open.
+---
+ services/device/hid/hid_service.cc | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/services/device/hid/hid_service.cc b/services/device/hid/hid_service.cc
+index 7f37eeded0..f4a86e39de 100644
+--- a/services/device/hid/hid_service.cc
++++ b/services/device/hid/hid_service.cc
+@@ -36,6 +36,29 @@ namespace device {
+ 
+ namespace {
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS gives programs no HID devices to open, so its service lists none
++// and opens none, and pages using WebHID are told there are none.
++class HidServiceDesktopOS : public HidService {
++ public:
++  HidServiceDesktopOS() { FirstEnumerationComplete(); }
++
++  void Connect(const std::string& device_guid,
++               bool allow_protected_reports,
++               bool allow_fido_reports,
++               ConnectCallback callback) override {
++    std::move(callback).Run(nullptr);
++  }
++
++ private:
++  base::WeakPtr<HidService> GetWeakPtr() override {
++    return weak_factory_.GetWeakPtr();
++  }
++
++  base::WeakPtrFactory<HidServiceDesktopOS> weak_factory_{this};
++};
++#endif
++
+ // Formats the platform device IDs in `platform_device_id_map` into a
+ // comma-separated list for logging. The report IDs are not logged.
+ std::string PlatformDeviceIdsToString(
+@@ -80,6 +103,8 @@ std::unique_ptr<HidService> HidService::Create() {
+   return std::make_unique<HidServiceFuchsia>();
+ #elif BUILDFLAG(IS_ANDROID)
+   return std::make_unique<HidServiceAndroid>();
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return std::make_unique<HidServiceDesktopOS>();
+ #else
+   return nullptr;
+ #endif
