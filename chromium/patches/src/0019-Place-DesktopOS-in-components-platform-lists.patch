@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:45:23 -0400
-Subject: [PATCH 19/67] Place DesktopOS in components' platform lists
+Subject: [PATCH 19/68] Place DesktopOS in components' platform lists
 
 Where a component picks its behavior by platform, DesktopOS takes the
 Linux desktop's: policies, flags, website settings, variations,

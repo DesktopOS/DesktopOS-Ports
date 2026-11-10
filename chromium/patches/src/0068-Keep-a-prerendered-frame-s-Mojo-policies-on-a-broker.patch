@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Tue, 10 Nov 2026 08:16:48 -0500
+Subject: [PATCH 68/68] Keep a prerendered frame's Mojo policies on a broker
+ made during activation
+
+With LazyBrowserInterfaceBroker, a commit replaces the frame's broker, and
+CreateBrokerHolder() puts the new one under binder policies only while the
+frame tree is prerendering. A document that commits after activation began
+and before RendererDidActivateForPrerendering() got a broker without
+policies, while the frame kept its applier: releasing the policies then
+failed DCHECK(policy_applier_) in BrowserInterfaceBrokerImpl, which a
+DesktopOS build has on, and the binders the applier deferred still pointed
+at the replaced broker.
+
+The new broker is now put under the applier, and the deferred binders are
+dropped, as they are for a prerendering page's new document.
+---
+ .../browser/renderer_host/render_frame_host_impl.cc   | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
+index 410948963a..8f42434563 100644
+--- a/content/browser/renderer_host/render_frame_host_impl.cc
++++ b/content/browser/renderer_host/render_frame_host_impl.cc
+@@ -13944,6 +13944,17 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
+             base::Unretained(this)));
+     broker_holder_->broker().ApplyMojoBinderPolicies(
+         mojo_binder_policy_applier_.get());
++  } else if (mojo_binder_policy_applier_) {
++    // A document committed after prerender activation began and before
++    // RendererDidActivateForPrerendering(), which releases the applier from
++    // the broker it expects to find under it. The broker this replaces is
++    // gone, and the binders the applier deferred for it would run on it, so
++    // they are dropped, as BindBrowserInterfaceBrokerReceiver() drops them for
++    // a prerendering page's new document, and the new broker is put under the
++    // applier instead.
++    mojo_binder_policy_applier_->DropDeferredBinders();
++    broker_holder_->broker().ApplyMojoBinderPolicies(
++        mojo_binder_policy_applier_.get());
+   }
+ }
+ 
