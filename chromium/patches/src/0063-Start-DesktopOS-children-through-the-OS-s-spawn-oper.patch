@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 19:15:36 -0500
+Subject: [PATCH 63/65] Start DesktopOS children through the OS's spawn
+ operations
+
+posix_spawn cannot ask for a restricted launch, so base::LaunchProcess
+goes through the same spawn operations it does. LaunchOptions gains a
+Restriction, what the child may do instead of what its manifest
+declares: the services it keeps, those it has only if the browser does,
+whether it may make executable memory, and its file view.
+---
+ base/process/launch.cc           |  11 +++
+ base/process/launch.h            |  33 +++++++
+ base/process/launch_desktopos.cc | 153 ++++++++++++++++---------------
+ 3 files changed, 125 insertions(+), 72 deletions(-)
+
+diff --git a/base/process/launch.cc b/base/process/launch.cc
+index 4d2282203a..fcd882302f 100644
+--- a/base/process/launch.cc
++++ b/base/process/launch.cc
+@@ -18,6 +18,17 @@ LaunchOptions::LaunchOptions(const LaunchOptions& other) = default;
+ 
+ LaunchOptions::~LaunchOptions() = default;
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++LaunchOptions::Restriction::Restriction() = default;
++
++LaunchOptions::Restriction::Restriction(const Restriction& other) = default;
++
++LaunchOptions::Restriction& LaunchOptions::Restriction::operator=(
++    const Restriction& other) = default;
++
++LaunchOptions::Restriction::~Restriction() = default;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
++
+ LaunchOptions LaunchOptionsForTest() {
+   LaunchOptions options;
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+diff --git a/base/process/launch.h b/base/process/launch.h
+index 6b5c240b2d..88fea78b53 100644
+--- a/base/process/launch.h
++++ b/base/process/launch.h
+@@ -10,6 +10,7 @@
+ #include <limits.h>
+ #include <stddef.h>
+ 
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -229,6 +230,38 @@ struct BASE_EXPORT LaunchOptions {
+   FileHandleMappingVector fds_to_remap;
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // One subtree of a restricted child's file view, and whether what is below
++  // it may be changed.
++  struct FileGrant {
++    FilePath path;
++    bool write = false;
++  };
++
++  // What the child may do instead of what its manifest declares: the OS's
++  // restricted launch (library/loader.md#restricted-launch in its checkout).
++  // `uses` are entries as a manifest writes them, naming the baseline services
++  // it keeps. `jit` lets it make executable memory. `files` is its file view,
++  // the subtrees of the namespace it sees. The launch fails if the restriction
++  // asks for more than the child or this process has, but for `optional`
++  // entries, which the child simply goes without.
++  struct Restriction {
++    Restriction();
++    Restriction(const Restriction&);
++    Restriction& operator=(const Restriction&);
++    ~Restriction();
++
++    std::vector<std::string> uses;
++    std::vector<std::string> optional;
++    bool jit = false;
++    std::vector<FileGrant> files;
++  };
++
++  // Set to launch a restricted child. Absent, the child has its manifest's
++  // permissions, bounded by this process's.
++  std::optional<Restriction> restriction;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
++
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
+   // Set/unset environment variables. These are applied on top of the parent
+   // process environment.  Empty (the default) means to inherit the same
+diff --git a/base/process/launch_desktopos.cc b/base/process/launch_desktopos.cc
+index beb8b959c2..66b8e37af7 100644
+--- a/base/process/launch_desktopos.cc
++++ b/base/process/launch_desktopos.cc
+@@ -2,10 +2,10 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <base/spawn.h>
+ #include <fcntl.h>
+ #include <limits.h>
+ #include <pthread.h>
+-#include <spawn.h>
+ #include <string.h>
+ #include <sys/wait.h>
+ #include <unistd.h>
+@@ -24,11 +24,13 @@
+ 
+ // DesktopOS has no fork or exec: a process is built by the Loader from a
+ // program, its arguments and environment, three streams and the handles it is
+-// given. posix_spawn() is that launch, so this follows launch_mac.cc. A
+-// descriptor reaches the child only if fds_to_remap places it: onto standard
+-// input, output or error, any descriptor, which becomes that stream; above them,
+-// a local socket or a handle descriptor, which travels as a handle (see the OS
+-// checkout's services/local-sockets.md).
++// given. This starts one through the OS's spawn operations (<base/spawn.h>),
++// which posix_spawn() goes through too, since posix_spawn() cannot ask for a
++// restricted launch. A descriptor reaches the child only if fds_to_remap places
++// it: onto standard input, output or error, any descriptor, which becomes that
++// stream; above them, a local socket, a handle descriptor or a regular file,
++// which travels as a handle (see the OS checkout's
++// services/local-sockets.md#what-can-be-passed).
+ 
+ namespace base {
+ 
+@@ -39,41 +41,6 @@ void CheckPThreadStackMinIsSafe() {
+ 
+ namespace {
+ 
+-// posix_spawn's functions return an errno value rather than setting errno.
+-#define DPSXCHECK(expr)                                              \
+-  do {                                                               \
+-    int rv = (expr);                                                 \
+-    DCHECK_EQ(rv, 0) << #expr << ": -" << rv << " " << strerror(rv); \
+-  } while (0)
+-
+-class PosixSpawnFileActions {
+- public:
+-  PosixSpawnFileActions() {
+-    DPSXCHECK(posix_spawn_file_actions_init(&file_actions_));
+-  }
+-
+-  PosixSpawnFileActions(const PosixSpawnFileActions&) = delete;
+-  PosixSpawnFileActions& operator=(const PosixSpawnFileActions&) = delete;
+-
+-  ~PosixSpawnFileActions() {
+-    DPSXCHECK(posix_spawn_file_actions_destroy(&file_actions_));
+-  }
+-
+-  void Dup2(int filedes, int newfiledes) {
+-    DPSXCHECK(
+-        posix_spawn_file_actions_adddup2(&file_actions_, filedes, newfiledes));
+-  }
+-
+-  void Chdir(const char* path) {
+-    DPSXCHECK(posix_spawn_file_actions_addchdir(&file_actions_, path));
+-  }
+-
+-  const posix_spawn_file_actions_t* get() const { return &file_actions_; }
+-
+- private:
+-  posix_spawn_file_actions_t file_actions_;
+-};
+-
+ struct GetAppOutputOptions {
+   // Whether to pipe stderr to stdout in |output|.
+   bool include_stderr = false;
+@@ -152,16 +119,25 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+                       const LaunchOptions& options) {
+   TRACE_EVENT0("base", "LaunchProcess");
+ 
+-  PosixSpawnFileActions file_actions;
++  desktop::base::SpawnRequest request;
+ 
+-  // Standard input is /dev/null unless fds_to_remap gives the child one, as on
+-  // other systems; standard output and error are this process's by default.
++  // A stream fds_to_remap does not place is passed on by -1, as is one placed
++  // on itself; every other placement is the parent's descriptor. Standard input
++  // is /dev/null unless fds_to_remap gives the child one, as on other systems.
+   bool null_stdin = true;
+-  for (const auto& dup2_pair : options.fds_to_remap) {
+-    if (dup2_pair.second == STDIN_FILENO) {
++  std::vector<desktop::base::SpawnDescriptor> descriptors;
++  for (const auto& [from, to] : options.fds_to_remap) {
++    if (to > STDERR_FILENO) {
++      descriptors.push_back({from, to});
++      continue;
++    }
++    int& stream = (to == STDIN_FILENO)    ? request.input
++                  : (to == STDOUT_FILENO) ? request.output
++                                          : request.error;
++    stream = (from == to) ? -1 : from;
++    if (to == STDIN_FILENO) {
+       null_stdin = false;
+     }
+-    file_actions.Dup2(dup2_pair.first, dup2_pair.second);
+   }
+ 
+   ScopedFD dev_null;
+@@ -171,19 +147,18 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+       DPLOG(ERROR) << "open /dev/null";
+       return Process();
+     }
+-    file_actions.Dup2(dev_null.get(), STDIN_FILENO);
++    request.input = dev_null.get();
+   }
++  request.descriptors = descriptors.data();
++  request.descriptorCount = descriptors.size();
+ 
+-  if (!options.current_directory.empty()) {
+-    file_actions.Chdir(options.current_directory.value().c_str());
+-  }
+-
+-  std::vector<char*> argv_cstr;
+-  argv_cstr.reserve(argv.size() + 1);
++  std::vector<const char*> argv_cstr;
++  argv_cstr.reserve(argv.size());
+   for (const auto& arg : argv) {
+-    argv_cstr.push_back(const_cast<char*>(arg.c_str()));
++    argv_cstr.push_back(arg.c_str());
+   }
+-  argv_cstr.push_back(nullptr);
++  request.arguments = argv_cstr.data();
++  request.argumentCount = argv_cstr.size();
+ 
+   base::span<const char* const> new_environ;
+   if (!options.clear_environment) {
+@@ -196,27 +171,61 @@ Process LaunchProcess(const std::vector<std::string>& argv,
+     // null-terminated, which internal::GetEnvironment() promises.
+     owned_environ = UNSAFE_BUFFERS(
+         internal::AlterEnvironment(new_environ, options.environment));
++    // The array ends with a null, which a request does not count; the strings
++    // are stored after it, so the array's size says nothing.
++    size_t count = 0;
++    while (owned_environ[count]) {
++      ++count;
++    }
++    new_environ = UNSAFE_BUFFERS(base::span<const char* const>(
++        const_cast<const char* const*>(owned_environ.data()), count));
++  }
++  request.environment = new_environ.data();
++  request.environmentCount = new_environ.size();
++
++  request.name = !options.real_path.empty() ? options.real_path.value().c_str()
++                                            : argv_cstr[0];
++  if (!options.current_directory.empty()) {
++    request.directory = options.current_directory.value().c_str();
++  }
++
++  desktop::base::SpawnRestriction restriction;
++  std::vector<const char*> uses;
++  std::vector<const char*> optional;
++  std::vector<desktop::base::SpawnFileGrant> grants;
++  if (options.restriction) {
++    for (const auto& use : options.restriction->uses) {
++      uses.push_back(use.c_str());
++    }
++    for (const auto& use : options.restriction->optional) {
++      optional.push_back(use.c_str());
++    }
++    for (const auto& grant : options.restriction->files) {
++      grants.push_back({grant.path.value().c_str(), grant.write});
++    }
++    restriction.uses = uses.data();
++    restriction.useCount = uses.size();
++    restriction.optional = optional.data();
++    restriction.optionalCount = optional.size();
++    restriction.jit = options.restriction->jit;
++    restriction.view = true;
++    restriction.files = grants.data();
++    restriction.fileCount = grants.size();
++    request.restriction = &restriction;
+   }
+ 
+-  const char* executable_path = !options.real_path.empty()
+-                                    ? options.real_path.value().c_str()
+-                                    : argv_cstr[0];
+-
+-  // DesktopOS's posix_spawnp() resolves the name as the Loader does, without
+-  // searching PATH. Process groups and resource limits are not this system's,
+-  // so new_process_group and maximize_rlimits change nothing.
+-  pid_t pid;
+-  // SAFETY: posix_spawnp() does not modify the environment array or its
+-  // strings, so casting away constness to match its signature is safe.
+-  int rv = posix_spawnp(
+-      &pid, executable_path, file_actions.get(), nullptr, &argv_cstr[0],
+-      owned_environ.empty() ? const_cast<char**>(new_environ.data())
+-                            : owned_environ.data());
++  // Bare names resolve as the Loader does, without searching PATH. Process
++  // groups and resource limits are not this system's, so new_process_group and
++  // maximize_rlimits change nothing.
++  const auto* spawn = desktop::base::spawnOperations();
++  uint64_t id = 0;
++  int rv = (spawn && spawn->start) ? spawn->start(request, &id) : ENOSYS;
+   if (rv != 0) {
+-    DLOG(ERROR) << "posix_spawnp(" << executable_path << "): -" << rv << " "
+-                << strerror(rv);
++    LOG(ERROR) << "spawn(" << request.name << "): -" << rv << " "
++               << strerror(rv);
+     return Process();
+   }
++  pid_t pid = static_cast<pid_t>(id);
+ 
+   if (options.wait) {
+     // While this isn't strictly disk IO, waiting for another process to

@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 19:15:38 -0500
+Subject: [PATCH 64/65] Take random bytes from the kernel on DesktopOS
+
+base and PartitionAlloc read /dev/urandom, which a child confined to a
+file view cannot open. getentropy needs no file. PreSandboxInit no longer
+opens the descriptor, since a child's confinement starts with its first
+instruction and there is nothing to open ahead of it.
+---
+ .../partition_alloc_base/rand_util_posix.cc        | 14 ++++++++++++--
+ base/rand_util_posix.cc                            | 11 +++++++++++
+ content/app/content_main_runner_impl.cc            |  2 ++
+ 3 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+index 7cca8db96b..a5620145d4 100644
+--- a/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
++++ b/base/allocator/partition_allocator/src/partition_alloc/partition_alloc_base/rand_util_posix.cc
+@@ -31,7 +31,7 @@
+ 
+ namespace {
+ 
+-#if !PA_BUILDFLAG(IS_APPLE)
++#if !PA_BUILDFLAG(IS_APPLE) && !PA_BUILDFLAG(IS_DESKTOPOS)
+ 
+ #if PA_BUILDFLAG(IS_AIX)
+ // AIX has no 64-bit support for O_CLOEXEC.
+@@ -74,7 +74,7 @@ int GetUrandomFD() {
+   return urandom_fd->fd();
+ }
+ 
+-#endif  // !PA_BUILDFLAG(IS_APPLE)
++#endif  // !PA_BUILDFLAG(IS_APPLE) && !PA_BUILDFLAG(IS_DESKTOPOS)
+ 
+ }  // namespace
+ 
+@@ -92,6 +92,16 @@ PA_UNSAFE_BUFFER_USAGE void RandBytes(void* output, size_t output_length) {
+   PA_BASE_CHECK(getentropy(output, output_length) == 0);
+ #elif PA_BUILDFLAG(IS_APPLE)
+   PA_BASE_CHECK(CCRandomGenerateBytes(output, output_length) == kCCSuccess);
++#elif PA_BUILDFLAG(IS_DESKTOPOS)
++  // The kernel's generator, which needs no file: a confined child's view holds
++  // no /dev/urandom. It gives at most 256 bytes at a time.
++  auto* next = static_cast<uint8_t*>(output);
++  while (output_length > 0) {
++    const size_t chunk = output_length < 256 ? output_length : 256;
++    PA_BASE_CHECK(getentropy(next, chunk) == 0);
++    next = PA_UNSAFE_TODO(next + chunk);
++    output_length -= chunk;
++  }
+ #else
+ #if PA_BUILDFLAG(IS_LINUX) || PA_BUILDFLAG(IS_CHROMEOS)
+   // Use `syscall(__NR_getrandom...` to avoid a dependency on
+diff --git a/base/rand_util_posix.cc b/base/rand_util_posix.cc
+index 4dcaeae03c..eaa8870696 100644
+--- a/base/rand_util_posix.cc
++++ b/base/rand_util_posix.cc
+@@ -7,7 +7,10 @@
+ #include <stddef.h>
+ #include <stdint.h>
+ 
++#include <algorithm>
++
+ #include "base/check.h"
++#include "base/check_op.h"
+ #include "base/compiler_specific.h"
+ #include "base/containers/span.h"
+ #include "base/feature_list.h"
+@@ -133,6 +136,14 @@ void RandBytesInternal(span<uint8_t> output, bool avoid_allocation) {
+   CHECK(getentropy(output.data(), output.size()) == 0);
+ #elif BUILDFLAG(IS_APPLE)
+   CHECK(CCRandomGenerateBytes(output.data(), output.size()) == kCCSuccess);
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The kernel's generator, which needs no file: a confined child's view holds
++  // no /dev/urandom. It gives at most 256 bytes at a time.
++  while (!output.empty()) {
++    auto [chunk, rest] = output.split_at(std::min<size_t>(output.size(), 256));
++    CHECK_EQ(getentropy(chunk.data(), chunk.size()), 0);
++    output = rest;
++  }
+ #else
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
+   // On Android it is mandatory to check that the kernel _version_ has the
+diff --git a/content/app/content_main_runner_impl.cc b/content/app/content_main_runner_impl.cc
+index e026361e0a..0f47363a75 100644
+--- a/content/app/content_main_runner_impl.cc
++++ b/content/app/content_main_runner_impl.cc
+@@ -422,8 +422,10 @@ void PreallocateFileDescriptorTable() {
+ }
+ 
+ void PreSandboxInit() {
++#if !BUILDFLAG(IS_DESKTOPOS)
+   // Ensure the /dev/urandom is opened.
+   base::GetUrandomFD();
++#endif
+ 
+   // May use sysinfo(), sched_getaffinity(), and open various /sys/ and /proc/
+   // files.

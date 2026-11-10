@@ -14,8 +14,9 @@ what a person does not launch (`CHECKOUT` in their recipes):
   Dawn, Chromium's OpenGL ES and WebGPU, over the OS's Vulkan drivers.
 
 Each builds for aarch64 and x86_64. On both, the browser opens a window and loads pages from the
-internet. It has no sandbox, draws on the GPU only where the OS offers window
-surfaces, on the laptop's AMD GPU, and lacks much of the desktop integration a browser expects;
+internet, with each child process [confined](#how-it-is-ported) to what its type uses. It draws on
+the GPU only where the OS offers window surfaces, on the laptop's AMD GPU, and lacks much of the
+desktop integration a browser expects;
 [next steps](#next-steps) is the plan for those. Its optional features are off, but for the
 patented codecs.
 
@@ -119,7 +120,7 @@ a Unix and its C library gives Chromium what it expects:
 | Area | DesktopOS | Follows |
 |---|---|---|
 | Build target | A `desktopos` OS and toolchain of its own, otherwise POSIX | Fuchsia, which is a target of its own |
-| Process launch | `posix_spawn`, with no zygote | macOS's `launch_mac.cc` |
+| Process launch | The OS's `spawn`, with no zygote | macOS's `launch_mac.cc` |
 | Mojo transport | The POSIX channel over `AF_UNIX` socket pairs | POSIX |
 | Shared memory | Pagesets, in POSIX's pair of descriptors | Fuchsia's VMOs |
 | Message pump | epoll, woken through `eventfd` | Linux |
@@ -129,7 +130,7 @@ a Unix and its C library gives Chromium what it expects:
 | Windows | A native Ozone platform, under desktop Aura ([how it is ported](#how-it-is-ported)) | Fuchsia's use of desktop Aura |
 | Fonts | The OS's font manager, through Skia alone | Fuchsia |
 | Crash capture | The OS's [crash reporter](../../DesktopOS/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
-| Sandbox | None | Proposed: a [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, as [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/sandbox/policy/fuchsia/) grants each child only the services it may use |
+| Sandbox | A [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/sandbox/policy/fuchsia/), which grants each child only the services it may use |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the compositor and Cap'n Proto services replace them.
@@ -139,8 +140,9 @@ carry over; Ozone, the compositor and Cap'n Proto services replace them.
 The port keeps Chromium's POSIX paths wherever the OS's C library gives them the behavior they
 expect:
 
-- **Processes** launch through `posix_spawn` (`base/process/launch_desktopos.cc`, after
-  `launch_mac.cc`), since there is no fork or exec. Above the standard streams, a descriptor in
+- **Processes** launch through the OS's spawn operations (`base/process/launch_desktopos.cc`, after
+  `launch_mac.cc`), since there is no fork or exec, and `posix_spawn` cannot ask for a restricted
+  launch. Above the standard streams, a descriptor in
   `fds_to_remap` reaches the child if it is a local socket, a handle descriptor or a regular
   file. Waiting for a child with a timeout waits on its process handle (`WaitpidWithTimeout` in
   `process_posix.cc`), and the process list gives other processes' IDs, parents, memory,
@@ -321,10 +323,39 @@ Linux where it is a Unix:
   `llvm-symbolizer` resolves against the unstripped `out/chromium-<arch>/chrome` of the build that
   ran. Crashpad is not built, so `chrome://crashes` lists nothing.
 - **Processes.** There is no fork, so no zygote: each child is the program launched afresh with
-  `posix_spawn`, the Mojo endpoint and shared files mapped to Chromium's global descriptors. The
+  the OS's `spawn`, the Mojo endpoint and shared files mapped to Chromium's global descriptors. The
   program's path is the one the Loader started the browser from, not resolved through links, so a
   child of the installed bundle is `/User/Apps/Chromium/Chromium` as the browser is, and the OS takes
   it for the same application.
+- **Confinement.** Each child is started with a
+  [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) for its sandbox type,
+  from `sandbox/policy/desktopos`, which follows Fuchsia's policy. What a child may do is decided
+  before its first instruction, so it has nothing to enter at startup. Every child keeps `logger`,
+  `time` and `vfs`, reads the bundle through a
+  [file view](../../DesktopOS/services/files.md#file-views) and sees nothing else of the namespace,
+  `/tmp` included, but for what its type adds:
+
+  | Sandbox type | Adds | Compiles code |
+  |---|---|---|
+  | Renderer | `/User/Fonts` and `/Desktop/Fonts`, to read | Yes |
+  | Network | `network:local`, `network:internet` and `stats`, and the directories it keeps cookies and caches in, to write | No |
+  | GPU, and encoding video through VA-API | `loader`, `devices:gpu`, and `/Desktop` to read | No |
+  | Audio, if run in a process of its own | `audio` | No |
+  | Service with JIT (the proxy resolver) | Nothing | Yes |
+  | Every other utility | Nothing | No |
+
+  `network:local`, `network:internet` and `devices:gpu` are asked for as `optional`, since a person
+  may decline them on the [review sheet](../../DesktopOS/services/policy.md#the-review-sheet): the
+  network service then goes without that reach and the GPU process draws in software. A directory
+  the browser does not see is left out of a child's view. A child of a type with no sandbox, and
+  every child under `--no-sandbox`, has the browser's authority. Random bytes come from `getentropy`
+  rather than `/dev/urandom`, which no view holds. Only the browser makes the profile directory.
+- **Address randomization.** The OS randomizes where it places programs, libraries and memory
+  ([address randomization](../../DesktopOS/library/address-randomization.md)). Chromium gets one
+  random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
+  and shared by all of them rather than copied into each, and a later child process binds nothing.
+  The desktopos clang driver links it with `-z now`, as the OS's own images are, so its PLT's slots
+  are read-only once it starts.
 - **Fonts** come from the OS's own font manager ([its Skia port](../../DesktopOS/ports/skia/README.md#text)),
   compiled against Chromium's Skia from the SDK's `share/skia/fonts.cpp`: the person's fonts in
   `/User/Fonts`, then the system's in `/Desktop/Fonts`. Its aliases give Times New Roman, Arial
@@ -446,9 +477,10 @@ than the SDK's release has.
 
 ## Limitations
 
-- **No sandbox.** Every child runs with the browser's authority. Confining renderers is a
-  [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type, which
-  nothing asks for yet.
+- **Confinement.** The network service writes the whole profile, since a view cannot be widened for
+  a profile made later, so a compromised one reaches what the profile holds. The GPU process keeps
+  `loader` for its drivers' `dlopen`, so it can start programs, each with no more than it has. That
+  its restriction is enough for RADV and VA-API on the laptop is assumed.
 - **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). WebGPU is not
   built. The GPU needs a Vulkan device on
   which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
@@ -537,8 +569,11 @@ These come before the rest:
   recurred on a production kernel that prints the faulting instruction.
 - **Directories between processes.** No directory's descriptor can pass between processes, so the
   sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
-  service that is given a directory would have to be given it by path. Confining the processes
-  (step 3) may want the OS to pass one as it passes a file, as a new channel on it.
+  service that is given a directory would have to be given it by path.
+- **Memory measurements.** Phase 4 of the
+  [large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases)
+  holds the measurements that wait on a running browser: contention for each address space's one
+  region lock, a lazy `MADV_FREE` and large pages.
 
 ### 2. Desktop integration
 
@@ -564,36 +599,7 @@ first, then the Ozone platform:
   [bar items](../../DesktopOS/library/bar/README.md);
 - notifications to the desktop, and launcher entries and file handlers for installed web apps.
 
-### 3. Confining the processes
-
-Every child runs with the browser's authority. Launch each with a
-[restricted launch](../../DesktopOS/library/loader.md#restricted-launch) for its process type,
-written as a DesktopOS policy in `sandbox/policy`, as Fuchsia's grants services per type:
-
-- `launch_desktopos.cc` would start children through `base::spawn`, which takes a
-  `SpawnRestriction`, since `posix_spawn` cannot ask for one;
-- a renderer would keep `jit` for V8 but no network and no `loader`, and see only a
-  [file view](../../DesktopOS/services/files.md#file-views) of the bundle and the fonts;
-- the network, storage, audio and GPU processes would keep what each uses;
-- what a confined renderer still needs from outside would go through the browser, as Chromium
-  brokers it on other platforms.
-
-Show it with a deliberately compromised renderer, a debugging change that is not committed: it
-cannot open files outside its view, reach the network, start programs, or widen itself through a
-service that opens others for it, such as the service registry, a device service or the Open
-service.
-
-The OS randomizes where it places programs, libraries and memory, which hardens the same boundary
-([address randomization](../../DesktopOS/library/address-randomization.md)). Chromium gets one
-random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
-and shared by all of them rather than copied into each, and a later child process binds nothing.
-The desktopos clang driver links it with `-z now`, as the OS's own images are, so its PLT's slots
-are read-only once it starts. Phase 4 of the
-[large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases)
-holds the measurements that wait on a running browser: contention for each address space's one
-region lock, a lazy `MADV_FREE` and large pages.
-
-### 4. The GPU process and acceleration
+### 3. The GPU process and acceleration
 
 Viz draws in the GPU process, into the windows the browser process opens and gives it channels
 to, on the GPU through ANGLE's Vulkan backend where it can and in software elsewhere
@@ -616,7 +622,7 @@ Then:
   not been tried. Dawn builds none of its Vulkan external memory or semaphore services for
   DesktopOS, which a GPU process sharing images with the compositor would need.
 
-### 5. Media and the rest
+### 4. Media and the rest
 
 Video playback: FFmpeg decodes VP9, H.264 and AAC; H.264, HEVC and VP9 decode on the laptop's GPU
 through VA-API ([how it is ported](#how-it-is-ported)), and the HEVC freeze in the

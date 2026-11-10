@@ -1,0 +1,389 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 19:15:40 -0500
+Subject: [PATCH 65/65] Confine Chromium's child processes on DesktopOS
+
+Each child is launched restricted, by a policy in sandbox/policy/desktopos
+that grants each sandbox type only what it uses, as Fuchsia's does. A
+renderer keeps jit and sees the bundle and the fonts; the network service
+keeps the network and its directories; the GPU process keeps loader and
+the GPU; the audio service keeps audio; the rest compute on what they are
+sent. The network service is sandboxed, as on macOS and Fuchsia. What a
+person may decline on the review sheet is asked for as optional, so a
+browser given less still starts its children.
+
+Only the browser makes the profile directory, since a child's view need
+not hold it.
+---
+ chrome/common/chrome_paths.cc                 |   9 +
+ ...child_process_launcher_helper_desktopos.cc |  17 +-
+ sandbox/policy/BUILD.gn                       |   5 +
+ .../desktopos/sandbox_policy_desktopos.cc     | 187 ++++++++++++++++++
+ .../desktopos/sandbox_policy_desktopos.h      |  32 +++
+ sandbox/policy/features.cc                    |   5 +-
+ sandbox/policy/sandbox.cc                     |   9 +-
+ 7 files changed, 256 insertions(+), 8 deletions(-)
+ create mode 100644 sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+ create mode 100644 sandbox/policy/desktopos/sandbox_policy_desktopos.h
+
+diff --git a/chrome/common/chrome_paths.cc b/chrome/common/chrome_paths.cc
+index edc55fbc77..784c22ccdb 100644
+--- a/chrome/common/chrome_paths.cc
++++ b/chrome/common/chrome_paths.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <optional>
+ 
++#include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
+ #include "base/no_destructor.h"
+@@ -152,7 +153,15 @@ bool PathProvider(int key, base::FilePath* result) {
+       if (!GetDefaultUserDataDirectory(&cur)) {
+         return false;
+       }
++#if BUILDFLAG(IS_DESKTOPOS)
++      // Only the browser makes it, since a child's file view need not hold it:
++      // a child has what it reads of the profile sent to it. A child alone has
++      // a process type ("type", content's switches::kProcessType).
++      create_dir =
++          !base::CommandLine::ForCurrentProcess()->HasSwitch("type");
++#else
+       create_dir = true;
++#endif
+       break;
+     case chrome::DIR_USER_DOCUMENTS:
+       if (!GetUserDocumentsDirectory(&cur)) {
+diff --git a/content/browser/child_process_launcher_helper_desktopos.cc b/content/browser/child_process_launcher_helper_desktopos.cc
+index 758f389e86..56df02d803 100644
+--- a/content/browser/child_process_launcher_helper_desktopos.cc
++++ b/content/browser/child_process_launcher_helper_desktopos.cc
+@@ -3,8 +3,9 @@
+ // found in the LICENSE file.
+ 
+ // DesktopOS has no fork, so no zygote: every child is the browser's program
+-// launched again by base::LaunchProcess, through posix_spawn, with the Mojo
+-// channel and the files it maps passed as descriptors.
++// launched again by base::LaunchProcess with the Mojo channel and the files it
++// maps passed as descriptors, under the restriction its sandbox type gets
++// (sandbox/policy/desktopos).
+ 
+ #include "content/browser/child_process_launcher_helper.h"
+ 
+@@ -15,7 +16,10 @@
+ #include "content/browser/child_process_launcher_helper_posix.h"
+ #include "content/browser/sandboxed_process_launcher_delegate.h"
+ #include "content/public/browser/child_process_launcher_utils.h"
++#include "content/public/browser/content_browser_client.h"
++#include "content/public/common/content_client.h"
+ #include "content/public/common/result_codes.h"
++#include "sandbox/policy/desktopos/sandbox_policy_desktopos.h"
+ 
+ namespace content {
+ namespace internal {
+@@ -48,6 +52,15 @@ bool ChildProcessLauncherHelper::BeforeLaunchOnLauncherThread(
+   options->fds_to_remap = files_to_register.GetMappingWithIDAdjustment(
+       base::GlobalDescriptors::kBaseDescriptor);
+   options->environment = delegate_->GetEnvironment();
++
++  sandbox::mojom::Sandbox sandbox_type = delegate_->GetSandboxType();
++  std::vector<base::FilePath> network_paths;
++  if (sandbox_type == sandbox::mojom::Sandbox::kNetwork) {
++    network_paths =
++        GetContentClient()->browser()->GetNetworkContextsParentDirectory();
++  }
++  sandbox::policy::UpdateLaunchOptionsForSandbox(sandbox_type, network_paths,
++                                                 options);
+   return true;
+ }
+ 
+diff --git a/sandbox/policy/BUILD.gn b/sandbox/policy/BUILD.gn
+index 64feb0c4c2..e67af4ff5d 100644
+--- a/sandbox/policy/BUILD.gn
++++ b/sandbox/policy/BUILD.gn
+@@ -199,6 +199,11 @@ component("policy") {
+     ]
+   }
+   if (is_desktopos) {
++    sources += [
++      "desktopos/sandbox_policy_desktopos.cc",
++      "desktopos/sandbox_policy_desktopos.h",
++    ]
++
+     # Whether VA-API, and so its encoding sandbox type, is built.
+     deps += [ "//media/gpu:buildflags" ]
+   }
+diff --git a/sandbox/policy/desktopos/sandbox_policy_desktopos.cc b/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+new file mode 100644
+index 0000000000..953a4506c0
+--- /dev/null
++++ b/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+@@ -0,0 +1,187 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "sandbox/policy/desktopos/sandbox_policy_desktopos.h"
++
++#include <algorithm>
++#include <string>
++#include <utility>
++
++#include "base/base_paths.h"
++#include "base/check.h"
++#include "base/command_line.h"
++#include "base/containers/span.h"
++#include "base/files/file_util.h"
++#include "base/notreached.h"
++#include "base/path_service.h"
++#include "base/process/launch.h"
++#include "media/gpu/buildflags.h"
++#include "sandbox/policy/mojom/sandbox.mojom.h"
++#include "sandbox/policy/switches.h"
++
++// A child's authority on DesktopOS is decided when it is launched and cannot be
++// widened afterward, so this is the whole of the sandbox: there is nothing for
++// a child to enter at startup. It follows sandbox_policy_fuchsia.cc in granting
++// each process type only what it uses, each from the browser's own authority:
++// the OS's restricted launch (library/loader.md#restricted-launch in its
++// checkout).
++//
++// What a child needs of the OS is what it reaches itself. Windows are opened by
++// the browser, and the GPU process draws into them through channels the browser
++// gives it. Files a renderer or the storage service read come through the
++// browser's interfaces, as on other platforms. No child's view holds /tmp, so
++// none reaches what the browser keeps there, such as the singleton's socket.
++
++namespace sandbox::policy {
++
++namespace {
++
++// The services every child keeps. logger is where a child's log goes, and time
++// is the system's time zone, which C local time and V8 ask for. vfs is the
++// namespace, which a child then sees only through its view.
++constexpr const char* kBaseline[] = {"logger", "time", "vfs"};
++
++struct SandboxConfig {
++  base::span<const char* const> uses;
++  // What it goes without if the browser was not given it, as a person may
++  // decline these on the browser's review sheet. A launch naming something the
++  // browser lacks would otherwise fail.
++  base::span<const char* const> optional;
++  // Whether it makes executable memory.
++  bool jit;
++};
++
++// A renderer compiles JavaScript and WebAssembly, and reads the bundle's data
++// and the fonts it draws with.
++constexpr SandboxConfig kRendererConfig = {{}, {}, true};
++
++// The system's Vulkan driver and libva load their drivers with dlopen.
++constexpr const char* kGpuUses[] = {"loader"};
++// The GPU, through ANGLE, the system's Vulkan driver and VA-API. Without it the
++// GPU process draws in software.
++constexpr const char* kGpuOptional[] = {"devices:gpu"};
++constexpr SandboxConfig kGpuConfig = {kGpuUses, kGpuOptional, false};
++
++// statvfs, which the disk cache sizes itself from.
++constexpr const char* kNetworkUses[] = {"stats"};
++constexpr const char* kNetworkOptional[] = {"network:local",
++                                            "network:internet"};
++constexpr SandboxConfig kNetworkConfig = {kNetworkUses, kNetworkOptional, false};
++
++constexpr const char* kAudioUses[] = {"audio"};
++constexpr SandboxConfig kAudioConfig = {kAudioUses, {}, false};
++
++// Everything else computes on what it is sent: the storage service reaches the
++// profile through the browser's filesystem interface, and the decoders and
++// parsers are given their data.
++constexpr SandboxConfig kUtilityConfig = {{}, {}, false};
++
++// Hosts dynamic code, as the proxy resolver's V8 does.
++constexpr SandboxConfig kServiceWithJitConfig = {{}, {}, true};
++
++const SandboxConfig* GetConfigForSandboxType(sandbox::mojom::Sandbox type) {
++  switch (type) {
++    case sandbox::mojom::Sandbox::kNoSandbox:
++      return nullptr;
++    case sandbox::mojom::Sandbox::kRenderer:
++      return &kRendererConfig;
++    case sandbox::mojom::Sandbox::kGpu:
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++    case sandbox::mojom::Sandbox::kHardwareVideoEncoding:
++#endif
++      return &kGpuConfig;
++    case sandbox::mojom::Sandbox::kNetwork:
++      return &kNetworkConfig;
++    case sandbox::mojom::Sandbox::kAudio:
++      return &kAudioConfig;
++    case sandbox::mojom::Sandbox::kServiceWithJit:
++      return &kServiceWithJitConfig;
++    case sandbox::mojom::Sandbox::kService:
++    case sandbox::mojom::Sandbox::kUtility:
++    case sandbox::mojom::Sandbox::kCdm:
++    case sandbox::mojom::Sandbox::kOnDeviceModelExecution:
++    case sandbox::mojom::Sandbox::kPrintCompositor:
++    case sandbox::mojom::Sandbox::kPrintBackend:
++    case sandbox::mojom::Sandbox::kScreenAI:
++    case sandbox::mojom::Sandbox::kPlatformRuntime:
++    case sandbox::mojom::Sandbox::kSpeechRecognition:
++      return &kUtilityConfig;
++  }
++  NOTREACHED();
++}
++
++}  // namespace
++
++void UpdateLaunchOptionsForSandbox(
++    sandbox::mojom::Sandbox type,
++    const std::vector<base::FilePath>& network_paths,
++    base::LaunchOptions* options) {
++  if (base::CommandLine::ForCurrentProcess()->HasSwitch(switches::kNoSandbox)) {
++    return;
++  }
++
++  const SandboxConfig* config = GetConfigForSandboxType(type);
++  if (!config) {
++    return;
++  }
++
++  base::LaunchOptions::Restriction restriction;
++  for (const char* use : kBaseline) {
++    restriction.uses.push_back(use);
++  }
++  for (const char* use : config->uses) {
++    restriction.uses.push_back(use);
++  }
++  for (const char* use : config->optional) {
++    restriction.optional.push_back(use);
++  }
++  restriction.jit = config->jit;
++
++  // Every child reads the program's data beside it. The OS finds the program
++  // and its libraries itself, so what a child's view shows does not limit what
++  // it starts from.
++  base::FilePath bundle;
++  CHECK(base::PathService::Get(base::DIR_EXE, &bundle));
++  restriction.files.push_back({bundle, false});
++
++  // A grant must be within what the browser sees, and is missing from the view
++  // if the browser's own view omits it.
++  auto grant_if_visible = [&restriction](const char* path, bool write) {
++    base::FilePath directory(path);
++    if (base::PathExists(directory)) {
++      restriction.files.push_back({directory, write});
++    }
++  };
++
++  switch (type) {
++    case sandbox::mojom::Sandbox::kRenderer:
++      // The person's fonts and the system's: skia/ext/font_utils.cc.
++      grant_if_visible("/User/Fonts", false);
++      grant_if_visible("/Desktop/Fonts", false);
++      break;
++    case sandbox::mojom::Sandbox::kGpu:
++#if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
++    case sandbox::mojom::Sandbox::kHardwareVideoEncoding:
++#endif
++      // The Vulkan driver's manifests, and libva's drivers.
++      grant_if_visible("/Desktop", false);
++      break;
++    case sandbox::mojom::Sandbox::kNetwork:
++      // The list repeats a directory that is both the profile and its cache.
++      for (const base::FilePath& path : network_paths) {
++        if (base::PathExists(path) &&
++            !std::ranges::contains(restriction.files, path,
++                                   &base::LaunchOptions::FileGrant::path)) {
++          restriction.files.push_back({path, true});
++        }
++      }
++      break;
++    default:
++      break;
++  }
++
++  options->restriction = std::move(restriction);
++}
++
++}  // namespace sandbox::policy
+diff --git a/sandbox/policy/desktopos/sandbox_policy_desktopos.h b/sandbox/policy/desktopos/sandbox_policy_desktopos.h
+new file mode 100644
+index 0000000000..ff378ece40
+--- /dev/null
++++ b/sandbox/policy/desktopos/sandbox_policy_desktopos.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef SANDBOX_POLICY_DESKTOPOS_SANDBOX_POLICY_DESKTOPOS_H_
++#define SANDBOX_POLICY_DESKTOPOS_SANDBOX_POLICY_DESKTOPOS_H_
++
++#include <vector>
++
++#include "base/files/file_path.h"
++#include "sandbox/policy/export.h"
++#include "sandbox/policy/mojom/sandbox.mojom.h"
++
++namespace base {
++struct LaunchOptions;
++}  // namespace base
++
++namespace sandbox::policy {
++
++// Sets `options`'s restriction to what a child of sandbox type `type` needs: the
++// OS's services it may open, whether it may compile code, and the file view it
++// sees. A child with no sandbox, or any child under --no-sandbox, is given none,
++// and has the browser's authority. A network service's `network_paths` are the
++// directories it keeps its cookies and caches in, which it sees to write.
++SANDBOX_POLICY_EXPORT void UpdateLaunchOptionsForSandbox(
++    sandbox::mojom::Sandbox type,
++    const std::vector<base::FilePath>& network_paths,
++    base::LaunchOptions* options);
++
++}  // namespace sandbox::policy
++
++#endif  // SANDBOX_POLICY_DESKTOPOS_SANDBOX_POLICY_DESKTOPOS_H_
+diff --git a/sandbox/policy/features.cc b/sandbox/policy/features.cc
+index 78f061c0e1..29fbb065c5 100644
+--- a/sandbox/policy/features.cc
++++ b/sandbox/policy/features.cc
+@@ -164,7 +164,7 @@ bool IsNetworkSandboxSupported() {
+ #endif  // BUILDFLAG(IS_WIN)
+ 
+ bool IsNetworkSandboxEnabled() {
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   return true;
+ #else
+ #if BUILDFLAG(IS_WIN)
+@@ -174,7 +174,8 @@ bool IsNetworkSandboxEnabled() {
+ #endif  // BUILDFLAG(IS_WIN)
+   // Check feature status.
+   return base::FeatureList::IsEnabled(kNetworkServiceSandbox);
+-#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_FUCHSIA)
++#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_FUCHSIA) ||
++        // BUILDFLAG(IS_DESKTOPOS)
+ }
+ 
+ }  // namespace sandbox::policy::features
+diff --git a/sandbox/policy/sandbox.cc b/sandbox/policy/sandbox.cc
+index a809306ddc..5595148b5f 100644
+--- a/sandbox/policy/sandbox.cc
++++ b/sandbox/policy/sandbox.cc
+@@ -117,10 +117,11 @@ bool Sandbox::IsProcessSandboxed() {
+       SandboxLinux::Status::kSeccompBPF | SandboxLinux::Status::kSeccompTSYNC;
+   return (status & kLayer1Flags) != 0 && (status & kLayer2Flags) != 0;
+ #elif BUILDFLAG(IS_DESKTOPOS)
+-  // Children are launched with the browser's authority; a restricted launch
+-  // (the OS's library/loader.md) would sandbox them, and nothing asks for one
+-  // yet.
+-  return false;
++  // A child's confinement is decided by how it is launched: a restricted
++  // launch (the OS's library/loader.md), unless the browser was started with
++  // --no-sandbox.
++  return !is_browser && !base::CommandLine::ForCurrentProcess()->HasSwitch(
++                            switches::kNoSandbox);
+ #elif BUILDFLAG(IS_MAC)
+   return Seatbelt::IsSandboxed();
+ #elif BUILDFLAG(IS_IOS)

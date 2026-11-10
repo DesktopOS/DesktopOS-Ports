@@ -4,7 +4,7 @@ This port builds Dawn's end-to-end tests, `dawn_end2end_tests`, as a bundle of t
 Chromium's WebGPU, drawing with its Vulkan backend over the OS's Vulkan driver, which is
 [Venus](../../DesktopOS/ports/mesa/README.md#venus) under UTM and RADV on the laptop's AMD GPU. It
 checks the driver stack WebGPU would use before Chromium's GPU process depends on it
-([next steps](../chromium/README.md#4-the-gpu-process-and-acceleration)). It is built from the
+([next steps](../chromium/README.md#3-the-gpu-process-and-acceleration)). It is built from the
 chromium port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)), and builds for
 aarch64 and x86_64.
 
