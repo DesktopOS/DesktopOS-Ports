@@ -89,6 +89,10 @@ def build(port):
             "is_debug": False,
             "is_component_build": False,
             "symbol_level": 1,
+            # DCHECKs, which Chromium's builds have by default but for official ones, only on aarch64, where the port
+            # is tested. They bring V8's debug mode with them, which verifies Blink's heap and puts checks in the code
+            # V8 compiles; that slows the browser too much for x86_64, which builds it for the laptop.
+            "dcheck_always_on": port.architecture == "aarch64",
             "enable_nocompile_tests": False,
             # The generator of V8's context snapshot links Blink, which would then be built a second time, for the
             # build machine. V8's own snapshot is used instead, and Blink makes its contexts at startup.

@@ -37,7 +37,7 @@ GN loads only `//chrome:chrome` and what it depends on (`labels` in [port.py](po
 is in `build/gclient/chromium/src/out/chromium-<arch>`, and it stages `out/<arch>/Chromium`:
 
 ```
-Chromium/Chromium                        the program, stripped (about 370 MB on aarch64, 410 MB on x86_64)
+Chromium/Chromium                        the program, stripped (about 370 MB on aarch64, 310 MB on x86_64)
 Chromium/resources.pak                   the browser's resources
 Chromium/chrome_100_percent.pak          images at each scale
 Chromium/chrome_200_percent.pak
@@ -52,6 +52,16 @@ Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 
 The other locales are built but not staged; together they are 118 MB. The browser falls back to
 American English.
+
+Both architectures build optimized (`is_debug` false), with enough symbols for stack traces
+(`symbol_level` 1), and keep CHECKs and their messages. They differ in DCHECKs
+(`dcheck_always_on` in [port.py](port.py)). The aarch64 build, which is the one tested under QEMU,
+has them, as Chromium's builds do by default but for official ones; with them come V8's debug mode,
+which verifies Blink's heap and puts checks in the code V8 compiles, ANGLE's assertions and
+PartitionAlloc's own checks. The x86_64 build, which runs on the laptop, has none of these, since
+they slow the browser too much to use. So a fault that only a DCHECK catches stops the browser on
+aarch64 alone, and code under `DCHECK_IS_ON()` behaves as Chromium's release builds do on x86_64:
+Viz, for one, no longer clears an opaque window's undrawn areas to blue there.
 
 With the machine stopped, `./ports.py install chromium --arch <arch>` puts the bundle in the
 production build's data volume as `/User/Apps/Chromium`. The launcher lists it as Chromium, and
