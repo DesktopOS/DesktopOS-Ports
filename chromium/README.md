@@ -293,8 +293,8 @@ Linux where it is a Unix:
   Chromium copies, cuts and pastes on, as Control with the key itself does. Pointer buttons, motion
   and wheel steps become Chromium's events. A window holds pointer capture until it releases it,
   another window takes it, or it stops being active. Cursors are those of the OS's Cursors icon set
-  nearest to Chromium's, or pictures for custom ones; copy, alias, context menu and the
-  drag-and-drop cursors other than refusal have nothing near them and show the arrow.
+  nearest to Chromium's, or pictures for custom ones: copy and alias are the OS's `drag-copy` and
+  `drag-link`, and a context menu's has nothing near it and shows the arrow.
 - **The clipboard** is the compositor's, which every program shares
   ([clipboard](../../DesktopOS/services/windows.md#clipboard)), reached through any of the browser's
   windows. The compositor holds at most 32 KiB in at most 8 formats, so a copy goes to it in the
@@ -305,6 +305,22 @@ Linux where it is a Unix:
   nothing when even the text did not. The compositor says nothing when another program writes, so
   each time a browser window takes the focus, the clipboard's formats and text are compared with
   what they were, and Chromium hears of a change if they differ. There is no selection clipboard.
+- **Drag and drop** goes through the compositor
+  ([drag and drop](../../DesktopOS/services/windows.md#drag-and-drop)), which carries a drag from any
+  program to any window, Chromium's own included, and draws its icon. The platform window is
+  Views' `WmDragHandler`: a drag a page or the browser starts goes to the compositor from the window
+  holding the press, carrying what other programs read of its data (`DragItems` in
+  `desktopos_drag.cc`): files in the OS's file managers' format and as a `text/uri-list` of `file:`
+  URIs, a link as its URI, HTML, plain text and a page's own data, under the clipboard's bounds,
+  whatever does not fit left out. Its image is drawn into the icon window the compositor gives, at
+  most 256 units a side, shrunk to fit. `StartDrag` runs a nested loop until the compositor says the
+  drag ended, with the action the target took, after which the press the drag took is released.
+  A drag over a window goes to its `WmDropHandler`, and its answer to the compositor. A drag this
+  process started is given to its own windows whole; one from another program holds only stand-ins
+  of the kinds its formats name until the drop, since the compositor hands its data over only then,
+  which is all a page sees of a drag over it anyway. The drop reads the items, and a patch to
+  `WebContentsViewAura` has the page dropped on given those in place of what entering prepared from
+  the stand-ins.
 - **File dialogs** are the OS's own, which its Open service draws in a dialog of the browser's
   window, the powerbox ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)), asked for through a
   `DesktopOSExtension` of the window's platform window. The file the person chooses is added to what
@@ -500,7 +516,13 @@ than the SDK's release has.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
-- **Desktop integration.** No drag and drop, and no dead keys or input methods.
+- **Desktop integration.** No dead keys or input methods.
+- **Drag and drop** shares at most 32 KiB, in at most 8 formats, with other programs, as the
+  clipboard does: an image dragged out of a page carries its link and not its pixels. A file
+  dropped from another program is added to nothing the browser sees, so one outside what it may
+  read, such as a file from Files dropped on a page's upload, is named but cannot be read. Dragging
+  a tab out of the strip is not a drag of data and does not tear it off. The drag image is the one
+  the drag starts with; Chromium changing it during the drag changes nothing.
 - **The clipboard** shares at most 32 KiB, in at most 8 formats, with other programs: a larger copy,
   such as most images, pastes only within the browser ([clipboard](#how-it-is-ported)). Chromium
   hears that another program changed it only when a browser window next takes the focus.
@@ -605,7 +627,8 @@ first, then the Ozone platform:
 - dead keys and input methods ([keyboard text](../../DesktopOS/services/windows.md#keyboard-text));
 - more than one menu or bubble open at a time per window
   ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups));
-- drag and drop;
+- a file dropped from another program added to what the browser sees, as the file dialog adds the
+  file chosen;
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
 - a status icon, since a bundle provides no services and only services publish
   [bar items](../../DesktopOS/library/bar/README.md);

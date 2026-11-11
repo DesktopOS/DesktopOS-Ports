@@ -1,0 +1,1143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 11 Nov 2026 09:09:18 -0500
+Subject: [PATCH 69/69] Drag and drop through the DesktopOS compositor
+
+The DesktopOS platform window is Views' WmDragHandler. A drag a page or the
+browser starts goes to the compositor from the window holding the press,
+carrying what other programs read of its data: files in the OS's file
+managers' format and as file: URIs, a link as its URI, HTML, plain text and
+a page's own data, under the clipboard's bounds. Its image is drawn into
+the icon window the compositor gives. StartDrag runs a nested loop until
+the compositor says the drag ended, with the action the target took.
+
+A drag over a window goes to its WmDropHandler and its answer to the
+compositor. A drag this process started is given to its windows whole; one
+from another program holds only stand-ins of the kinds its formats name
+until the drop, since the compositor hands over the data only then. At the
+drop, WebContentsViewAura takes what the drop holds in place of what
+entering prepared from the stand-ins.
+
+Chromium's copy, alias and drag-and-drop cursors are the OS's drag-copy,
+drag-link and drag-move.
+---
+ .../web_contents/web_contents_view_aura.cc    |  14 +
+ ui/ozone/platform/desktopos/BUILD.gn          |   7 +
+ .../desktopos/desktopos_connection.cc         | 142 ++++++++
+ .../platform/desktopos/desktopos_connection.h |  36 ++
+ ui/ozone/platform/desktopos/desktopos_drag.cc | 239 +++++++++++++
+ ui/ozone/platform/desktopos/desktopos_drag.h  |  53 +++
+ .../platform/desktopos/desktopos_window.cc    | 327 +++++++++++++++++-
+ .../platform/desktopos/desktopos_window.h     |  46 ++-
+ 8 files changed, 848 insertions(+), 16 deletions(-)
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_drag.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_drag.h
+
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index 9f402051a0..bfceb9962b 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -1807,6 +1807,20 @@ void WebContentsViewAura::PerformDropCallback(
+     return;
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // A drag from another program holds only the kinds of its data until it is
++  // dropped (ui/ozone/platform/desktopos/desktopos_drag.h), so what the drop
++  // holds takes the place of what entering prepared from those kinds,
++  // filtered as entering filtered it.
++  auto dropped = std::make_unique<DropData>();
++  PrepareDropData(dropped.get(), *data.get());
++  dropped->operation = current_drag_data_->operation;
++  dropped->document_is_handling_drag =
++      current_drag_data_->document_is_handling_drag;
++  target_rwh->FilterDropData(dropped.get());
++  current_drag_data_ = std::move(dropped);
++#endif
++
+   OnPerformingDropContext drop_context(
+       target_rwh, std::move(current_drag_data_), drop_metadata, std::move(data),
+       std::move(drop_exit_cleanup), transformed_pt, screen_pt);
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index 1de452bd99..871d5816bd 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -18,6 +18,8 @@ source_set("desktopos") {
+     "desktopos_clipboard.h",
+     "desktopos_connection.cc",
+     "desktopos_connection.h",
++    "desktopos_drag.cc",
++    "desktopos_drag.h",
+     "desktopos_gpu_host.cc",
+     "desktopos_gpu_host.h",
+     "desktopos_gpu_service.cc",
+@@ -44,8 +46,11 @@ source_set("desktopos") {
+     "//skia",
+     "//ui/base",
+     "//ui/base/clipboard:clipboard_types",
++    "//ui/base/clipboard:file_info",
+     "//ui/base/cursor",
+     "//ui/base/cursor/mojom:cursor_type",
++    "//ui/base/dragdrop:types",
++    "//ui/base/dragdrop/mojom",
+     "//ui/base/ime",
+     "//ui/display",
+     "//ui/events",
+@@ -60,6 +65,8 @@ source_set("desktopos") {
+     "//ui/ozone/common",
+     "//ui/ozone/platform/desktopos/mojom",
+     "//ui/platform_window",
++    "//ui/platform_window/wm",
++    "//url",
+   ]
+ 
+   # The window library, the Open service's library for file dialogs, and the
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 3466434c10..8809a8b450 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -19,6 +19,10 @@
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/threading/platform_thread.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkCanvas.h"
++#include "third_party/skia/include/core/SkImage.h"
++#include "third_party/skia/include/core/SkSamplingOptions.h"
+ #include "ui/ozone/platform/desktopos/desktopos_gpu_host.h"
+ #include "ui/ozone/platform/desktopos/desktopos_window.h"
+ 
+@@ -188,6 +192,7 @@ void DesktopOSWindowConnection::Close() {
+   }
+   CancelFileDialog();
+   Answered();
++  EndDrag();
+   window_.stop();
+   DesktopOSConnection::Get().executor().spawn(Finish());
+ }
+@@ -327,6 +332,143 @@ void DesktopOSWindowConnection::SetCursorImage(std::vector<uint32_t> pixels,
+       }(this, std::move(pixels), width, height, hotspot_x, hotspot_y, scale));
+ }
+ 
++void DesktopOSWindowConnection::Drag(
++    std::vector<desktop::window::ClipboardItem> items,
++    uint8_t actions,
++    DragIcon icon,
++    base::OnceCallback<void(bool)> done) {
++  if (stopping_ || !open_) {
++    std::move(done).Run(false);
++    return;
++  }
++  EndDrag();
++  std::shared_ptr<desktop::window::Window> drawn;
++  if (!icon.pixels.empty()) {
++    drawn = std::make_shared<desktop::window::Window>(
++        DesktopOSConnection::Get().executor());
++    drag_icon_ = drawn;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         std::vector<desktop::window::ClipboardItem> items, uint8_t actions,
++         DragIcon icon, std::shared_ptr<desktop::window::Window> drawn,
++         base::OnceCallback<void(bool)> done) -> desktop::base::Task {
++        desktop::window::DragIcon size;
++        if (drawn) {
++          size = {icon.logical_width, icon.logical_height, icon.hotspot_x,
++                  icon.hotspot_y};
++        }
++        const bool started = co_await self->window_.drag(
++            std::move(items), actions, size, drawn.get());
++        std::move(done).Run(started && !self->stopping_);
++        // The icon is drawn once, and again at another size or scale, until
++        // EndDrag stops it.
++        if (started && drawn && self->drag_icon_ == drawn && drawn->valid()) {
++          drawn->setTranslucent(true);
++          SkBitmap bitmap;
++          bitmap.installPixels(
++              SkImageInfo::MakeN32Premul(static_cast<int>(icon.width),
++                                         static_cast<int>(icon.height)),
++              icon.pixels.data(), icon.width * 4);
++          sk_sp<SkImage> image = bitmap.asImage();
++          while (!self->stopping_ && self->drag_icon_ == drawn &&
++                 drawn->valid()) {
++            desktop::window::Frame frame = co_await drawn->acquire();
++            if (self->stopping_ || !frame.valid()) {
++              break;
++            }
++            const desktop::window::Surface surface = frame.surface();
++            std::unique_ptr<SkCanvas> canvas = SkCanvas::MakeRasterDirect(
++                SkImageInfo::MakeN32Premul(static_cast<int>(surface.width),
++                                           static_cast<int>(surface.height)),
++                surface.pixels, surface.stride);
++            if (!canvas || !image) {
++              break;
++            }
++            canvas->clear(SK_ColorTRANSPARENT);
++            canvas->drawImageRect(
++                image,
++                SkRect::MakeWH(static_cast<float>(surface.width),
++                               static_cast<float>(surface.height)),
++                SkSamplingOptions(SkFilterMode::kLinear));
++            const desktop::window::Rectangle damage{0, 0, surface.width,
++                                                    surface.height};
++            const desktop::window::CommitResult result =
++                co_await drawn->commit(std::move(frame), &damage, 1);
++            if (result == desktop::window::CommitResult::kFailed ||
++                (result == desktop::window::CommitResult::kPresented &&
++                 !co_await drawn->reconfigured())) {
++              break;
++            }
++          }
++        }
++        if (drawn) {
++          drawn->stop();
++          drawn->close();
++        }
++        --self->running_;
++      }(this, std::move(items), actions, std::move(icon), std::move(drawn),
++                                              std::move(done)));
++}
++
++void DesktopOSWindowConnection::EndDrag() {
++  if (drag_icon_) {
++    drag_icon_->stop();
++    drag_icon_.reset();
++  }
++}
++
++void DesktopOSWindowConnection::AcceptDrag(uint8_t action) {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         uint8_t action) -> desktop::base::Task {
++        // A late answer, for a drag that has moved on, is refused, which is
++        // harmless.
++        (void)co_await self->window_.acceptDrag(action);
++        --self->running_;
++      }(this, action));
++}
++
++void DesktopOSWindowConnection::Dropped(
++    base::OnceCallback<void(
++        std::optional<std::vector<desktop::window::ClipboardItem>>)> done) {
++  if (stopping_ || !open_) {
++    std::move(done).Run(std::nullopt);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         base::OnceCallback<void(
++             std::optional<std::vector<desktop::window::ClipboardItem>>)> done)
++          -> desktop::base::Task {
++        std::vector<desktop::window::ClipboardItem> items;
++        if (co_await self->window_.dropped(items)) {
++          std::move(done).Run(std::move(items));
++        } else {
++          std::move(done).Run(std::nullopt);
++        }
++        --self->running_;
++      }(this, std::move(done)));
++}
++
++void DesktopOSWindowConnection::CancelDrag() {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self) -> desktop::base::Task {
++        (void)co_await self->window_.cancelDrag();
++        --self->running_;
++      }(this));
++}
++
+ void DesktopOSWindowConnection::ShareWithGpu() {
+   const uint32_t launch = DesktopOSConnection::Get().gpu_launch_;
+   if (stopping_ || !open_ || launch == 0 || shared_launch_ == launch) {
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index f798a0c4e2..d20fb079a5 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -170,6 +170,39 @@ class DesktopOSWindowConnection {
+   void ClipboardFormats(
+       base::OnceCallback<void(std::optional<std::vector<std::string>>)> done);
+ 
++  // A drag's icon: premultiplied 0xAARRGGBB pixels, rows packed, `width` by
++  // `height` of them, drawn into a window `logical_width` by `logical_height`
++  // logical units big whose point (`hotspot_x`, `hotspot_y`), in logical
++  // units, rides on the pointer. No pixels means no icon.
++  struct DragIcon {
++    std::vector<uint32_t> pixels;
++    uint32_t width = 0;
++    uint32_t height = 0;
++    uint32_t logical_width = 0;
++    uint32_t logical_height = 0;
++    uint32_t hotspot_x = 0;
++    uint32_t hotspot_y = 0;
++  };
++
++  // Drag and drop through this window (the OS checkout's services/windows.md,
++  // Drag and drop). Drag starts dragging `items` out of the window, which
++  // holds the press that began it, offering `actions` (window/drag.h), and
++  // draws `icon` under the pointer until EndDrag; `done` runs here with
++  // whether the compositor started it. AcceptDrag answers a drag over the
++  // window, and Dropped reads what one dropped on it holds, running `done`
++  // here with the items, or nothing if they could not be read. CancelDrag
++  // ends a drag the window started without a drop.
++  void Drag(std::vector<desktop::window::ClipboardItem> items,
++            uint8_t actions,
++            DragIcon icon,
++            base::OnceCallback<void(bool)> done);
++  void EndDrag();
++  void AcceptDrag(uint8_t action);
++  void Dropped(
++      base::OnceCallback<void(
++          std::optional<std::vector<desktop::window::ClipboardItem>>)> done);
++  void CancelDrag();
++
+   // Shows the OS's open or save dialog over this window: the window makes a
+   // dialog of itself and the Open service draws the dialog in it (the
+   // powerbox; the OS checkout's services/open.md). `done` runs here with the
+@@ -241,6 +274,9 @@ class DesktopOSWindowConnection {
+   // The GPU service launch this window last gave a channel to.
+   uint32_t shared_launch_ = 0;
+ 
++  // The icon of a drag this window started, while it is drawn.
++  std::shared_ptr<desktop::window::Window> drag_icon_;
++
+   // While a file dialog is shown or on its way: whether it was canceled, and
+   // the connection to the Open service drawing it, closing which closes it.
+   bool choosing_ = false;
+diff --git a/ui/ozone/platform/desktopos/desktopos_drag.cc b/ui/ozone/platform/desktopos/desktopos_drag.cc
+new file mode 100644
+index 0000000000..442ee29cd0
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_drag.cc
+@@ -0,0 +1,239 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_drag.h"
++
++#include <window/drag.h>
++
++#include <algorithm>
++#include <optional>
++#include <string_view>
++#include <utility>
++
++#include "base/containers/span.h"
++#include "base/files/file_path.h"
++#include "base/pickle.h"
++#include "base/strings/string_split.h"
++#include "base/strings/string_view_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "ui/base/clipboard/clipboard_constants.h"
++#include "ui/base/clipboard/clipboard_format_type.h"
++#include "ui/base/clipboard/clipboard_url_info.h"
++#include "ui/base/clipboard/file_info.h"
++#include "ui/base/dragdrop/drag_drop_types.h"
++#include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
++#include "ui/base/dragdrop/os_exchange_data.h"
++#include "url/gurl.h"
++
++namespace ui {
++
++namespace {
++
++// Files as the OS's file managers carry them: "copy" or "cut", then each path,
++// separated by NULs (the OS checkout's library/ui/files.md). In a drag, the
++// drop's action rather than the mark says whether they move.
++constexpr char kDesktopFiles[] = "application/x-desktop-files";
++
++// Items within the compositor's bounds: each format once, and a format that
++// would take them past the bounds left out.
++class Bounded {
++ public:
++  void Add(std::string_view format, std::string data) {
++    const bool held = std::ranges::any_of(
++        items_, [format](const auto& item) { return item.format == format; });
++    if (held || items_.size() >= desktop::window::kMaximumClipboardFormats ||
++        bytes_ + data.size() > desktop::window::kMaximumClipboardBytes) {
++      return;
++    }
++    bytes_ += data.size();
++    items_.push_back({std::string(format), std::move(data)});
++  }
++  std::vector<desktop::window::ClipboardItem> Take() {
++    return std::move(items_);
++  }
++
++ private:
++  std::vector<desktop::window::ClipboardItem> items_;
++  size_t bytes_ = 0;
++};
++
++const std::string* Find(
++    const std::vector<desktop::window::ClipboardItem>& items,
++    std::string_view format) {
++  for (const auto& item : items) {
++    if (item.format == format) {
++      return &item.data;
++    }
++  }
++  return nullptr;
++}
++
++// The paths of kDesktopFiles data, or none.
++std::vector<FileInfo> DesktopFiles(std::string_view data) {
++  std::vector<FileInfo> files;
++  size_t end = data.find('\0');
++  const std::string_view mark = data.substr(0, end);
++  if (mark != "copy" && mark != "cut") {
++    return files;
++  }
++  while (end != std::string_view::npos) {
++    const size_t at = end + 1;
++    end = data.find('\0', at);
++    const std::string_view path = data.substr(
++        at, end == std::string_view::npos ? std::string_view::npos : end - at);
++    if (path.starts_with('/')) {
++      const base::FilePath file{std::string(path)};
++      files.emplace_back(file, file.BaseName());
++    }
++  }
++  return files;
++}
++
++}  // namespace
++
++std::vector<desktop::window::ClipboardItem> DragItems(
++    const OSExchangeData& data) {
++  Bounded items;
++  const std::vector<ClipboardUrlInfo> urls =
++      data.GetURLs(FilenameToURLPolicy::DO_NOT_CONVERT_FILENAMES);
++  if (std::optional<std::vector<FileInfo>> files = data.GetFilenames();
++      files && !files->empty()) {
++    std::string list = "copy";
++    for (const FileInfo& file : *files) {
++      list += '\0';
++      list += file.path.value();
++    }
++    items.Add(kDesktopFiles, std::move(list));
++    items.Add(kMimeTypeUriList, FileInfosToURIList(*files));
++  } else if (!urls.empty()) {
++    std::string list;
++    for (const ClipboardUrlInfo& url : urls) {
++      list += url.url.spec();
++      list += "\r\n";
++    }
++    items.Add(kMimeTypeUriList, std::move(list));
++  }
++  if (std::optional<OSExchangeData::HtmlInfo> html = data.GetHtml()) {
++    items.Add(kMimeTypeHtml, base::UTF16ToUTF8(html->html));
++  }
++  if (std::optional<std::u16string> text = data.GetString();
++      text && !text->empty()) {
++    items.Add(kMimeTypePlainText, base::UTF16ToUTF8(*text));
++  } else if (!urls.empty()) {
++    items.Add(kMimeTypePlainText, urls.front().url.spec());
++  }
++  if (std::optional<base::Pickle> custom =
++          data.GetPickledData(ClipboardFormatType::DataTransferCustomType())) {
++    items.Add(kMimeTypeDataTransferCustomData,
++              std::string(base::as_string_view(custom->AsBytes())));
++  }
++  return items.Take();
++}
++
++std::unique_ptr<OSExchangeData> DroppedData(
++    const std::vector<desktop::window::ClipboardItem>& items) {
++  auto data = std::make_unique<OSExchangeData>();
++  std::vector<FileInfo> files;
++  if (const std::string* desktop = Find(items, kDesktopFiles)) {
++    files = DesktopFiles(*desktop);
++  }
++  if (const std::string* uris = Find(items, kMimeTypeUriList)) {
++    if (files.empty()) {
++      files = URIListToFileInfos(*uris);
++    }
++    // A link is the first URI that is not a file's.
++    if (files.empty()) {
++      for (std::string_view line :
++           base::SplitStringPiece(*uris, "\r\n", base::TRIM_WHITESPACE,
++                                  base::SPLIT_WANT_NONEMPTY)) {
++        GURL url(line);
++        if (!line.starts_with('#') && url.is_valid() && !url.SchemeIsFile()) {
++          data->SetURL(url, std::u16string());
++          break;
++        }
++      }
++    }
++  }
++  if (!files.empty()) {
++    data->SetFilenames(files);
++  }
++  if (const std::string* html = Find(items, kMimeTypeHtml)) {
++    data->SetHtml(base::UTF8ToUTF16(*html), GURL());
++  }
++  if (const std::string* text = Find(items, kMimeTypePlainText)) {
++    data->SetString(base::UTF8ToUTF16(*text));
++  }
++  if (const std::string* custom =
++          Find(items, kMimeTypeDataTransferCustomData)) {
++    data->SetPickledData(ClipboardFormatType::DataTransferCustomType(),
++                         base::Pickle::WithData(base::as_byte_span(*custom)));
++  }
++  return data;
++}
++
++std::unique_ptr<OSExchangeData> OfferedData(
++    const std::vector<std::string>& formats) {
++  auto data = std::make_unique<OSExchangeData>();
++  auto offers = [&formats](std::string_view format) {
++    return std::ranges::find(formats, format) != formats.end();
++  };
++  // Stand-ins that are not empty, since Chromium drops empty text, and that
++  // no page reads: a page sees only the kinds of what is dragged over it
++  // until the drop, and the drop brings the real data (DroppedData).
++  if (offers(kDesktopFiles)) {
++    data->SetFilenames({FileInfo(base::FilePath("/"), base::FilePath())});
++  } else if (offers(kMimeTypeUriList)) {
++    data->SetURL(GURL("about:blank"), std::u16string());
++  }
++  if (offers(kMimeTypeHtml)) {
++    data->SetHtml(u" ", GURL());
++  }
++  if (offers(kMimeTypePlainText)) {
++    data->SetString(u" ");
++  }
++  return data;
++}
++
++uint8_t ActionsForOperations(int operations) {
++  uint8_t actions = desktop::window::kDragNone;
++  if (operations & DragDropTypes::DRAG_COPY) {
++    actions |= desktop::window::kDragCopy;
++  }
++  if (operations & DragDropTypes::DRAG_MOVE) {
++    actions |= desktop::window::kDragMove;
++  }
++  if (operations & DragDropTypes::DRAG_LINK) {
++    actions |= desktop::window::kDragLink;
++  }
++  return actions;
++}
++
++int OperationsForActions(uint8_t actions) {
++  int operations = DragDropTypes::DRAG_NONE;
++  if (actions & desktop::window::kDragCopy) {
++    operations |= DragDropTypes::DRAG_COPY;
++  }
++  if (actions & desktop::window::kDragMove) {
++    operations |= DragDropTypes::DRAG_MOVE;
++  }
++  if (actions & desktop::window::kDragLink) {
++    operations |= DragDropTypes::DRAG_LINK;
++  }
++  return operations;
++}
++
++mojom::DragOperation OperationForAction(uint8_t action) {
++  switch (action) {
++    case desktop::window::kDragCopy:
++      return mojom::DragOperation::kCopy;
++    case desktop::window::kDragMove:
++      return mojom::DragOperation::kMove;
++    case desktop::window::kDragLink:
++      return mojom::DragOperation::kLink;
++    default:
++      return mojom::DragOperation::kNone;
++  }
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_drag.h b/ui/ozone/platform/desktopos/desktopos_drag.h
+new file mode 100644
+index 0000000000..9549d28b1f
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_drag.h
+@@ -0,0 +1,53 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_DRAG_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_DRAG_H_
++
++#include <window/clipboard.h>
++
++#include <cstdint>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "ui/base/dragdrop/mojom/drag_drop_types.mojom-forward.h"
++
++namespace ui {
++
++class OSExchangeData;
++
++// What a drag carries as the DesktopOS compositor carries it between programs
++// (the OS checkout's services/windows.md, Drag and drop): items in MIME
++// formats, under the clipboard's bounds, which only the window a drag is
++// dropped on reads, and only once it is dropped.
++
++// The items a drag of `data` carries, in the formats other programs read, most
++// specific first: files as the OS's file managers carry them
++// (application/x-desktop-files) and as file: URIs, a link as its URI, HTML,
++// plain text and a page's own data. A format that would take the items past
++// the bounds is left out.
++std::vector<desktop::window::ClipboardItem> DragItems(
++    const OSExchangeData& data);
++
++// The data a drop of `items` holds.
++std::unique_ptr<OSExchangeData> DroppedData(
++    const std::vector<desktop::window::ClipboardItem>& items);
++
++// Data of the kinds `formats` name with nothing real in them, which is what a
++// drag from another program is to Chromium until it is dropped: enough for a
++// page to see what kinds a drag over it holds, which is all a page sees
++// before a drop.
++std::unique_ptr<OSExchangeData> OfferedData(
++    const std::vector<std::string>& formats);
++
++// Chromium's DragDropTypes operations as the compositor's actions
++// (window/drag.h), and back; and the compositor's one action as Chromium's.
++uint8_t ActionsForOperations(int operations);
++int OperationsForActions(uint8_t actions);
++mojom::DragOperation OperationForAction(uint8_t action);
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_DRAG_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index b0936af10e..2759551f9c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -4,8 +4,11 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_window.h"
+ 
++#include <window/drag.h>
++
+ #include <algorithm>
+ #include <array>
++#include <cmath>
+ #include <map>
+ #include <memory>
+ #include <optional>
+@@ -13,13 +16,18 @@
+ 
+ #include "base/functional/bind.h"
+ #include "base/no_destructor.h"
++#include "base/run_loop.h"
+ #include "base/strings/utf_string_conversion_utils.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/bind_post_task.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/base/cursor/cursor.h"
+ #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
++#include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
++#include "ui/base/dragdrop/os_exchange_data.h"
++#include "ui/base/dragdrop/os_exchange_data_provider.h"
+ #include "ui/base/owned_window_anchor.h"
+ #include "ui/display/types/display_constants.h"
+ #include "ui/events/event.h"
+@@ -29,10 +37,14 @@
+ #include "ui/events/keycodes/keyboard_code_conversion.h"
+ #include "ui/gfx/geometry/point_conversions.h"
+ #include "ui/gfx/geometry/rect.h"
++#include "ui/gfx/image/image_skia.h"
++#include "ui/gfx/image/image_skia_rep.h"
+ #include "ui/ozone/common/bitmap_cursor.h"
+ #include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/platform/desktopos/desktopos_drag.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
++#include "ui/platform_window/wm/wm_drop_handler.h"
+ 
+ namespace ui {
+ 
+@@ -250,6 +262,14 @@ std::string CursorName(mojom::CursorType type) {
+     case mojom::CursorType::kNoDrop:
+     case mojom::CursorType::kDndNone:
+       return "not-allowed";
++    case mojom::CursorType::kCopy:
++    case mojom::CursorType::kDndCopy:
++      return "drag-copy";
++    case mojom::CursorType::kAlias:
++    case mojom::CursorType::kDndLink:
++      return "drag-link";
++    case mojom::CursorType::kDndMove:
++      return "drag-move";
+     case mojom::CursorType::kZoomIn:
+       return "zoom-in";
+     case mojom::CursorType::kZoomOut:
+@@ -277,8 +297,8 @@ std::string CursorName(mojom::CursorType type) {
+     case mojom::CursorType::kNorthWestSouthEastNoResize:
+       return "resize-nwse";
+     default:
+-      // The pointer, and those the set has nothing near: copy, alias, a context
+-      // menu, and the drag-and-drop cursors other than refusal.
++      // The pointer, and those the set has nothing near, such as a context
++      // menu's.
+       return "";
+   }
+ }
+@@ -299,6 +319,56 @@ gfx::AcceleratedWidget NextWidget() {
+ // go to the popup of its chain that has capture (DispatchLocated).
+ DesktopOSWindow* g_capture = nullptr;
+ 
++// What a drag this process started carries, whole, while it lasts: a window of
++// this process it is over is given this rather than what the compositor
++// carries, which is only what other programs read and what fits its bounds.
++std::unique_ptr<OSExchangeDataProvider>& OutgoingDrag() {
++  static base::NoDestructor<std::unique_ptr<OSExchangeDataProvider>> outgoing;
++  return *outgoing;
++}
++
++// A drag image as the compositor shows it: drawn at `scale` pixels to a
++// logical unit, at most window::kMaximumDragIcon units a side, shrunk to fit
++// keeping its shape, with `offset`, the drag point from its top left corner,
++// on the pointer.
++DesktopOSWindowConnection::DragIcon IconFor(const gfx::ImageSkia& image,
++                                            const gfx::Vector2d& offset,
++                                            float scale) {
++  DesktopOSWindowConnection::DragIcon icon;
++  if (image.isNull() || image.width() <= 0 || image.height() <= 0) {
++    return icon;
++  }
++  SkBitmap bitmap = image.GetRepresentation(scale).GetBitmap();
++  if (bitmap.drawsNothing()) {
++    return icon;
++  }
++  SkBitmap premultiplied;
++  if (!premultiplied.tryAllocPixels(
++          SkImageInfo::MakeN32Premul(bitmap.width(), bitmap.height())) ||
++      !bitmap.readPixels(premultiplied.pixmap())) {
++    return icon;
++  }
++  icon.width = static_cast<uint32_t>(premultiplied.width());
++  icon.height = static_cast<uint32_t>(premultiplied.height());
++  icon.pixels.resize(static_cast<size_t>(icon.width) * icon.height);
++  for (uint32_t row = 0; row < icon.height; ++row) {
++    std::copy_n(premultiplied.getAddr32(0, static_cast<int>(row)), icon.width,
++                icon.pixels.begin() + static_cast<size_t>(row) * icon.width);
++  }
++  const float most = static_cast<float>(desktop::window::kMaximumDragIcon);
++  const float fit = std::min({1.0f, most / static_cast<float>(image.width()),
++                              most / static_cast<float>(image.height())});
++  icon.logical_width =
++      std::max(1u, static_cast<uint32_t>(std::lround(image.width() * fit)));
++  icon.logical_height =
++      std::max(1u, static_cast<uint32_t>(std::lround(image.height() * fit)));
++  icon.hotspot_x = static_cast<uint32_t>(
++      std::clamp<long>(std::lround(offset.x() * fit), 0, icon.logical_width));
++  icon.hotspot_y = static_cast<uint32_t>(
++      std::clamp<long>(std::lround(offset.y() * fit), 0, icon.logical_height));
++  return icon;
++}
++
+ // Every window, by widget, on the UI thread.
+ std::map<gfx::AcceleratedWidget, DesktopOSWindow*>& Windows() {
+   static base::NoDestructor<std::map<gfx::AcceleratedWidget, DesktopOSWindow*>>
+@@ -343,6 +413,9 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+   }
+   delegate_->OnAcceleratedWidgetAvailable(widget_);
+   SetDesktopOSExtension(this, this);
++  if (kind_ == Kind::kTiled || kind_ == Kind::kPopup) {
++    SetWmDragHandler(this, this);
++  }
+   if (kind_ == Kind::kTiled) {
+     OpenConnection();
+   }
+@@ -684,10 +757,38 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         }
+         break;
+       case desktop::window::Input::kReset:
++        // Lost input may have held a drag's end, over this window or from it.
++        if (WmDropHandler* handler = GetWmDropHandler(*this)) {
++          handler->OnDragLeave();
++        }
++        if (weak && drag_finished_) {
++          CancelDrag();
++          OnDragEnded(desktop::window::kDragNone);
++        }
++        if (weak) {
++          ReleaseHeld();
++        }
++        break;
+       case desktop::window::Input::kKeyboardCaptureChanged:
+       case desktop::window::Input::kCaptureChanged:
+         ReleaseHeld();
+         break;
++      case desktop::window::Input::kDragEnter:
++      case desktop::window::Input::kDragMotion:
++        OnDragOver(event);
++        break;
++      case desktop::window::Input::kDragLeave:
++        drag_answer_ = desktop::window::kDragNone;
++        if (WmDropHandler* handler = GetWmDropHandler(*this)) {
++          handler->OnDragLeave();
++        }
++        break;
++      case desktop::window::Input::kDrop:
++        OnDrop();
++        break;
++      case desktop::window::Input::kDragEnded:
++        OnDragEnded(event.dragAction);
++        break;
+       case desktop::window::Input::kClose:
+         delegate_->OnCloseRequest();
+         break;
+@@ -869,6 +970,200 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+   }
+ }
+ 
++bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
++                                int operations,
++                                mojom::DragEventSource source,
++                                gfx::NativeCursor cursor,
++                                bool can_grab_pointer,
++                                base::OnceClosure drag_started_callback,
++                                DragFinishedCallback drag_finished_callback,
++                                LocationDelegate* location_delegate) {
++  const uint8_t actions = ActionsForOperations(operations);
++  if (closed_ || !open_ || drag_finished_ || OutgoingDrag() ||
++      actions == desktop::window::kDragNone) {
++    return false;
++  }
++  OutgoingDrag() = data.provider().Clone();
++  drag_finished_ = std::move(drag_finished_callback);
++  auto items = std::make_shared<std::vector<desktop::window::ClipboardItem>>(
++      DragItems(data));
++  auto icon = std::make_shared<DesktopOSWindowConnection::DragIcon>(
++      IconFor(data.provider().GetDragImage(),
++              data.provider().GetDragImageOffset(), scale_));
++  auto done = std::make_shared<base::OnceCallback<void(bool)>>(
++      base::BindPostTask(base::SequencedTaskRunner::GetCurrentDefault(),
++                         base::BindOnce(&DesktopOSWindow::OnDragStarted,
++                                        weak_factory_.GetWeakPtr(),
++                                        std::move(drag_started_callback))));
++  DesktopOSConnection::Get().Post(
++      [widget = widget_, items, actions, icon, done] {
++        DesktopOSWindowConnection* connection =
++            DesktopOSConnection::Get().Find(widget);
++        if (!connection) {
++          std::move(*done).Run(false);
++          return;
++        }
++        connection->Drag(std::move(*items), actions, std::move(*icon),
++                         std::move(*done));
++      });
++
++  // Until the compositor says the drag has ended, or would not start it.
++  base::RunLoop loop(base::RunLoop::Type::kNestableTasksAllowed);
++  drag_quit_ = loop.QuitClosure();
++  auto alive = weak_factory_.GetWeakPtr();
++  loop.Run();
++  return !!alive;
++}
++
++void DesktopOSWindow::OnDragStarted(base::OnceClosure started, bool taken) {
++  if (!drag_finished_) {
++    return;
++  }
++  if (!taken) {
++    // Refused, as when the press that began it had already come up.
++    OnDragEnded(desktop::window::kDragNone);
++    return;
++  }
++  std::move(started).Run();
++}
++
++void DesktopOSWindow::OnDragEnded(uint8_t action) {
++  if (!drag_finished_) {
++    return;
++  }
++  OutgoingDrag().reset();
++  WithConnection(
++      [](DesktopOSWindowConnection& connection) { connection.EndDrag(); });
++  // Hearing the drag end may destroy this window, so the loop's quit closure
++  // is taken first.
++  base::OnceClosure quit = std::move(drag_quit_);
++  auto alive = weak_factory_.GetWeakPtr();
++  std::move(drag_finished_).Run(OperationForAction(action));
++  // The press the drag took has no release of its own.
++  if (alive) {
++    ReleaseButtons();
++  }
++  if (quit) {
++    std::move(quit).Run();
++  }
++}
++
++void DesktopOSWindow::CancelDrag() {
++  WithConnection(
++      [](DesktopOSWindowConnection& connection) { connection.CancelDrag(); });
++}
++
++// The icon is drawn once, as the drag starts.
++void DesktopOSWindow::UpdateDragImage(const gfx::ImageSkia& image,
++                                      const gfx::Vector2d& offset) {}
++
++void DesktopOSWindow::OnDragOver(const desktop::window::Event& event) {
++  WmDropHandler* handler = GetWmDropHandler(*this);
++  if (!handler) {
++    return;
++  }
++  const gfx::PointF point(event.x, event.y);
++  const int operations = OperationsForActions(event.dragActions);
++  const int modifiers = focused_ ? modifiers_ : 0;
++  const bool entered = event.kind == desktop::window::Input::kDragEnter;
++  auto alive = weak_factory_.GetWeakPtr();
++  if (entered) {
++    handler->OnDragEnter(point, operations, modifiers);
++    if (!alive) {
++      return;
++    }
++    handler->OnDragDataAvailable(
++        OutgoingDrag()
++            ? std::make_unique<OSExchangeData>(OutgoingDrag()->Clone())
++            : OfferedData(event.formats));
++    if (!alive) {
++      return;
++    }
++  }
++  const int chosen =
++      handler->OnDragMotion(point, operations, modifiers) & operations;
++  if (!alive) {
++    return;
++  }
++  // One action: Chromium chooses one, or answers with all it would take while
++  // it has no data.
++  const uint8_t actions = ActionsForOperations(chosen);
++  const uint8_t action = (actions & desktop::window::kDragMove)
++                             ? desktop::window::kDragMove
++                         : (actions & desktop::window::kDragCopy)
++                             ? desktop::window::kDragCopy
++                             : (actions & desktop::window::kDragLink);
++  // Every entry is answered, since the compositor forgets an answer as the
++  // drag leaves; after that, only a change.
++  if (entered || action != drag_answer_) {
++    drag_answer_ = action;
++    WithConnection([action](DesktopOSWindowConnection& connection) {
++      connection.AcceptDrag(action);
++    });
++  }
++}
++
++void DesktopOSWindow::OnDrop() {
++  WmDropHandler* handler = GetWmDropHandler(*this);
++  drag_answer_ = desktop::window::kDragNone;
++  if (!handler) {
++    return;
++  }
++  // A drag this process started is dropped with its whole data.
++  if (OutgoingDrag()) {
++    auto alive = weak_factory_.GetWeakPtr();
++    handler->OnDragDataAvailable(
++        std::make_unique<OSExchangeData>(OutgoingDrag()->Clone()));
++    if (alive) {
++      handler->OnDragDrop(focused_ ? modifiers_ : 0);
++    }
++    return;
++  }
++  auto done = std::make_shared<base::OnceCallback<void(
++      std::optional<std::vector<desktop::window::ClipboardItem>>)>>(
++      base::BindPostTask(base::SequencedTaskRunner::GetCurrentDefault(),
++                         base::BindOnce(&DesktopOSWindow::OnDropped,
++                                        weak_factory_.GetWeakPtr(), serial_)));
++  WithConnection([done](DesktopOSWindowConnection& connection) {
++    connection.Dropped(std::move(*done));
++  });
++}
++
++void DesktopOSWindow::OnDropped(
++    uint32_t serial,
++    std::optional<std::vector<desktop::window::ClipboardItem>> items) {
++  WmDropHandler* handler = GetWmDropHandler(*this);
++  if (serial != serial_ || closed_ || !handler) {
++    return;
++  }
++  if (!items) {
++    handler->OnDragLeave();
++    return;
++  }
++  auto alive = weak_factory_.GetWeakPtr();
++  handler->OnDragDataAvailable(DroppedData(*items));
++  if (alive) {
++    handler->OnDragDrop(focused_ ? modifiers_ : 0);
++  }
++}
++
++void DesktopOSWindow::ReleaseButtons() {
++  auto weak = weak_factory_.GetWeakPtr();
++  const base::TimeTicks now = base::TimeTicks::Now();
++  for (int button :
++       {EF_LEFT_MOUSE_BUTTON, EF_MIDDLE_MOUSE_BUTTON, EF_RIGHT_MOUSE_BUTTON}) {
++    if (buttons_ & button) {
++      MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
++                         modifiers_ | buttons_, button);
++      buttons_ &= ~button;
++      DispatchLocated(&release);
++      if (!weak) {
++        return;
++      }
++    }
++  }
++}
++
+ void DesktopOSWindow::ReleaseHeld() {
+   auto weak = weak_factory_.GetWeakPtr();
+   const base::TimeTicks now = base::TimeTicks::Now();
+@@ -885,18 +1180,7 @@ void DesktopOSWindow::ReleaseHeld() {
+       return;
+     }
+   }
+-  for (int button : {EF_LEFT_MOUSE_BUTTON, EF_MIDDLE_MOUSE_BUTTON,
+-                     EF_RIGHT_MOUSE_BUTTON}) {
+-    if (buttons_ & button) {
+-      MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
+-                         modifiers_ | buttons_, button);
+-      buttons_ &= ~button;
+-      DispatchLocated(&release);
+-      if (!weak) {
+-        return;
+-      }
+-    }
+-  }
++  ReleaseButtons();
+ }
+ 
+ gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
+@@ -945,6 +1229,14 @@ void DesktopOSWindow::Close() {
+   if (closed_) {
+     return;
+   }
++  // A drag the window started ends with it.
++  if (drag_finished_) {
++    auto alive = weak_factory_.GetWeakPtr();
++    OnDragEnded(desktop::window::kDragNone);
++    if (!alive || closed_) {
++      return;
++    }
++  }
+   closed_ = true;
+   CloseConnection();
+   delegate_->OnClosed();
+@@ -961,7 +1253,12 @@ bool DesktopOSWindow::ShouldWindowContentsBeTransparent() const {
+   return translucent_;
+ }
+ 
+-void DesktopOSWindow::PrepareForShutdown() {}
++void DesktopOSWindow::PrepareForShutdown() {
++  if (drag_finished_) {
++    CancelDrag();
++    OnDragEnded(desktop::window::kDragNone);
++  }
++}
+ 
+ void DesktopOSWindow::SetBoundsInPixels(const gfx::Rect& bounds) {
+   if (kind_ == Kind::kTiled) {
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index ae5e4147b9..e52324d86f 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -11,6 +11,7 @@
+ #include <string>
+ #include <vector>
+ 
++#include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+@@ -23,6 +24,7 @@
+ #include "ui/platform_window/platform_window.h"
+ #include "ui/platform_window/platform_window_delegate.h"
+ #include "ui/platform_window/platform_window_init_properties.h"
++#include "ui/platform_window/wm/wm_drag_handler.h"
+ 
+ namespace ui {
+ 
+@@ -37,7 +39,15 @@ class LocatedEvent;
+ // origin, since the screen is that window's (DesktopOSScreen). Lives on the UI
+ // thread; its compositor window lives on the connection's thread
+ // (DesktopOSConnection).
+-class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
++//
++// Drags go through the compositor (the OS checkout's services/windows.md, Drag
++// and drop): a drag Chromium starts carries what other programs read of its
++// data (DragItems), and one over a window, from Chromium or another program,
++// goes to the window's drop handler, which sees only the kinds of another
++// program's data until it is dropped (OfferedData).
++class DesktopOSWindow : public PlatformWindow,
++                        public DesktopOSExtension,
++                        public WmDragHandler {
+  public:
+   DesktopOSWindow(PlatformWindowDelegate* delegate,
+                   const PlatformWindowInitProperties& properties);
+@@ -92,6 +102,19 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+                       const gfx::ImageSkia& app_icon) override;
+   void SizeConstraintsChanged() override;
+ 
++  // WmDragHandler:
++  bool StartDrag(const OSExchangeData& data,
++                 int operations,
++                 mojom::DragEventSource source,
++                 gfx::NativeCursor cursor,
++                 bool can_grab_pointer,
++                 base::OnceClosure drag_started_callback,
++                 DragFinishedCallback drag_finished_callback,
++                 LocationDelegate* location_delegate) override;
++  void CancelDrag() override;
++  void UpdateDragImage(const gfx::ImageSkia& image,
++                       const gfx::Vector2d& offset) override;
++
+   // DesktopOSExtension:
+   void ShowFileDialog(
+       FileRequest request,
+@@ -140,6 +163,20 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   // a request is on its way, whose answer is newer.
+   void FollowFullscreen(bool fullscreen);
+ 
++  // A drag this window started was taken up by the compositor, or not, and
++  // ended with `action`.
++  void OnDragStarted(base::OnceClosure started, bool taken);
++  void OnDragEnded(uint8_t action);
++  // A drag over this window: entering or moving, which the drop handler
++  // answers; leaving; and a drop, whose items OnDropped gets.
++  void OnDragOver(const desktop::window::Event& event);
++  void OnDrop();
++  void OnDropped(
++      uint32_t serial,
++      std::optional<std::vector<desktop::window::ClipboardItem>> items);
++  // Releases held buttons without the keys, as after a drag took the press.
++  void ReleaseButtons();
++
+   void DispatchKey(const desktop::window::Event& event);
+   // Super+C, X or V, which the compositor sends as editing requests rather
+   // than keys, as Control with the key, which is what Chromium copies, cuts
+@@ -215,6 +252,13 @@ class DesktopOSWindow : public PlatformWindow, public DesktopOSExtension {
+   std::vector<uint16_t> pressed_;
+   gfx::PointF pointer_;
+ 
++  // While a drag this window started lasts: what hears it end, and the nested
++  // loop StartDrag runs, which it quits.
++  DragFinishedCallback drag_finished_;
++  base::OnceClosure drag_quit_;
++  // The action last told the compositor for a drag over this window.
++  uint8_t drag_answer_ = 0;
++
+   base::WeakPtrFactory<DesktopOSWindow> weak_factory_{this};
+ };
+ 
