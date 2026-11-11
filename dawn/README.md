@@ -3,8 +3,8 @@
 This port builds Dawn's end-to-end tests, `dawn_end2end_tests`, as a bundle of the same name: Dawn,
 Chromium's WebGPU, drawing with its Vulkan backend over the OS's Vulkan driver, which is
 [Venus](../../DesktopOS/ports/mesa/README.md#venus) under UTM and RADV on the laptop's AMD GPU. It
-checks the driver stack WebGPU would use before Chromium's GPU process depends on it
-([next steps](../chromium/README.md#3-the-gpu-process-and-acceleration)). It is built from the
+checks the driver stack that Chromium's WebGPU runs on
+([WebGPU](../chromium/README.md#how-it-is-ported)). It is built from the
 chromium port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)), and builds for
 aarch64 and x86_64.
 
@@ -16,9 +16,7 @@ aarch64 and x86_64.
 ```
 
 GN loads only `//third_party/dawn/src/dawn/tests:dawn_end2end_tests` and what it depends on. The
-build is in `build/gclient/chromium/src/out/dawn-<arch>`, with `dawn_enable_vulkan` set, since Dawn
-leaves its Vulkan backend out on DesktopOS by default while Chromium builds no WebGPU. It stages
-`out/<arch>/dawn_end2end_tests`:
+build is in `build/gclient/chromium/src/out/dawn-<arch>`. It stages `out/<arch>/dawn_end2end_tests`:
 
 ```
 dawn_end2end_tests/dawn_end2end_tests     the tests, stripped (20 MB on aarch64)
@@ -86,5 +84,5 @@ in-process capture, neither of which builds for DesktopOS, are off. The port's
 backend is not built here.
 
 None of the Vulkan backend's external memory and semaphore services is built for DesktopOS, so
-Dawn cannot import or export images and semaphores, which Chromium's GPU process shares with the
-compositor and with Skia.
+Dawn cannot import or export images and semaphores, and Chromium's GPU process shares images with
+it through copies ([WebGPU](../chromium/README.md#how-it-is-ported)).

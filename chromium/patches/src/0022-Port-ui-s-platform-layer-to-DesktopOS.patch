@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:48:44 -0400
-Subject: [PATCH 22/69] Port ui's platform layer to DesktopOS
+Subject: [PATCH 22/70] Port ui's platform layer to DesktopOS
 
 ui/base takes the Aura Linux resource bundle, the non-backed drag data
 provider and the Linux idle detection, which asks the screen. A file

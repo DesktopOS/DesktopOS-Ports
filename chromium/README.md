@@ -271,7 +271,22 @@ Linux where it is a Unix:
   composited in software has its frames read back. ANGLE's system information lists the Vulkan
   driver's devices, as on Fuchsia. Chromium rasterizes on the GPU by default only on Windows, macOS,
   ChromeOS and Android, and elsewhere through a field trial, so `0052` turns it on for DesktopOS.
-  WebGPU is not built.
+- **WebGPU** is Dawn's, on its Vulkan backend over the same driver as ANGLE, in the GPU process, and
+  on by default, as on Chromium's other platforms (`0070`). Pages are given Dawn's adapter for the
+  Vulkan device: Venus under UTM, and RADV on the laptop, where WebGPU has not been tried. Dawn's
+  Vulkan device shares no memory with ANGLE's, since none of Dawn's external memory or semaphore
+  services is built for DesktopOS, so an image WebGPU shares with the rest of Chromium, such as a
+  WebGPU canvas's frame, is an ANGLE texture that Dawn reaches through copies, Chromium's fallback
+  for an image Dawn cannot share (`DawnFallbackImageRepresentation`): when Dawn's access begins, the
+  texture is read back and uploaded to one of Dawn's, if it holds anything, and when it ends, Dawn's
+  is read back through a buffer and uploaded to ANGLE's. A canvas's frame is only written, so each
+  frame is one copy out of Dawn. A video frame reaches WebGPU as on Linux, drawn into such a
+  texture, and Dawn's access to native pixmaps is not built, since Chromium orders it with sync
+  files, which DesktopOS does not have. Where Viz composites in software, Chromium's compositor
+  draws no image of the GPU's, so a WebGPU canvas is not shown there, as on any platform, and when
+  Viz turns GPU compositing off while a page runs, as it does at startup where windows cannot have
+  GPU surfaces, the renderer's GPU channel is lost, and with it the page's WebGPU device and
+  adapter.
 - **Video decoding on the GPU** is Chromium's VA-API decoder, built as for Linux (`0058` in
   [patches/src](patches/src)), where the OS has a VA-API driver for the GPU: radeonsi
   on the laptop's AMD GPU ([video](../../DesktopOS/drivers/video.md)). The GPU process opens
@@ -509,10 +524,12 @@ than the SDK's release has.
   a profile made later, so a compromised one reaches what the profile holds. The GPU process keeps
   `loader` for its drivers' `dlopen`, so it can start programs, each with no more than it has. That
   its restriction is enough for RADV and VA-API on the laptop is assumed.
-- **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). WebGPU is not
-  built. The GPU needs a Vulkan device on
-  which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM none with the
-  MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
+- **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). The GPU needs a
+  Vulkan device on which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM
+  none with the MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
+- **WebGPU** copies every image it shares with the rest of Chromium through memory
+  ([WebGPU](#how-it-is-ported)): each frame of a WebGPU canvas is read back from Dawn's texture on
+  the processor and uploaded to ANGLE's, and Dawn's queue is waited for on the processor to do it.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
@@ -580,8 +597,9 @@ than the SDK's release has.
   implement (the screen saver and idle time, modal windows, the battery, resident page counts), a
   missing `liboptimization_guide_internal.so`, which it loads only if it is there, and a repeated
   "Requested load of chrome://newtab/ for incorrect profile type".
-- **Not tried.** Importing bookmarks from a file, a profile holding data under `v10`, and a browser
-  run from outside `/User/Apps`. Latency and audio-video synchronization have not been measured.
+- **Not tried.** WebGPU on the laptop's RADV, importing bookmarks from a file, a profile holding
+  data under `v10`, and a browser run from outside `/User/Apps`. Latency and audio-video
+  synchronization have not been measured.
 
 ## Next steps
 
@@ -651,11 +669,19 @@ Then:
   surfaces only where the compositor composes on the AMD GPU
   ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), so under
   QEMU and UTM Viz goes on compositing in software;
-- Dawn for WebGPU. Chromium builds no Dawn for DesktopOS; the [dawn](../dawn/README.md) port builds
-  its Vulkan backend with its end-to-end tests, which mostly pass over Venus under UTM
-  ([known problems](../dawn/README.md#known-problems)). RADV has
-  not been tried. Dawn builds none of its Vulkan external memory or semaphore services for
-  DesktopOS, which a GPU process sharing images with the compositor would need.
+- WebGPU's images without copies on RADV. Each frame of a WebGPU canvas goes from Dawn's
+  texture through memory into ANGLE's ([WebGPU](#how-it-is-ported)). Linux and ChromeOS share such
+  an image between Dawn and the rest of Chromium as a native pixmap that both import, with sync
+  files ordering their work (`OzoneImageBacking`). RADV already exports and imports memory as
+  libgpu descriptors, which ANGLE imports as dma-bufs for VA-API's frames. The rest would be:
+  sync files, which [Mesa's port](../../DesktopOS/ports/mesa/README.md#radv) refuses to export or
+  import, since its syncobjs belong to one process (ANGLE's and Dawn's devices in the GPU process
+  share that process's RADV context, so sync files of the process alone would serve them, and one
+  that reaches the compositor would need the GPU service); Chromium's `libsync` calls over them;
+  native pixmaps allocated through Vulkan in the Ozone platform, as GBM allocates them on Linux;
+  and Dawn's dma-buf memory and sync file semaphore services, with Chromium's Ozone image backing
+  given to WebGPU on DesktopOS. Venus under UTM imports no memory, so the copies would stay
+  there.
 
 ### 4. Media and the rest
 

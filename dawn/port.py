@@ -20,8 +20,6 @@ def build(port):
             "is_component_build": False,
             "symbol_level": 1,
             "enable_nocompile_tests": False,
-            # The Vulkan backend, off by default on DesktopOS while Chromium draws in software.
-            "dawn_enable_vulkan": True,
             # ANGLE, which the tests of Dawn's OpenGL ES backend draw with. That backend is off on DesktopOS.
             "dawn_tests_use_angle": False,
         },

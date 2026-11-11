@@ -5,9 +5,8 @@ Subject: [PATCH] Build Dawn for DesktopOS
 
 DesktopOS is a POSIX platform of its own to Dawn. A program's path is
 the AT_EXECFN its auxiliary vector carries, and a module's, the one
-dladdr reports. Chromium draws in software on DesktopOS, so the Vulkan
-backend is built only when dawn_enable_vulkan asks for it, as Dawn's
-end-to-end tests do. It opens the system's libvulkan.so by name
+dladdr reports. The Vulkan backend, which Chromium's WebGPU runs on
+there, is built by default. It opens the system's libvulkan.so by name
 alone, which DesktopOS's loader resolves in the bundle's Libraries and
 then the system's, rather than in the module's and executable's
 directories as well, each of which the loader would log as a path it
@@ -16,17 +15,17 @@ there, as on Android and iOS, and so is RenderDoc's in-process capture,
 whose API has no DesktopOS build. None of the Vulkan backend's external
 memory and semaphore services is built for it.
 ---
- scripts/dawn_features.gni            |  5 ++++-
+ scripts/dawn_features.gni            |  5 +++--
  src/dawn/common/BUILD.gn             |  2 +-
  src/dawn/common/SystemUtils.cpp      | 17 ++++++++++++++++-
  src/dawn/native/BUILD.gn             |  6 ++++--
  src/dawn/native/Instance.cpp         |  6 +++++-
  src/dawn/native/vulkan/BackendVk.cpp |  2 ++
  src/utils/platform.h                 |  8 ++++++++
- 7 files changed, 40 insertions(+), 6 deletions(-)
+ 7 files changed, 39 insertions(+), 7 deletions(-)
 
 diff --git a/scripts/dawn_features.gni b/scripts/dawn_features.gni
-index 9605846a7f..8789285936 100644
+index 9605846a7f..f16cf4674e 100644
 --- a/scripts/dawn_features.gni
 +++ b/scripts/dawn_features.gni
 @@ -87,7 +87,8 @@ if (build_with_chromium) {
@@ -39,15 +38,15 @@ index 9605846a7f..8789285936 100644
    dawn_use_swiftshader = false
  } else {
    declare_args() {
-@@ -158,6 +159,8 @@ declare_args() {
- 
-   # Enables the compilation of Dawn's Vulkan backend
+@@ -160,7 +161,7 @@ declare_args() {
    # Disables vulkan when compiling for UWP, since UWP only supports d3d
-+  # DesktopOS's Chromium draws in software, so its Vulkan backend is built only
-+  # when asked for, as Dawn's own tests are.
    dawn_enable_vulkan = dawn_maximal != false || is_linux || is_chromeos ||
                         (is_win && !dawn_is_winuwp) || is_fuchsia ||
-                        is_android || dawn_use_swiftshader
+-                       is_android || dawn_use_swiftshader
++                       is_android || is_desktopos || dawn_use_swiftshader
+ 
+   # Enables error injection for faking failures to native API calls
+   dawn_enable_error_injection = is_debug || use_fuzzing_engine
 diff --git a/src/dawn/common/BUILD.gn b/src/dawn/common/BUILD.gn
 index b940fb13ad..f2f244c2c1 100644
 --- a/src/dawn/common/BUILD.gn

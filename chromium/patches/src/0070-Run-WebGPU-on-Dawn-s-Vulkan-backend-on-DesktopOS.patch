@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 11 Nov 2026 13:52:27 -0500
+Subject: [PATCH 70/70] Run WebGPU on Dawn's Vulkan backend on DesktopOS
+
+Chromium builds Dawn for DesktopOS (use_dawn), and the GPU process
+serves WebGPU by default (kWebGPUService), on Dawn's Vulkan backend over
+the system's Vulkan driver, the one ANGLE draws with.
+
+Dawn's Vulkan device shares no memory with ANGLE's: none of Dawn's
+external memory services is built for DesktopOS. So the adapter is not
+required to import external images, and a SharedImage with WebGPU usage
+is an ANGLE texture (GLTextureImageBacking) that Dawn reads and writes
+through copies, Chromium's fallback for an image Dawn cannot share:
+DawnFallbackImageRepresentation copies the texture into one of Dawn's
+when an access begins, if it holds anything, and back when it ends,
+through memory. That path is the only one on DesktopOS, so it is not
+reported as an unexpected one, and only formats whose pixels can be
+uploaded and read back are given WebGPU usage. Storage-binding canvas
+textures are allowed, since the texture Dawn draws in is its own.
+
+Dawn's access to native pixmaps (DawnOzoneImageRepresentation) is left
+out: Chromium orders it with sync files, through libsync, and DesktopOS
+has none.
+---
+ gpu/command_buffer/service/BUILD.gn                   |  4 +++-
+ .../service/shared_image/gl_texture_image_backing.cc  |  4 ++++
+ .../shared_image/gl_texture_image_backing_factory.cc  | 11 ++++++++++-
+ .../service/shared_image/ozone_image_backing.cc       |  8 ++++++--
+ gpu/command_buffer/service/webgpu_decoder_impl.cc     | 11 ++++++++++-
+ gpu/config/gpu_finch_features.cc                      |  3 ++-
+ ui/gl/features.gni                                    |  2 +-
+ 7 files changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index dfd4182a87..34ecfce844 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -513,7 +513,9 @@ target(link_target_type, "gles2_sources") {
+         "shared_image/dawn_gl_texture_representation.h",
+       ]
+     }
+-    if (use_ozone) {
++    # DesktopOS has no sync files, which Dawn's access to native pixmaps is
++    # synchronized with.
++    if (use_ozone && !is_desktopos) {
+       sources += [
+         "shared_image/dawn_ozone_image_representation.cc",
+         "shared_image/dawn_ozone_image_representation.h",
+diff --git a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
+index 3ff097abae..44dc48664b 100644
+--- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
+@@ -424,10 +424,14 @@ std::unique_ptr<DawnImageRepresentation> GLTextureImageBacking::ProduceDawn(
+ 
+   // TODO (crbug.com/1434885) - Delete this code path if it's not used.
+   // Otherwise optimize this path with a GPU copy.
++  // On DesktopOS this is how WebGPU reaches every GL texture
++  // (GLTextureImageBackingFactory::IsSupported), so it is not reported.
++#if !BUILDFLAG(IS_DESKTOPOS)
+   SCOPED_CRASH_KEY_STRING256("", "GLSharedImage_DebugLabel", debug_label());
+   SCOPED_CRASH_KEY_STRING32("", "GLSharedImage_Usage",
+                             base::NumberToString(uint32_t(usage())));
+   base::debug::DumpWithoutCrashing();
++#endif
+ 
+ #if BUILDFLAG(USE_DAWN)
+   // This is a slow path with a GPU<=>CPU<=>GPU copy.
+diff --git a/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
+index 6803b04246..69f7480433 100644
+--- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
+@@ -158,7 +158,16 @@ bool GLTextureImageBackingFactory::IsSupported(
+ 
+   // Only supports WebGPU usages on ANGLE/GL on a Skia/GL context
+   if (usage.HasAny(kWebGPUUsages)) {
+-#if BUILDFLAG(USE_DAWN) && BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
++#if BUILDFLAG(IS_DESKTOPOS) && BUILDFLAG(USE_DAWN)
++    // Dawn's Vulkan device shares no memory with ANGLE's on DesktopOS, so
++    // WebGPU reads and writes the texture through copies
++    // (GLTextureImageBacking::ProduceDawn), which needs the format's pixels
++    // to be uploaded and read back.
++    if (gr_context_type != GrContextType::kGL ||
++        !GLTextureImageBacking::SupportsPixelUploadWithFormat(format)) {
++      return false;
++    }
++#elif BUILDFLAG(USE_DAWN) && BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
+ #if BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
+     if (enable_webgpu_on_vk_via_gl_interop_) {
+       // WebGPU usages will be handled by ExternalVkImageBackingFactory when
+diff --git a/gpu/command_buffer/service/shared_image/ozone_image_backing.cc b/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
+index 6855b869a5..41873450ae 100644
+--- a/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
+@@ -55,7 +55,9 @@
+ #if BUILDFLAG(USE_DAWN)
+ #include "gpu/command_buffer/service/dawn_context_provider.h"
+ #include "gpu/command_buffer/service/graphite_utils.h"
++#if !BUILDFLAG(IS_DESKTOPOS)
+ #include "gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.h"
++#endif
+ #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
+ #include "third_party/skia/include/gpu/graphite/Context.h"
+ #include "third_party/skia/include/gpu/graphite/Image.h"
+@@ -160,7 +162,7 @@ std::unique_ptr<DawnImageRepresentation> OzoneImageBacking::ProduceDawn(
+   // Creating a representation in GPU is not allowed when usage is CPU only.
+   CHECK(!(usage().Has(SHARED_IMAGE_USAGE_CPU_ONLY_READ_WRITE)));
+ 
+-#if BUILDFLAG(USE_DAWN)
++#if BUILDFLAG(USE_DAWN) && !BUILDFLAG(IS_DESKTOPOS)
+   wgpu::TextureFormat webgpu_format = ToDawnFormat(format());
+   if (webgpu_format == wgpu::TextureFormat::Undefined) {
+     return nullptr;
+@@ -169,7 +171,9 @@ std::unique_ptr<DawnImageRepresentation> OzoneImageBacking::ProduceDawn(
+   return std::make_unique<DawnOzoneImageRepresentation>(
+       manager, this, tracker, device, webgpu_format, std::move(view_formats),
+       pixmap_);
+-#else  // !BUILDFLAG(USE_DAWN)
++#else  // !BUILDFLAG(USE_DAWN) || BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS's native pixmaps, such as decoded video frames, are not given
++  // to Dawn: it has no sync files to wait for their writes with.
+   return nullptr;
+ #endif
+ }
+diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+index 02a3f6f90b..c266a84db4 100644
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -1762,6 +1762,9 @@ wgpu::Adapter WebGPUDecoderImpl::CreatePreferredAdapter(
+         // Deliberately disable compat on linux.
+         backend_types = {wgpu::BackendType::Null};
+       }
++#elif BUILDFLAG(IS_DESKTOPOS)
++      // Dawn's Vulkan backend, over the system's Vulkan driver, as ANGLE is.
++      backend_types = {wgpu::BackendType::Vulkan};
+ #else
+       backend_types = {wgpu::BackendType::Vulkan, wgpu::BackendType::OpenGLES};
+ #endif
+@@ -1811,6 +1814,12 @@ wgpu::Adapter WebGPUDecoderImpl::CreatePreferredAdapter(
+       supports_external_textures = adapter.HasFeature(
+           wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer);
+     }
++#elif BUILDFLAG(IS_DESKTOPOS)
++    // On DesktopOS, Dawn shares no images with ANGLE: a SharedImage's WebGPU
++    // representation copies the image between ANGLE's texture and a texture
++    // of Dawn's through memory, as for SwiftShader
++    // (DawnFallbackImageRepresentation), so any adapter will do.
++    supports_external_textures = true;
+ #else
+     // Chromium is in the midst of being transitioned to SharedTextureMemory
+     // platform by platform. On platforms that have not yet been transitioned,
+@@ -2086,7 +2095,7 @@ WebGPUDecoderImpl::AssociateMailboxDawn(
+   }
+ 
+ #if !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_APPLE) && \
+-    !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_LINUX)
++    !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_DESKTOPOS)
+   if (usage & wgpu::TextureUsage::StorageBinding) {
+     LOG(ERROR) << "AssociateMailbox: wgpu::TextureUsage::StorageBinding is NOT "
+                   "supported yet on this platform.";
+diff --git a/gpu/config/gpu_finch_features.cc b/gpu/config/gpu_finch_features.cc
+index 6cfc29260d..871fdce0be 100644
+--- a/gpu/config/gpu_finch_features.cc
++++ b/gpu/config/gpu_finch_features.cc
+@@ -291,7 +291,8 @@ BASE_FEATURE(kEnableDrDc,
+ // Enable WebGPU on gpu service side only. This is used with origin trial and
+ // enabled by default on supported platforms.
+ #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
+-    BUILDFLAG(IS_ANDROID) || BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP)
++    BUILDFLAG(IS_ANDROID) || BUILDFLAG(USE_WEBGPU_ON_VULKAN_VIA_GL_INTEROP) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #define WEBGPU_ENABLED base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+ #define WEBGPU_ENABLED base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/ui/gl/features.gni b/ui/gl/features.gni
+index 7a788bdb77..2e2b02f258 100644
+--- a/ui/gl/features.gni
++++ b/ui/gl/features.gni
+@@ -14,7 +14,7 @@ declare_args() {
+   # Vulkan Validation Layers.
+   use_dawn = is_apple || is_win || is_chromeos || (is_linux && !is_castos) ||
+              (is_android && target_cpu != "x86" && target_cpu != "x64") ||
+-             is_desktop_android
++             is_desktop_android || is_desktopos
+ 
+   # Should Dawn test binaries (unittests, end2end_tests, perf_tests) be built?
+   # Independent of use_dawn, which controls whether Dawn is used in Chromium.
