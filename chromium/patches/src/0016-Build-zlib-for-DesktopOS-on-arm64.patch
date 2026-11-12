@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:37:06 -0400
-Subject: [PATCH 16/70] Build zlib for DesktopOS on arm64
+Subject: [PATCH 16/71] Build zlib for DesktopOS on arm64
 
 zlib's arm64 code asks the auxiliary vector for CRC32 and PMULL, as on
 Linux; DesktopOS's getauxval reports them in the same HWCAP bits.

@@ -73,7 +73,7 @@ Not tried: RADV on the laptop, and x86_64 in the OS.
 
 ## How it is ported
 
-The change is one patch to Dawn,
+The changes are two patches to Dawn,
 [src/third_party/dawn](../chromium/patches/src/third_party/dawn). DesktopOS is a POSIX platform of
 its own to Dawn (`DAWN_PLATFORM_IS(DESKTOPOS)`). Its Vulkan backend opens the system's
 `libvulkan.so` by name alone, which the Loader resolves in the bundle's `Libraries` and then the
@@ -83,6 +83,11 @@ in-process capture, neither of which builds for DesktopOS, are off. The port's
 `dawn_tests_use_angle` is off, since the tests of Dawn's OpenGL ES backend draw with ANGLE and that
 backend is not built here.
 
-None of the Vulkan backend's external memory and semaphore services is built for DesktopOS, so
-Dawn cannot import or export images and semaphores, and Chromium's GPU process shares images with
-it through copies ([WebGPU](../chromium/README.md#how-it-is-ported)).
+The second patch builds the Vulkan backend's dma-buf and opaque-fd memory services and its fd
+semaphore service for DesktopOS, as for Linux and ChromeOS, so Dawn imports dma-bufs
+(`SharedTextureMemoryDmaBuf`) and takes and gives sync files (`SharedFenceSyncFD`) where the driver
+does. DesktopOS's GPU buffer descriptors stand for dma-bufs and its
+[sync files](../../DesktopOS/library/gpu/README.md#sync-files) for Linux's, and a sync file is the
+only semaphore handle type, as on ChromeOS. That is how Chromium's GPU process shares WebGPU's
+images with Dawn on RADV ([WebGPU](../chromium/README.md#how-it-is-ported)); Venus imports no memory
+and offers no sync files, so under UTM it shares none.

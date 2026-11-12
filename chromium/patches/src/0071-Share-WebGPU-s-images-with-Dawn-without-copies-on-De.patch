@@ -1,0 +1,1129 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 11 Nov 2026 18:30:01 -0500
+Subject: [PATCH 71/71] Share WebGPU's images with Dawn without copies on
+ DesktopOS
+
+Where the Vulkan driver can share images, as RADV can, WebGPU's
+SharedImages are native pixmaps that Dawn and ANGLE both import, as on
+ChromeOS (OzoneImageBacking with DawnOzoneImageRepresentation), with
+sync files ordering their work on them.
+
+- Native pixmaps are made in the GPU process by the Ozone platform,
+  through a Vulkan device of its own (DesktopOSPixmapAllocator): linear
+  images whose memory is exported as the libgpu descriptor that stands
+  for a dma-buf on DesktopOS. It opens the first physical device that
+  exports and imports such memory and takes and gives sync files for
+  its semaphores. The platform makes pixmaps only where that device
+  exists, ANGLE imports dma-bufs and offers EGL native fence syncs;
+  pixmaps made elsewhere, such as decoded video frames, are imported
+  whether or not any can be made.
+- libsync is DesktopOS's own (third_party/libsync/desktopos): sync_wait
+  polls a sync file, and sync_merge, which nothing on DesktopOS can do
+  without the processor, waits for one of the two unless either has
+  already signaled. gfx::GpuFence waits through it, and GL fences are
+  EGL native fence syncs (GLFenceAndroidNativeFenceSync), as on Linux. A
+  sync file says nothing of when it signaled.
+- Dawn's access to native pixmaps is built for DesktopOS, and taken for
+  WebGPU usage, as on ChromeOS. The WebGPU decoder then takes only an
+  adapter that imports dma-bufs and takes and gives sync files.
+- Where no pixmaps can be made, as under Venus, which imports no memory,
+  WebGPU's images stay ANGLE textures that Dawn reaches through copies.
+---
+ gpu/command_buffer/service/BUILD.gn           |   8 +-
+ .../gl_texture_image_backing_factory.cc       |  21 +-
+ .../shared_image/ozone_image_backing.cc       |   8 +-
+ .../ozone_image_backing_factory.cc            |  21 +-
+ .../service/webgpu_decoder_impl.cc            |  26 +-
+ third_party/libsync/BUILD.gn                  |  16 +-
+ .../libsync/desktopos/include/sync/sync.h     |  32 ++
+ third_party/libsync/desktopos/sync.c          |  43 ++
+ ui/gfx/BUILD.gn                               |   2 +-
+ ui/gfx/gpu_fence.cc                           |   9 +-
+ ui/gl/BUILD.gn                                |   4 +-
+ ui/gl/gl_fence.cc                             |   3 +-
+ ui/ozone/platform/desktopos/BUILD.gn          |   6 +
+ .../desktopos/desktopos_pixmap_allocator.cc   | 479 ++++++++++++++++++
+ .../desktopos/desktopos_pixmap_allocator.h    |  49 ++
+ .../desktopos/desktopos_surface_factory.cc    |  29 +-
+ .../desktopos/desktopos_surface_factory.h     |  21 +-
+ .../desktopos/ozone_platform_desktopos.cc     |   1 +
+ 18 files changed, 747 insertions(+), 31 deletions(-)
+ create mode 100644 third_party/libsync/desktopos/include/sync/sync.h
+ create mode 100644 third_party/libsync/desktopos/sync.c
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_pixmap_allocator.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h
+
+diff --git a/gpu/command_buffer/service/BUILD.gn b/gpu/command_buffer/service/BUILD.gn
+index 34ecfce844..045753077f 100644
+--- a/gpu/command_buffer/service/BUILD.gn
++++ b/gpu/command_buffer/service/BUILD.gn
+@@ -513,13 +513,15 @@ target(link_target_type, "gles2_sources") {
+         "shared_image/dawn_gl_texture_representation.h",
+       ]
+     }
+-    # DesktopOS has no sync files, which Dawn's access to native pixmaps is
+-    # synchronized with.
+-    if (use_ozone && !is_desktopos) {
++    if (use_ozone) {
+       sources += [
+         "shared_image/dawn_ozone_image_representation.cc",
+         "shared_image/dawn_ozone_image_representation.h",
+       ]
++      if (is_desktopos) {
++        # The sync files Dawn's access to native pixmaps is ordered with.
++        deps += [ "//third_party/libsync" ]
++      }
+     }
+   }
+ 
+diff --git a/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
+index 69f7480433..942254512d 100644
+--- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing_factory.cc
+@@ -19,6 +19,11 @@
+ #include "ui/gl/gl_implementation.h"
+ #include "ui/gl/progress_reporter.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "ui/ozone/public/ozone_platform.h"
++#include "ui/ozone/public/surface_factory_ozone.h"
++#endif
++
+ namespace gpu {
+ namespace {
+ 
+@@ -159,12 +164,18 @@ bool GLTextureImageBackingFactory::IsSupported(
+   // Only supports WebGPU usages on ANGLE/GL on a Skia/GL context
+   if (usage.HasAny(kWebGPUUsages)) {
+ #if BUILDFLAG(IS_DESKTOPOS) && BUILDFLAG(USE_DAWN)
+-    // Dawn's Vulkan device shares no memory with ANGLE's on DesktopOS, so
+-    // WebGPU reads and writes the texture through copies
+-    // (GLTextureImageBacking::ProduceDawn), which needs the format's pixels
+-    // to be uploaded and read back.
++    // Where the Ozone platform makes native pixmaps of the format, which Dawn
++    // and ANGLE both import, WebGPU shares them without copies
++    // (OzoneImageBacking). Elsewhere, as under Venus, which imports no memory,
++    // Dawn's Vulkan device shares nothing with ANGLE's, so WebGPU reads and
++    // writes a texture of ANGLE's through copies
++    // (GLTextureImageBacking::ProduceDawn), which needs the format's pixels to
++    // be uploaded and read back.
+     if (gr_context_type != GrContextType::kGL ||
+-        !GLTextureImageBacking::SupportsPixelUploadWithFormat(format)) {
++        !GLTextureImageBacking::SupportsPixelUploadWithFormat(format) ||
++        ui::OzonePlatform::GetInstance()
++            ->GetSurfaceFactoryOzone()
++            ->CanCreateNativePixmapForFormat(format)) {
+       return false;
+     }
+ #elif BUILDFLAG(USE_DAWN) && BUILDFLAG(DAWN_ENABLE_BACKEND_OPENGLES)
+diff --git a/gpu/command_buffer/service/shared_image/ozone_image_backing.cc b/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
+index 41873450ae..6855b869a5 100644
+--- a/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
++++ b/gpu/command_buffer/service/shared_image/ozone_image_backing.cc
+@@ -55,9 +55,7 @@
+ #if BUILDFLAG(USE_DAWN)
+ #include "gpu/command_buffer/service/dawn_context_provider.h"
+ #include "gpu/command_buffer/service/graphite_utils.h"
+-#if !BUILDFLAG(IS_DESKTOPOS)
+ #include "gpu/command_buffer/service/shared_image/dawn_ozone_image_representation.h"
+-#endif
+ #include "gpu/command_buffer/service/shared_image/skia_graphite_dawn_image_representation.h"
+ #include "third_party/skia/include/gpu/graphite/Context.h"
+ #include "third_party/skia/include/gpu/graphite/Image.h"
+@@ -162,7 +160,7 @@ std::unique_ptr<DawnImageRepresentation> OzoneImageBacking::ProduceDawn(
+   // Creating a representation in GPU is not allowed when usage is CPU only.
+   CHECK(!(usage().Has(SHARED_IMAGE_USAGE_CPU_ONLY_READ_WRITE)));
+ 
+-#if BUILDFLAG(USE_DAWN) && !BUILDFLAG(IS_DESKTOPOS)
++#if BUILDFLAG(USE_DAWN)
+   wgpu::TextureFormat webgpu_format = ToDawnFormat(format());
+   if (webgpu_format == wgpu::TextureFormat::Undefined) {
+     return nullptr;
+@@ -171,9 +169,7 @@ std::unique_ptr<DawnImageRepresentation> OzoneImageBacking::ProduceDawn(
+   return std::make_unique<DawnOzoneImageRepresentation>(
+       manager, this, tracker, device, webgpu_format, std::move(view_formats),
+       pixmap_);
+-#else  // !BUILDFLAG(USE_DAWN) || BUILDFLAG(IS_DESKTOPOS)
+-  // DesktopOS's native pixmaps, such as decoded video frames, are not given
+-  // to Dawn: it has no sync files to wait for their writes with.
++#else  // !BUILDFLAG(USE_DAWN)
+   return nullptr;
+ #endif
+ }
+diff --git a/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc b/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
+index 99dd3cba74..da1df47196 100644
+--- a/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
++++ b/gpu/command_buffer/service/shared_image/ozone_image_backing_factory.cc
+@@ -271,9 +271,18 @@ bool OzoneImageBackingFactory::IsSupported(
+     return false;
+   }
+   auto* factory = ui::OzonePlatform::GetInstance()->GetSurfaceFactoryOzone();
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS imports native pixmaps made elsewhere, such as decoded video
++  // frames, whether or not it can make any.
++  if (gmb_type != gfx::NATIVE_PIXMAP &&
++      !factory->CanCreateNativePixmapForFormat(format)) {
++    return false;
++  }
++#else
+   if (!factory->CanCreateNativePixmapForFormat(format)) {
+     return false;
+   }
++#endif
+ 
+   ui::GLOzone* gl_ozone = factory->GetCurrentGLOzone();
+   if (used_by_gl && (!gl_ozone || !gl_ozone->CanImportNativePixmap(format))) {
+@@ -372,7 +381,12 @@ bool OzoneImageBackingFactory::CanVulkanSynchronizeGpuFence() {
+ }
+ 
+ bool OzoneImageBackingFactory::CanImportNativePixmapToWebGPU() {
+-#if BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS's Ozone platform makes native pixmaps only where the Vulkan
++  // driver can share them, and the WebGPU decoder then takes only adapters that
++  // import them and take and give sync files.
++  return true;
++#elif BUILDFLAG(IS_CHROMEOS)
+   // Safe to always return true here, as it's not possible to create a WebGPU
+   // adapter that doesn't support importing native pixmaps:
+   // https://source.chromium.org/chromium/chromium/src/+/main:gpu/command_buffer/service/webgpu_decoder_impl.cc;drc=daed597d580d450d36578c0cc53b4f72d3b507da;l=1291
+@@ -396,7 +410,10 @@ bool OzoneImageBackingFactory::CanImportNativePixmapToWebGPU() {
+ }
+ 
+ bool OzoneImageBackingFactory::CanWebGPUSynchronizeGpuFence() {
+-#if BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Dawn's only semaphore handle type on DesktopOS is the sync file.
++  return true;
++#elif BUILDFLAG(IS_CHROMEOS)
+   // Dawn always use sync files on ChromeOS so it's safe to unconditionally
+   // return true here.
+   return true;
+diff --git a/gpu/command_buffer/service/webgpu_decoder_impl.cc b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+index c266a84db4..cafe1e0173 100644
+--- a/gpu/command_buffer/service/webgpu_decoder_impl.cc
++++ b/gpu/command_buffer/service/webgpu_decoder_impl.cc
+@@ -75,6 +75,12 @@
+ #include "ui/gl/gl_angle_util_win.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "components/viz/common/resources/shared_image_format.h"
++#include "ui/ozone/public/ozone_platform.h"
++#include "ui/ozone/public/surface_factory_ozone.h"
++#endif
++
+ namespace gpu {
+ namespace webgpu {
+ 
+@@ -1488,7 +1494,7 @@ WGPUFuture WebGPUDecoderImpl::RequestDeviceImpl(
+       wgpu::FeatureName::SharedTextureMemoryIOSurface,
+       wgpu::FeatureName::SharedFenceMTLSharedEvent,
+ 
+-#if BUILDFLAG(IS_CHROMEOS)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
+       wgpu::FeatureName::SharedTextureMemoryDmaBuf,
+       wgpu::FeatureName::SharedFenceSyncFD,
+ #endif
+@@ -1815,11 +1821,21 @@ wgpu::Adapter WebGPUDecoderImpl::CreatePreferredAdapter(
+           wgpu::FeatureName::SharedTextureMemoryAHardwareBuffer);
+     }
+ #elif BUILDFLAG(IS_DESKTOPOS)
+-    // On DesktopOS, Dawn shares no images with ANGLE: a SharedImage's WebGPU
+-    // representation copies the image between ANGLE's texture and a texture
+-    // of Dawn's through memory, as for SwiftShader
++    // Where the Ozone platform makes native pixmaps, WebGPU's images are those
++    // (OzoneImageBacking), which the adapter must import, ordering its work on
++    // them with sync files. Elsewhere, as under Venus, they are textures of
++    // ANGLE's that WebGPU reaches through copies
+     // (DawnFallbackImageRepresentation), so any adapter will do.
+-    supports_external_textures = true;
++    if (ui::OzonePlatform::GetInstance()
++            ->GetSurfaceFactoryOzone()
++            ->CanCreateNativePixmapForFormat(
++                viz::SinglePlaneFormat::kBGRA_8888)) {
++      supports_external_textures =
++          adapter.HasFeature(wgpu::FeatureName::SharedTextureMemoryDmaBuf) &&
++          adapter.HasFeature(wgpu::FeatureName::SharedFenceSyncFD);
++    } else {
++      supports_external_textures = true;
++    }
+ #else
+     // Chromium is in the midst of being transitioned to SharedTextureMemory
+     // platform by platform. On platforms that have not yet been transitioned,
+diff --git a/third_party/libsync/BUILD.gn b/third_party/libsync/BUILD.gn
+index 68a4ec903e..92910af0f1 100644
+--- a/third_party/libsync/BUILD.gn
++++ b/third_party/libsync/BUILD.gn
+@@ -13,7 +13,21 @@ declare_args() {
+   use_system_libsync = is_chromeos_device
+ }
+ 
+-if (!use_system_libsync) {
++if (is_desktopos) {
++  # DesktopOS's sync files are descriptors of its own, not Linux's sync_file:
++  # sync_wait and sync_merge over them. See desktopos/include/sync/sync.h.
++  config("libsync_config") {
++    include_dirs = [ "desktopos/include" ]
++  }
++
++  source_set("libsync") {
++    sources = [
++      "desktopos/include/sync/sync.h",
++      "desktopos/sync.c",
++    ]
++    public_configs = [ ":libsync_config" ]
++  }
++} else if (!use_system_libsync) {
+   config("libsync_config") {
+     include_dirs = [
+       "src",
+diff --git a/third_party/libsync/desktopos/include/sync/sync.h b/third_party/libsync/desktopos/include/sync/sync.h
+new file mode 100644
+index 0000000000..67f36ba0e3
+--- /dev/null
++++ b/third_party/libsync/desktopos/include/sync/sync.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// The part of libsync's interface Chromium uses on DesktopOS. A DesktopOS
++// sync file is a descriptor holding an event end, which becomes readable once
++// the GPU work it stands for has completed and stays so, in place of Linux's
++// sync_file; see library/gpu/README.md#sync-files in DesktopOS.
++
++#ifndef THIRD_PARTY_LIBSYNC_DESKTOPOS_INCLUDE_SYNC_SYNC_H_
++#define THIRD_PARTY_LIBSYNC_DESKTOPOS_INCLUDE_SYNC_SYNC_H_
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Waits until the sync file is signaled, for at most `timeout` milliseconds,
++// or indefinitely if it is negative. 0 once it is signaled; -1 with errno ETIME
++// if the time passed, or EINVAL if `fd` cannot be watched.
++int sync_wait(int fd, int timeout);
++
++// A sync file signaled once both are. Nothing on DesktopOS can make one that
++// waits for two others, so unless one of them is signaled already this waits
++// for `fd1` on the processor, and then gives a duplicate of `fd2`. `name` is
++// unused. -1 with errno set on failure.
++int sync_merge(const char* name, int fd1, int fd2);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif  // THIRD_PARTY_LIBSYNC_DESKTOPOS_INCLUDE_SYNC_SYNC_H_
+diff --git a/third_party/libsync/desktopos/sync.c b/third_party/libsync/desktopos/sync.c
+new file mode 100644
+index 0000000000..268e8555a3
+--- /dev/null
++++ b/third_party/libsync/desktopos/sync.c
+@@ -0,0 +1,43 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// libsync's sync_wait and sync_merge over DesktopOS's sync files. See
++// include/sync/sync.h.
++
++#include "sync/sync.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <poll.h>
++
++int sync_wait(int fd, int timeout) {
++  struct pollfd watch = {.fd = fd, .events = POLLIN, .revents = 0};
++  int ready;
++  do {
++    ready = poll(&watch, 1, timeout);
++  } while (ready < 0 && errno == EINTR);
++  if (ready < 0) {
++    return -1;
++  }
++  if (ready == 0) {
++    errno = ETIME;
++    return -1;
++  }
++  if (watch.revents & (POLLERR | POLLNVAL)) {
++    errno = EINVAL;
++    return -1;
++  }
++  return 0;
++}
++
++int sync_merge(const char* name, int fd1, int fd2) {
++  (void)name;
++  if (sync_wait(fd2, 0) == 0) {
++    return fcntl(fd1, F_DUPFD_CLOEXEC, 0);
++  }
++  if (sync_wait(fd1, -1) < 0) {
++    return -1;
++  }
++  return fcntl(fd2, F_DUPFD_CLOEXEC, 0);
++}
+diff --git a/ui/gfx/BUILD.gn b/ui/gfx/BUILD.gn
+index ff37ea8982..36e4bd95e7 100644
+--- a/ui/gfx/BUILD.gn
++++ b/ui/gfx/BUILD.gn
+@@ -648,7 +648,7 @@ source_set("memory_buffer_sources") {
+     ]
+   }
+ 
+-  if (is_linux || is_chromeos || is_android) {
++  if (is_linux || is_chromeos || is_android || is_desktopos) {
+     deps += [ "//third_party/libsync" ]
+   }
+ 
+diff --git a/ui/gfx/gpu_fence.cc b/ui/gfx/gpu_fence.cc
+index d4bdac3034..e9dab1667a 100644
+--- a/ui/gfx/gpu_fence.cc
++++ b/ui/gfx/gpu_fence.cc
+@@ -10,7 +10,8 @@
+ #include "build/build_config.h"
+ #include "build/chromeos_buildflags.h"
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #include <sync/sync.h>
+ #endif
+ 
+@@ -43,7 +44,8 @@ void GpuFence::Wait() {
+     return;
+   }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   static const int kInfiniteSyncWaitTimeout = -1;
+   DCHECK_GE(fence_handle_.Peek(), 0);
+   if (sync_wait(fence_handle_.Peek(), kInfiniteSyncWaitTimeout) < 0) {
+@@ -107,6 +109,9 @@ GpuFence::FenceStatus GpuFence::GetStatusChangeTime(int fd,
+   }
+   *time = base::TimeTicks() + base::Nanoseconds(timestamp_ns);
+   return FenceStatus::kSignaled;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // A DesktopOS sync file says only whether it has signaled, not when.
++  return FenceStatus::kInvalid;
+ #else
+   NOTREACHED();
+ #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID) ||
+diff --git a/ui/gl/BUILD.gn b/ui/gl/BUILD.gn
+index c286783a17..5a3088d0cd 100644
+--- a/ui/gl/BUILD.gn
++++ b/ui/gl/BUILD.gn
+@@ -433,12 +433,14 @@ component("gl") {
+     ]
+   }
+ 
+-  if (is_android || is_chromeos || is_linux) {
++  if (is_android || is_chromeos || is_linux || is_desktopos) {
+     # Windows doesn't support base::FileDescriptor.
+     # libsync isn't supported or needed on MacOSX.
+     # Fuchsia is excluded due to a libsync dependency and because it's
+     # unknown if the required EGL_ANDROID_native_fence_sync extension works
+     # there. If it does and there's a use case, this could be revisited.
++    # DesktopOS's sync files stand for Linux's, and ANGLE's Vulkan backend
++    # offers the extension where its driver takes and gives them.
+     sources += [
+       "gl_fence_android_native_fence_sync.cc",
+       "gl_fence_android_native_fence_sync.h",
+diff --git a/ui/gl/gl_fence.cc b/ui/gl/gl_fence.cc
+index 35e5256454..03822cec3d 100644
+--- a/ui/gl/gl_fence.cc
++++ b/ui/gl/gl_fence.cc
+@@ -18,7 +18,8 @@
+ #include "ui/gl/gl_surface_egl.h"
+ #include "ui/gl/gl_version_info.h"
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ #define USE_GL_FENCE_ANDROID_NATIVE_FENCE_SYNC
+ #include "ui/gl/gl_fence_android_native_fence_sync.h"
+ #endif
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index 871d5816bd..d319e55134 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -24,6 +24,8 @@ source_set("desktopos") {
+     "desktopos_gpu_host.h",
+     "desktopos_gpu_service.cc",
+     "desktopos_gpu_service.h",
++    "desktopos_pixmap_allocator.cc",
++    "desktopos_pixmap_allocator.h",
+     "desktopos_presenter.cc",
+     "desktopos_presenter.h",
+     "desktopos_screen.cc",
+@@ -67,6 +69,10 @@ source_set("desktopos") {
+     "//ui/platform_window",
+     "//ui/platform_window/wm",
+     "//url",
++
++    # The Vulkan structures native pixmaps are made with; the loader is opened
++    # at run time, as ANGLE's and Dawn's are.
++    "//third_party/vulkan-headers/src:vulkan_headers",
+   ]
+ 
+   # The window library, the Open service's library for file dialogs, and the
+diff --git a/ui/ozone/platform/desktopos/desktopos_pixmap_allocator.cc b/ui/ozone/platform/desktopos/desktopos_pixmap_allocator.cc
+new file mode 100644
+index 0000000000..41b3de10da
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_pixmap_allocator.cc
+@@ -0,0 +1,479 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h"
++
++#include <dlfcn.h>
++#include <vulkan/vulkan_core.h>
++
++#include <algorithm>
++#include <array>
++#include <cstring>
++#include <memory>
++#include <utility>
++#include <vector>
++
++#include "base/compiler_specific.h"
++#include "base/files/scoped_file.h"
++#include "base/logging.h"
++#include "base/memory/ptr_util.h"
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
++#include "ui/gfx/linux/native_pixmap_dmabuf.h"
++#include "ui/gfx/native_pixmap_handle.h"
++
++namespace ui {
++namespace {
++
++// DRM_FORMAT_MOD_LINEAR, from drm_fourcc.h: every image is linear, which every
++// importer takes.
++constexpr uint64_t kLinear = 0;
++
++struct FormatInfo {
++  viz::SharedImageFormat format;
++  VkFormat vk_format;
++};
++
++// The formats images are made in, as the layout in memory each names.
++constexpr std::array<FormatInfo, 8> kFormats = {{
++    {viz::SinglePlaneFormat::kRGBA_8888, VK_FORMAT_R8G8B8A8_UNORM},
++    {viz::SinglePlaneFormat::kRGBX_8888, VK_FORMAT_R8G8B8A8_UNORM},
++    {viz::SinglePlaneFormat::kBGRA_8888, VK_FORMAT_B8G8R8A8_UNORM},
++    {viz::SinglePlaneFormat::kBGRX_8888, VK_FORMAT_B8G8R8A8_UNORM},
++    {viz::SinglePlaneFormat::kRGBA_F16, VK_FORMAT_R16G16B16A16_SFLOAT},
++    {viz::SinglePlaneFormat::kRGBA_1010102, VK_FORMAT_A2B10G10R10_UNORM_PACK32},
++    {viz::SinglePlaneFormat::kR_8, VK_FORMAT_R8_UNORM},
++    {viz::SinglePlaneFormat::kRG_88, VK_FORMAT_R8G8_UNORM},
++}};
++
++constexpr VkImageUsageFlags kBaseUsage =
++    VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
++    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
++
++constexpr std::array<const char*, 5> kDeviceExtensions = {
++    VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
++    VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME,
++    VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME,
++    VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
++    VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME,
++};
++
++class Allocator;
++
++// A pixmap holding the image its descriptor was exported from, which the
++// memory is released with.
++class Pixmap final : public gfx::NativePixmapDmaBuf {
++ public:
++  Pixmap(const gfx::Size& size,
++         viz::SharedImageFormat format,
++         gfx::NativePixmapHandle handle,
++         Allocator* allocator,
++         VkImage image,
++         VkDeviceMemory memory)
++      : NativePixmapDmaBuf(size, format, std::move(handle)),
++        allocator_(allocator),
++        image_(image),
++        memory_(memory) {}
++
++ private:
++  ~Pixmap() override;
++
++  // The allocator is never destroyed.
++  const raw_ptr<Allocator> allocator_;
++  const VkImage image_;
++  const VkDeviceMemory memory_;
++};
++
++class Allocator final : public DesktopOSPixmapAllocator {
++ public:
++  ~Allocator() override = default;
++
++  static std::unique_ptr<Allocator> Create() {
++    auto allocator = base::WrapUnique(new Allocator());
++    if (!allocator->Initialize()) {
++      return nullptr;
++    }
++    return allocator;
++  }
++
++  bool CanAllocate(viz::SharedImageFormat format) const override {
++    return Find(format) != nullptr;
++  }
++
++  scoped_refptr<gfx::NativePixmap> Allocate(
++      const gfx::Size& size,
++      viz::SharedImageFormat format) override {
++    const Supported* supported = Find(format);
++    if (!supported || size.IsEmpty()) {
++      return nullptr;
++    }
++
++    VkExternalMemoryImageCreateInfo external = {
++        .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
++        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++    };
++    VkImageDrmFormatModifierListCreateInfoEXT modifiers = {
++        .sType =
++            VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
++        .pNext = &external,
++        .drmFormatModifierCount = 1,
++        .pDrmFormatModifiers = &kLinear,
++    };
++    VkImageCreateInfo info = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
++        .pNext = &modifiers,
++        .imageType = VK_IMAGE_TYPE_2D,
++        .format = supported->vk_format,
++        .extent = {static_cast<uint32_t>(size.width()),
++                   static_cast<uint32_t>(size.height()), 1},
++        .mipLevels = 1,
++        .arrayLayers = 1,
++        .samples = VK_SAMPLE_COUNT_1_BIT,
++        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++        .usage = supported->usage,
++        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
++    };
++    VkImage image = VK_NULL_HANDLE;
++    if (vkCreateImage_(device_, &info, nullptr, &image) != VK_SUCCESS) {
++      LOG(ERROR) << "Making a " << size.ToString() << " " << format.ToString()
++                 << " image to share failed.";
++      return nullptr;
++    }
++
++    VkMemoryRequirements requirements = {};
++    vkGetImageMemoryRequirements_(device_, image, &requirements);
++    const int type = MemoryType(requirements.memoryTypeBits);
++    VkExportMemoryAllocateInfo exported = {
++        .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
++        .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++    };
++    VkMemoryDedicatedAllocateInfo dedicated = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
++        .pNext = &exported,
++        .image = image,
++    };
++    VkMemoryAllocateInfo allocation = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
++        .pNext = &dedicated,
++        .allocationSize = requirements.size,
++        .memoryTypeIndex = static_cast<uint32_t>(type),
++    };
++    VkDeviceMemory memory = VK_NULL_HANDLE;
++    if (type < 0 ||
++        vkAllocateMemory_(device_, &allocation, nullptr, &memory) !=
++            VK_SUCCESS ||
++        vkBindImageMemory_(device_, image, memory, 0) != VK_SUCCESS) {
++      LOG(ERROR) << "Giving a " << size.ToString() << " " << format.ToString()
++                 << " image to share memory failed.";
++      Release(image, memory);
++      return nullptr;
++    }
++
++    VkImageSubresource plane = {
++        .aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT,
++    };
++    VkSubresourceLayout layout = {};
++    vkGetImageSubresourceLayout_(device_, image, &plane, &layout);
++
++    VkMemoryGetFdInfoKHR get = {
++        .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
++        .memory = memory,
++        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++    };
++    int descriptor = -1;
++    if (vkGetMemoryFdKHR_(device_, &get, &descriptor) != VK_SUCCESS ||
++        descriptor < 0) {
++      LOG(ERROR) << "Exporting a " << size.ToString() << " "
++                 << format.ToString() << " image failed.";
++      Release(image, memory);
++      return nullptr;
++    }
++
++    gfx::NativePixmapHandle handle;
++    handle.modifier = kLinear;
++    handle.planes.emplace_back(static_cast<uint32_t>(layout.rowPitch),
++                               layout.offset, layout.size,
++                               base::ScopedFD(descriptor));
++    return base::MakeRefCounted<Pixmap>(size, format, std::move(handle), this,
++                                        image, memory);
++  }
++
++  void Release(VkImage image, VkDeviceMemory memory) {
++    if (image != VK_NULL_HANDLE) {
++      vkDestroyImage_(device_, image, nullptr);
++    }
++    if (memory != VK_NULL_HANDLE) {
++      vkFreeMemory_(device_, memory, nullptr);
++    }
++  }
++
++ private:
++  struct Supported {
++    viz::SharedImageFormat format;
++    VkFormat vk_format;
++    VkImageUsageFlags usage;
++  };
++
++  Allocator() = default;
++
++  const Supported* Find(viz::SharedImageFormat format) const {
++    auto found = std::ranges::find(supported_, format, &Supported::format);
++    return found == supported_.end() ? nullptr : &*found;
++  }
++
++  // A memory type the image can have, the device's own memory if it can.
++  int MemoryType(uint32_t allowed) const {
++    int fallback = -1;
++    for (uint32_t index = 0; index < memory_.memoryTypeCount; ++index) {
++      if (!(allowed & (1u << index))) {
++        continue;
++      }
++      if (UNSAFE_TODO(memory_.memoryTypes[index]).propertyFlags &
++          VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
++        return static_cast<int>(index);
++      }
++      if (fallback < 0) {
++        fallback = static_cast<int>(index);
++      }
++    }
++    return fallback;
++  }
++
++  template <typename T>
++  bool LoadInstance(T& function, const char* name) {
++    function = reinterpret_cast<T>(get_instance_proc_addr_(instance_, name));
++    return function != nullptr;
++  }
++
++  template <typename T>
++  bool LoadDevice(T& function, const char* name) {
++    function = reinterpret_cast<T>(get_device_proc_addr_(device_, name));
++    return function != nullptr;
++  }
++
++  // Whether the physical device has every extension the allocator needs, and
++  // shares memory and sync files both ways.
++  bool Suitable(VkPhysicalDevice physical) {
++    uint32_t count = 0;
++    vkEnumerateDeviceExtensionProperties_(physical, nullptr, &count, nullptr);
++    std::vector<VkExtensionProperties> extensions(count);
++    vkEnumerateDeviceExtensionProperties_(physical, nullptr, &count,
++                                          extensions.data());
++    for (const char* wanted : kDeviceExtensions) {
++      if (std::ranges::none_of(extensions,
++                               [wanted](const VkExtensionProperties& offered) {
++                                 return !strcmp(offered.extensionName, wanted);
++                               })) {
++        return false;
++      }
++    }
++
++    VkPhysicalDeviceExternalSemaphoreInfo semaphore_info = {
++        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_SEMAPHORE_INFO,
++        .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
++    };
++    VkExternalSemaphoreProperties semaphore = {
++        .sType = VK_STRUCTURE_TYPE_EXTERNAL_SEMAPHORE_PROPERTIES,
++    };
++    vkGetPhysicalDeviceExternalSemaphoreProperties_(physical, &semaphore_info,
++                                                    &semaphore);
++    constexpr VkExternalSemaphoreFeatureFlags kBothWays =
++        VK_EXTERNAL_SEMAPHORE_FEATURE_EXPORTABLE_BIT |
++        VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT;
++    return (semaphore.externalSemaphoreFeatures & kBothWays) == kBothWays;
++  }
++
++  // Whether a linear image of `vk_format` with `usage` can be exported and
++  // imported as a dma-buf.
++  bool Shares(VkPhysicalDevice physical,
++              VkFormat vk_format,
++              VkImageUsageFlags usage) {
++    VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifier = {
++        .sType =
++            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
++        .drmFormatModifier = kLinear,
++        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
++    };
++    VkPhysicalDeviceExternalImageFormatInfo external = {
++        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
++        .pNext = &modifier,
++        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
++    };
++    VkPhysicalDeviceImageFormatInfo2 info = {
++        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
++        .pNext = &external,
++        .format = vk_format,
++        .type = VK_IMAGE_TYPE_2D,
++        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
++        .usage = usage,
++    };
++    VkExternalImageFormatProperties external_properties = {
++        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
++    };
++    VkImageFormatProperties2 properties = {
++        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
++        .pNext = &external_properties,
++    };
++    if (vkGetPhysicalDeviceImageFormatProperties2_(physical, &info,
++                                                   &properties) != VK_SUCCESS) {
++      return false;
++    }
++    constexpr VkExternalMemoryFeatureFlags kBothWays =
++        VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT |
++        VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT;
++    return (external_properties.externalMemoryProperties
++                .externalMemoryFeatures &
++            kBothWays) == kBothWays;
++  }
++
++  bool Initialize() {
++    // The loader the GPU process's ANGLE and Dawn open, found by name alone,
++    // and kept open, since pixmaps may outlive everything else.
++    void* library = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
++    if (!library) {
++      return false;
++    }
++    get_instance_proc_addr_ = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
++        dlsym(library, "vkGetInstanceProcAddr"));
++    PFN_vkCreateInstance create_instance = nullptr;
++    if (!get_instance_proc_addr_ ||
++        !LoadInstance(create_instance, "vkCreateInstance")) {
++      return false;
++    }
++
++    VkApplicationInfo application = {
++        .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
++        .pApplicationName = "Chromium native pixmaps",
++        .apiVersion = VK_API_VERSION_1_1,
++    };
++    VkInstanceCreateInfo instance_info = {
++        .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
++        .pApplicationInfo = &application,
++    };
++    if (create_instance(&instance_info, nullptr, &instance_) != VK_SUCCESS) {
++      return false;
++    }
++
++    PFN_vkEnumeratePhysicalDevices enumerate_physical_devices = nullptr;
++    PFN_vkCreateDevice create_device = nullptr;
++    PFN_vkGetPhysicalDeviceMemoryProperties get_memory_properties = nullptr;
++    if (!LoadInstance(enumerate_physical_devices,
++                      "vkEnumeratePhysicalDevices") ||
++        !LoadInstance(create_device, "vkCreateDevice") ||
++        !LoadInstance(get_memory_properties,
++                      "vkGetPhysicalDeviceMemoryProperties") ||
++        !LoadInstance(vkEnumerateDeviceExtensionProperties_,
++                      "vkEnumerateDeviceExtensionProperties") ||
++        !LoadInstance(vkGetPhysicalDeviceImageFormatProperties2_,
++                      "vkGetPhysicalDeviceImageFormatProperties2") ||
++        !LoadInstance(vkGetPhysicalDeviceExternalSemaphoreProperties_,
++                      "vkGetPhysicalDeviceExternalSemaphoreProperties") ||
++        !LoadInstance(get_device_proc_addr_, "vkGetDeviceProcAddr")) {
++      return false;
++    }
++
++    uint32_t count = 0;
++    enumerate_physical_devices(instance_, &count, nullptr);
++    std::vector<VkPhysicalDevice> physicals(count);
++    enumerate_physical_devices(instance_, &count, physicals.data());
++    VkPhysicalDevice chosen = VK_NULL_HANDLE;
++    for (VkPhysicalDevice physical : physicals) {
++      if (!Suitable(physical)) {
++        continue;
++      }
++      for (const FormatInfo& format : kFormats) {
++        constexpr VkImageUsageFlags kWithStorage =
++            kBaseUsage | VK_IMAGE_USAGE_STORAGE_BIT;
++        if (Shares(physical, format.vk_format, kWithStorage)) {
++          supported_.push_back(
++              {format.format, format.vk_format, kWithStorage});
++        } else if (Shares(physical, format.vk_format, kBaseUsage)) {
++          supported_.push_back({format.format, format.vk_format, kBaseUsage});
++        }
++      }
++      if (!supported_.empty()) {
++        chosen = physical;
++        break;
++      }
++    }
++    if (chosen == VK_NULL_HANDLE) {
++      VLOG(1) << "No Vulkan device shares images, so native pixmaps are not "
++                 "made.";
++      return false;
++    }
++    get_memory_properties(chosen, &memory_);
++
++    // A device needs a queue, though nothing is submitted to it.
++    const float priority = 1.0f;
++    VkDeviceQueueCreateInfo queue = {
++        .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
++        .queueFamilyIndex = 0,
++        .queueCount = 1,
++        .pQueuePriorities = &priority,
++    };
++    VkDeviceCreateInfo device_info = {
++        .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
++        .queueCreateInfoCount = 1,
++        .pQueueCreateInfos = &queue,
++        .enabledExtensionCount = static_cast<uint32_t>(kDeviceExtensions.size()),
++        .ppEnabledExtensionNames = kDeviceExtensions.data(),
++    };
++    if (create_device(chosen, &device_info, nullptr, &device_) != VK_SUCCESS ||
++        !LoadDevice(vkCreateImage_, "vkCreateImage") ||
++        !LoadDevice(vkDestroyImage_, "vkDestroyImage") ||
++        !LoadDevice(vkGetImageMemoryRequirements_,
++                    "vkGetImageMemoryRequirements") ||
++        !LoadDevice(vkAllocateMemory_, "vkAllocateMemory") ||
++        !LoadDevice(vkFreeMemory_, "vkFreeMemory") ||
++        !LoadDevice(vkBindImageMemory_, "vkBindImageMemory") ||
++        !LoadDevice(vkGetImageSubresourceLayout_,
++                    "vkGetImageSubresourceLayout") ||
++        !LoadDevice(vkGetMemoryFdKHR_, "vkGetMemoryFdKHR")) {
++      LOG(ERROR) << "Opening the Vulkan device for native pixmaps failed.";
++      return false;
++    }
++    VLOG(1) << "Native pixmaps are made in " << supported_.size()
++            << " formats.";
++    return true;
++  }
++
++  // The instance and device are kept for as long as the process runs.
++  VkInstance instance_ = VK_NULL_HANDLE;
++  VkDevice device_ = VK_NULL_HANDLE;
++  VkPhysicalDeviceMemoryProperties memory_ = {};
++  std::vector<Supported> supported_;
++
++  PFN_vkGetInstanceProcAddr get_instance_proc_addr_ = nullptr;
++  PFN_vkGetDeviceProcAddr get_device_proc_addr_ = nullptr;
++  PFN_vkEnumerateDeviceExtensionProperties
++      vkEnumerateDeviceExtensionProperties_ = nullptr;
++  PFN_vkGetPhysicalDeviceImageFormatProperties2
++      vkGetPhysicalDeviceImageFormatProperties2_ = nullptr;
++  PFN_vkGetPhysicalDeviceExternalSemaphoreProperties
++      vkGetPhysicalDeviceExternalSemaphoreProperties_ = nullptr;
++  PFN_vkCreateImage vkCreateImage_ = nullptr;
++  PFN_vkDestroyImage vkDestroyImage_ = nullptr;
++  PFN_vkGetImageMemoryRequirements vkGetImageMemoryRequirements_ = nullptr;
++  PFN_vkAllocateMemory vkAllocateMemory_ = nullptr;
++  PFN_vkFreeMemory vkFreeMemory_ = nullptr;
++  PFN_vkBindImageMemory vkBindImageMemory_ = nullptr;
++  PFN_vkGetImageSubresourceLayout vkGetImageSubresourceLayout_ = nullptr;
++  PFN_vkGetMemoryFdKHR vkGetMemoryFdKHR_ = nullptr;
++};
++
++Pixmap::~Pixmap() {
++  allocator_->Release(image_, memory_);
++}
++
++}  // namespace
++
++// static
++DesktopOSPixmapAllocator* DesktopOSPixmapAllocator::Get() {
++  static base::NoDestructor<std::unique_ptr<Allocator>> allocator(
++      Allocator::Create());
++  return allocator->get();
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h b/ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h
+new file mode 100644
+index 0000000000..0d1d4c8323
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h
+@@ -0,0 +1,49 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_PIXMAP_ALLOCATOR_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_PIXMAP_ALLOCATOR_H_
++
++#include "base/memory/scoped_refptr.h"
++#include "components/viz/common/resources/shared_image_format.h"
++#include "ui/gfx/geometry/size.h"
++
++namespace gfx {
++class NativePixmap;
++}
++
++namespace ui {
++
++// Native pixmaps made in the GPU process, as GBM makes them on Linux: Vulkan
++// images, linear, whose memory is exported as the libgpu descriptor that stands
++// for a dma-buf on DesktopOS, and which ANGLE and Dawn import. It runs on a
++// Vulkan device of its own, opened the first time it is asked for, on the first
++// physical device that both exports and imports such memory and takes and gives
++// sync files for its semaphores, as RADV does. Under Venus, which imports no
++// memory, there is none, and nothing is allocated. Every method may be called
++// from any thread.
++class DesktopOSPixmapAllocator {
++ public:
++  // The allocator, or null where the Vulkan driver cannot share images.
++  static DesktopOSPixmapAllocator* Get();
++
++  DesktopOSPixmapAllocator(const DesktopOSPixmapAllocator&) = delete;
++  DesktopOSPixmapAllocator& operator=(const DesktopOSPixmapAllocator&) = delete;
++
++  // Whether images of `format` can be made, exported and imported.
++  virtual bool CanAllocate(viz::SharedImageFormat format) const = 0;
++
++  // A new image, or null. The pixmap keeps the image and its memory.
++  virtual scoped_refptr<gfx::NativePixmap> Allocate(
++      const gfx::Size& size,
++      viz::SharedImageFormat format) = 0;
++
++ protected:
++  DesktopOSPixmapAllocator() = default;
++  virtual ~DesktopOSPixmapAllocator() = default;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_PIXMAP_ALLOCATOR_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index 4b014596a4..d52daea296 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -33,6 +33,7 @@
+ #include "ui/gfx/vsync_provider.h"
+ #include "ui/gl/gl_bindings.h"
+ #include "ui/gl/gl_display.h"
++#include "ui/gl/gl_fence.h"
+ #include "ui/gl/gl_implementation.h"
+ #include "ui/gl/gl_surface.h"
+ #include "ui/gl/gl_surface_egl.h"
+@@ -40,6 +41,7 @@
+ #include "ui/ozone/common/gl_ozone_egl.h"
+ #include "ui/ozone/common/native_pixmap_egl_binding.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h"
+ #include "ui/ozone/platform/desktopos/desktopos_presenter.h"
+ #include "ui/ozone/public/surface_ozone_canvas.h"
+ 
+@@ -348,9 +350,34 @@ DesktopOSSurfaceFactory::CreateCanvasForWidget(gfx::AcceleratedWidget widget) {
+   return std::make_unique<DesktopOSCanvas>(widget);
+ }
+ 
++scoped_refptr<gfx::NativePixmap> DesktopOSSurfaceFactory::CreateNativePixmap(
++    gfx::AcceleratedWidget widget,
++    gpu::VulkanDeviceQueue* device_queue,
++    gfx::Size size,
++    viz::SharedImageFormat format,
++    gfx::BufferUsage usage,
++    std::optional<gfx::Size> framebuffer_size) {
++  if (!CanCreateNativePixmapForFormat(format)) {
++    return nullptr;
++  }
++  return DesktopOSPixmapAllocator::Get()->Allocate(size, format);
++}
++
++// Only where ANGLE can import the pixmap and order its work on it with sync
++// files, which every user of one shared between GPU devices needs.
+ bool DesktopOSSurfaceFactory::CanCreateNativePixmapForFormat(
+     viz::SharedImageFormat format) {
+-  return NativePixmapEGLBinding::IsSharedImageFormatSupported(format);
++  if (!makes_native_pixmaps_ ||
++      !NativePixmapEGLBinding::IsSharedImageFormatSupported(format)) {
++    return false;
++  }
++  auto* display = gl::GLSurfaceEGL::GetGLDisplayEGL();
++  if (!display || !display->ext->b_EGL_EXT_image_dma_buf_import ||
++      !gl::GLFence::IsGpuFenceSupported()) {
++    return false;
++  }
++  auto* allocator = DesktopOSPixmapAllocator::Get();
++  return allocator && allocator->CanAllocate(format);
+ }
+ 
+ scoped_refptr<gfx::NativePixmap>
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.h b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+index b6de8855dc..d5862daf45 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.h
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.h
+@@ -17,7 +17,9 @@ namespace ui {
+ // composites in software goes through a canvas that copies each frame into the
+ // window's buffers, through the channel to it the browser gave this process
+ // (DesktopOSPresenters). GPU buffers made elsewhere, such as decoded video
+-// frames, are imported as dma-bufs are on Linux.
++// frames, are imported as dma-bufs are on Linux, and in the GPU process native
++// pixmaps are made through Vulkan where the driver shares images
++// (DesktopOSPixmapAllocator).
+ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+  public:
+   DesktopOSSurfaceFactory();
+@@ -33,8 +35,17 @@ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+   GLOzone* GetGLOzone(const gl::GLImplementationParts& implementation) override;
+   std::unique_ptr<SurfaceOzoneCanvas> CreateCanvasForWidget(
+       gfx::AcceleratedWidget widget) override;
+-  // Buffers are made elsewhere, as by the VA-API driver, and imported here;
+-  // nothing is allocated through the factory.
++  // Made in the GPU process, where the Vulkan driver can share images and ANGLE
++  // can import them, which is where WebGPU shares images with the rest of
++  // Chromium without copies. Buffers made elsewhere, as by the VA-API driver,
++  // are imported whether or not any can be made here.
++  scoped_refptr<gfx::NativePixmap> CreateNativePixmap(
++      gfx::AcceleratedWidget widget,
++      gpu::VulkanDeviceQueue* device_queue,
++      gfx::Size size,
++      viz::SharedImageFormat format,
++      gfx::BufferUsage usage,
++      std::optional<gfx::Size> framebuffer_size = std::nullopt) override;
+   bool CanCreateNativePixmapForFormat(viz::SharedImageFormat format) override;
+   scoped_refptr<gfx::NativePixmap> CreateNativePixmapFromHandle(
+       gfx::AcceleratedWidget widget,
+@@ -42,8 +53,12 @@ class DesktopOSSurfaceFactory : public SurfaceFactoryOzone {
+       viz::SharedImageFormat format,
+       gfx::NativePixmapHandle handle) override;
+ 
++  // Called in the GPU process, the only one that makes native pixmaps.
++  void EnableNativePixmaps() { makes_native_pixmaps_ = true; }
++
+  private:
+   std::unique_ptr<GLOzone> angle_;
++  bool makes_native_pixmaps_ = false;
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index 9b81003adf..4f86638a67 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -128,6 +128,7 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+     if (!surface_factory_) {
+       surface_factory_ = std::make_unique<DesktopOSSurfaceFactory>();
+     }
++    surface_factory_->EnableNativePixmaps();
+   }
+ 
+   // The service takes the browser's channels on a thread of its own, since a

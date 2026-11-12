@@ -273,20 +273,31 @@ Linux where it is a Unix:
   ChromeOS and Android, and elsewhere through a field trial, so `0052` turns it on for DesktopOS.
 - **WebGPU** is Dawn's, on its Vulkan backend over the same driver as ANGLE, in the GPU process, and
   on by default, as on Chromium's other platforms (`0070`). Pages are given Dawn's adapter for the
-  Vulkan device: Venus under UTM, and RADV on the laptop, where WebGPU has not been tried. Dawn's
-  Vulkan device shares no memory with ANGLE's, since none of Dawn's external memory or semaphore
-  services is built for DesktopOS, so an image WebGPU shares with the rest of Chromium, such as a
-  WebGPU canvas's frame, is an ANGLE texture that Dawn reaches through copies, Chromium's fallback
-  for an image Dawn cannot share (`DawnFallbackImageRepresentation`): when Dawn's access begins, the
-  texture is read back and uploaded to one of Dawn's, if it holds anything, and when it ends, Dawn's
-  is read back through a buffer and uploaded to ANGLE's. A canvas's frame is only written, so each
-  frame is one copy out of Dawn. A video frame reaches WebGPU as on Linux, drawn into such a
-  texture, and Dawn's access to native pixmaps is not built, since Chromium orders it with sync
-  files, which DesktopOS does not have. Where Viz composites in software, Chromium's compositor
-  draws no image of the GPU's, so a WebGPU canvas is not shown there, as on any platform, and when
-  Viz turns GPU compositing off while a page runs, as it does at startup where windows cannot have
-  GPU surfaces, the renderer's GPU channel is lost, and with it the page's WebGPU device and
-  adapter.
+  Vulkan device: Venus under UTM, and RADV on the laptop, where WebGPU has not been tried. Where the
+  driver shares images, as RADV does, an image WebGPU shares with the rest of Chromium, such as a
+  WebGPU canvas's frame, is a native pixmap that Dawn and ANGLE both import, as on ChromeOS
+  (`0071`). The Ozone platform makes it in the GPU process through a Vulkan device of its own
+  (`DesktopOSPixmapAllocator`), linear, with its memory exported as the libgpu descriptor that
+  stands for a dma-buf, wherever that device exports and imports such memory and takes and gives
+  sync files, ANGLE imports dma-bufs and ANGLE offers EGL native fence syncs ([its
+  `0005`](patches/src/third_party/angle)). Dawn's and ANGLE's work on it is ordered by the OS's
+  [sync files](../../DesktopOS/library/gpu/README.md#sync-files), which Dawn's
+  [`0002`](patches/src/third_party/dawn) takes and gives for its semaphores; the WebGPU decoder then
+  takes only an adapter that does. The three devices share the process's one RADV context, so one
+  waits for another's work without the processor where both are on one ring ([the
+  port](../../DesktopOS/ports/mesa/README.md#radv)). `libsync` is DesktopOS's own
+  (`third_party/libsync/desktopos`): `sync_wait` polls a sync file, and `sync_merge`, which nothing
+  on DesktopOS does without the processor, waits for one of the two unless either has signaled.
+  Where images cannot be shared, as under Venus, which imports no memory, the image is an ANGLE
+  texture that Dawn reaches through copies, Chromium's fallback for an image Dawn cannot share
+  (`DawnFallbackImageRepresentation`): when Dawn's access begins, the texture is read back and
+  uploaded to one of Dawn's, if it holds anything, and when it ends, Dawn's is read back through a
+  buffer and uploaded to ANGLE's, so each frame of a canvas, which is only written, is one copy out
+  of Dawn. A video frame reaches WebGPU as on Linux, drawn into such an image. Where Viz composites
+  in software, Chromium's compositor draws no image of the GPU's, so a WebGPU canvas is not shown
+  there, as on any platform, and when Viz turns GPU compositing off while a page runs, as it does at
+  startup where windows cannot have GPU surfaces, the renderer's GPU channel is lost, and with it
+  the page's WebGPU device and adapter.
 - **Video decoding on the GPU** is Chromium's VA-API decoder, built as for Linux (`0058` in
   [patches/src](patches/src)), where the OS has a VA-API driver for the GPU: radeonsi
   on the laptop's AMD GPU ([video](../../DesktopOS/drivers/video.md)). The GPU process opens
@@ -527,9 +538,12 @@ than the SDK's release has.
 - **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). The GPU needs a
   Vulkan device on which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM
   none with the MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
-- **WebGPU** copies every image it shares with the rest of Chromium through memory
-  ([WebGPU](#how-it-is-ported)): each frame of a WebGPU canvas is read back from Dawn's texture on
-  the processor and uploaded to ANGLE's, and Dawn's queue is waited for on the processor to do it.
+- **WebGPU.** Where images are shared, as on RADV, they are linear rather than in the GPU's tiled
+  layouts, and that path has not run. Under Venus every image WebGPU shares with the rest of
+  Chromium is copied through memory ([WebGPU](#how-it-is-ported)): each frame of a WebGPU canvas is
+  read back from Dawn's texture on the processor and uploaded to ANGLE's, and Dawn's queue is waited
+  for on the processor to do it. A sync file says nothing of when it signaled, so nothing that times
+  frames by their fences learns it.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
   Skia's emboldened outline.
@@ -664,24 +678,18 @@ Then:
 - a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
   KosmicKrisp offers it, but UTM's renderer cannot make the memory ANGLE maps: the host's
   `RESOURCE_CREATE_BLOB` fails on the context's first draw, and ANGLE stops on an assertion in its
-  buffer pool's error path;
+  buffer pool's error path. Meanwhile `--enable-angle-features=exposeES32ForTesting` has ANGLE
+  claim ES 3.2 on MoltenVK, which brings the GPU process up there for trying WebGPU and WebGL,
+  with flat-shaded varyings taken from the wrong vertex, and `--disable-gpu-compositing` keeps
+  Viz from turning GPU compositing off at startup, which takes the renderers' GPU channels with
+  it;
 - checking on the laptop that translucent popups clear around their corners. The OS offers window
   surfaces only where the compositor composes on the AMD GPU
   ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), so under
   QEMU and UTM Viz goes on compositing in software;
-- WebGPU's images without copies on RADV. Each frame of a WebGPU canvas goes from Dawn's
-  texture through memory into ANGLE's ([WebGPU](#how-it-is-ported)). Linux and ChromeOS share such
-  an image between Dawn and the rest of Chromium as a native pixmap that both import, with sync
-  files ordering their work (`OzoneImageBacking`). RADV already exports and imports memory as
-  libgpu descriptors, which ANGLE imports as dma-bufs for VA-API's frames. The rest would be:
-  sync files, which [Mesa's port](../../DesktopOS/ports/mesa/README.md#radv) refuses to export or
-  import, since its syncobjs belong to one process (ANGLE's and Dawn's devices in the GPU process
-  share that process's RADV context, so sync files of the process alone would serve them, and one
-  that reaches the compositor would need the GPU service); Chromium's `libsync` calls over them;
-  native pixmaps allocated through Vulkan in the Ozone platform, as GBM allocates them on Linux;
-  and Dawn's dma-buf memory and sync file semaphore services, with Chromium's Ozone image backing
-  given to WebGPU on DesktopOS. Venus under UTM imports no memory, so the copies would stay
-  there.
+- WebGPU on the laptop: its adapter, a canvas shown through GPU compositing, and its images shared
+  with ANGLE without copies, which has not run; then images in the GPU's tiled layouts, which ANGLE,
+  Dawn and the allocator would have to agree on, in place of linear ones.
 
 ### 4. Media and the rest
 

@@ -1,0 +1,264 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 11 Nov 2026 18:20:10 -0500
+Subject: [PATCH 2/2] Share images and sync files with Dawn's Vulkan backend on
+ DesktopOS
+
+Dawn's Vulkan backend imports dma-bufs (SharedTextureMemoryDmaBuf) and
+takes and gives sync files (SharedFenceSyncFD) on DesktopOS as on Linux
+and ChromeOS: its dma-buf and opaque-fd memory services and its fd
+semaphore service are built, and the shared texture memory and shared
+fence paths those back are taken. DesktopOS's descriptors for GPU
+buffers stand in for dma-bufs, and its sync files for Linux's. Its
+drivers give a semaphore's payload only as a sync file, so that is the
+handle type, as on ChromeOS and Android.
+---
+ include/dawn/native/VulkanBackend.h                |  4 ++--
+ src/dawn/native/BUILD.gn                           |  4 ++--
+ src/dawn/native/vulkan/DeviceVk.cpp                |  2 +-
+ src/dawn/native/vulkan/ExternalHandle.h            |  2 +-
+ src/dawn/native/vulkan/SharedFenceVk.cpp           |  2 +-
+ src/dawn/native/vulkan/SharedTextureMemoryVk.cpp   | 14 +++++++-------
+ .../vulkan/external_memory/MemoryService.cpp       |  9 +++++----
+ .../vulkan/external_semaphore/SemaphoreService.cpp | 11 ++++++-----
+ .../SemaphoreServiceImplementationFD.cpp           |  3 ++-
+ 9 files changed, 27 insertions(+), 24 deletions(-)
+
+diff --git a/include/dawn/native/VulkanBackend.h b/include/dawn/native/VulkanBackend.h
+index 355c4b8646..95f7abb8f4 100644
+--- a/include/dawn/native/VulkanBackend.h
++++ b/include/dawn/native/VulkanBackend.h
+@@ -83,7 +83,7 @@ struct ExternalImageExportInfoVk : ExternalImageExportInfo {
+ };
+ 
+ // Can't use DAWN_PLATFORM_IS(LINUX) since header included in both Dawn and Chrome
+-#if defined(__linux__) || defined(__Fuchsia__)
++#if defined(__linux__) || defined(__Fuchsia__) || defined(__desktopos__)
+ 
+ // Common properties of external images represented by FDs. On successful import the file
+ // descriptor's ownership is transferred to the Dawn implementation and they shouldn't be
+@@ -159,7 +159,7 @@ struct DAWN_NATIVE_EXPORT ExternalImageExportInfoAHardwareBuffer : ExternalImage
+ 
+ #endif  // __ANDROID__
+ 
+-#endif  // defined(__linux__) || defined(__Fuchsia__)
++#endif  // defined(__linux__) || defined(__Fuchsia__) || defined(__desktopos__)
+ 
+ // Imports external memory into a Vulkan image. Internally, this uses external memory /
+ // semaphore extensions to import the image and wait on the provided synchronizaton
+diff --git a/src/dawn/native/BUILD.gn b/src/dawn/native/BUILD.gn
+index 7472b36e32..fd171e45ad 100644
+--- a/src/dawn/native/BUILD.gn
++++ b/src/dawn/native/BUILD.gn
+@@ -999,7 +999,7 @@ source_set("sources") {
+       "vulkan/external_semaphore/SemaphoreServiceImplementation.h",
+     ]
+ 
+-    if (is_android || is_linux || is_chromeos) {
++    if (is_android || is_linux || is_chromeos || is_desktopos) {
+       sources += [
+         "vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp",
+         "vulkan/external_semaphore/SemaphoreServiceImplementationFD.h",
+@@ -1010,7 +1010,7 @@ source_set("sources") {
+           "vulkan/external_memory/MemoryServiceImplementationAHardwareBuffer.cpp",
+           "vulkan/external_memory/MemoryServiceImplementationAHardwareBuffer.h",
+         ]
+-      } else if (is_linux || is_chromeos) {
++      } else if (is_linux || is_chromeos || is_desktopos) {
+         sources += [
+           "vulkan/external_memory/MemoryServiceImplementationDmaBuf.cpp",
+           "vulkan/external_memory/MemoryServiceImplementationDmaBuf.h",
+diff --git a/src/dawn/native/vulkan/DeviceVk.cpp b/src/dawn/native/vulkan/DeviceVk.cpp
+index e1e2e906fb..9146351869 100644
+--- a/src/dawn/native/vulkan/DeviceVk.cpp
++++ b/src/dawn/native/vulkan/DeviceVk.cpp
+@@ -181,7 +181,7 @@ MaybeError Device::Initialize(const UnpackedPtr<DeviceDescriptor>& descriptor) {
+ #if DAWN_PLATFORM_IS(FUCHSIA)
+         mExternalSemaphoreService = std::make_unique<external_semaphore::Service>(
+             this, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_ZIRCON_EVENT_BIT_FUCHSIA);
+-#elif DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS)
++#elif DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS) || DAWN_PLATFORM_IS(DESKTOPOS)
+         mExternalSemaphoreService = std::make_unique<external_semaphore::Service>(
+             this, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT);
+ #else
+diff --git a/src/dawn/native/vulkan/ExternalHandle.h b/src/dawn/native/vulkan/ExternalHandle.h
+index 904e2d3c04..5e252ff1bc 100644
+--- a/src/dawn/native/vulkan/ExternalHandle.h
++++ b/src/dawn/native/vulkan/ExternalHandle.h
+@@ -49,7 +49,7 @@ const ExternalSemaphoreHandle kNullExternalSemaphoreHandle = -1;
+ // ExternalMemoryHandle
+ #if DAWN_PLATFORM_IS(ANDROID)
+ using ExternalMemoryHandle = struct AHardwareBuffer*;
+-#elif DAWN_PLATFORM_IS(LINUX)
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ using ExternalMemoryHandle = int;
+ #elif DAWN_PLATFORM_IS(FUCHSIA)
+ // Really a Zircon vmo handle.
+diff --git a/src/dawn/native/vulkan/SharedFenceVk.cpp b/src/dawn/native/vulkan/SharedFenceVk.cpp
+index df837c99d6..7d1f94901b 100644
+--- a/src/dawn/native/vulkan/SharedFenceVk.cpp
++++ b/src/dawn/native/vulkan/SharedFenceVk.cpp
+@@ -99,7 +99,7 @@ MaybeError SharedFence::ExportInfoImpl(UnpackedPtr<SharedFenceExportInfo>& info)
+     if (exportInfo != nullptr) {
+         exportInfo->handle = mHandle.Get();
+     }
+-#elif DAWN_PLATFORM_IS(LINUX)
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+     switch (mType) {
+         case wgpu::SharedFenceType::SyncFD:
+             DAWN_TRY(info.ValidateSubset<SharedFenceSyncFDExportInfo>());
+diff --git a/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp b/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp
+index d0f0005bb0..d549fe5ce0 100644
+--- a/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp
++++ b/src/dawn/native/vulkan/SharedTextureMemoryVk.cpp
+@@ -334,7 +334,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
+     Device* device,
+     StringView label,
+     const SharedTextureMemoryDmaBufDescriptor* descriptor) {
+-#if DAWN_PLATFORM_IS(LINUX)
++#if DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+     VkDevice vkDevice = device->GetVkDevice();
+     VkPhysicalDevice vkPhysicalDevice =
+         ToBackend(device->GetPhysicalDevice())->GetVkPhysicalDevice();
+@@ -546,7 +546,7 @@ ResultOrError<Ref<SharedTextureMemory>> SharedTextureMemory::Create(
+     return sharedTextureMemory;
+ #else
+     DAWN_UNREACHABLE();
+-#endif  // DAWN_PLATFORM_IS(LINUX)
++#endif  // DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ }
+ 
+ // static
+@@ -1015,7 +1015,7 @@ MaybeError SharedTextureMemory::BeginAccessImpl(
+     return {};
+ }
+ 
+-#if DAWN_PLATFORM_IS(FUCHSIA) || DAWN_PLATFORM_IS(LINUX)
++#if DAWN_PLATFORM_IS(FUCHSIA) || DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
+     TextureBase* texture,
+     ExecutionSerial lastUsageSerial,
+@@ -1033,7 +1033,7 @@ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
+                     "Required feature (%s) for %s is missing.",
+                     wgpu::FeatureName::SharedFenceVkSemaphoreZirconHandle,
+                     wgpu::SharedFenceType::VkSemaphoreZirconHandle);
+-#elif DAWN_PLATFORM_IS(LINUX)
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+     DAWN_INVALID_IF(!GetDevice()->HasFeature(Feature::SharedFenceSyncFD) &&
+                         !GetDevice()->HasFeature(Feature::SharedFenceVkSemaphoreOpaqueFD),
+                     "Required feature (%s or %s) for %s or %s is missing.",
+@@ -1066,7 +1066,7 @@ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
+ 
+     DAWN_TRY_ASSIGN(fence,
+                     SharedFence::Create(ToBackend(GetDevice()), "Internal VkSemaphore", &desc));
+-#elif DAWN_PLATFORM_IS(LINUX)
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+     if (GetDevice()->HasFeature(Feature::SharedFenceSyncFD)) {
+         SharedFenceSyncFDDescriptor desc;
+         desc.handle = handle.Get();
+@@ -1087,7 +1087,7 @@ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
+     return FenceAndSignalValue{std::move(fence), 1};
+ }
+ 
+-#else  // DAWN_PLATFORM_IS(FUCHSIA) || DAWN_PLATFORM_IS(LINUX)
++#else  // DAWN_PLATFORM_IS(FUCHSIA) || DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ 
+ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
+     TextureBase* texture,
+@@ -1096,7 +1096,7 @@ ResultOrError<FenceAndSignalValue> SharedTextureMemory::EndAccessImpl(
+     return DAWN_VALIDATION_ERROR("No shared fence features supported.");
+ }
+ 
+-#endif  // DAWN_PLATFORM_IS(FUCHSIA) || DAWN_PLATFORM_IS(LINUX)
++#endif  // DAWN_PLATFORM_IS(FUCHSIA) || DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ 
+ MaybeValError SharedTextureMemory::GetChainedProperties(
+     UnpackedPtr<SharedTextureMemoryProperties>& properties) const {
+diff --git a/src/dawn/native/vulkan/external_memory/MemoryService.cpp b/src/dawn/native/vulkan/external_memory/MemoryService.cpp
+index fe8f57f1b2..337d2210da 100644
+--- a/src/dawn/native/vulkan/external_memory/MemoryService.cpp
++++ b/src/dawn/native/vulkan/external_memory/MemoryService.cpp
+@@ -31,10 +31,11 @@
+ 
+ #include "src/dawn/native/vulkan/DeviceVk.h"
+ 
+-#if DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS)
++#if DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS) || DAWN_PLATFORM_IS(DESKTOPOS)
+ #include "src/dawn/native/vulkan/external_memory/MemoryServiceImplementationDmaBuf.h"
+ #include "src/dawn/native/vulkan/external_memory/MemoryServiceImplementationOpaqueFD.h"
+-#endif  // DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS)
++#endif  // DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS) ||
++        // DAWN_PLATFORM_IS(DESKTOPOS)
+ 
+ #if DAWN_PLATFORM_IS(ANDROID)
+ #include "src/dawn/native/vulkan/external_memory/MemoryServiceImplementationAHardwareBuffer.h"
+@@ -51,7 +52,7 @@ bool Service::CheckSupport(const VulkanDeviceInfo& deviceInfo) {
+     return CheckAHardwareBufferSupport(deviceInfo);
+ #elif DAWN_PLATFORM_IS(FUCHSIA)
+     return CheckZirconHandleSupport(deviceInfo);
+-#elif DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS)
++#elif DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS) || DAWN_PLATFORM_IS(DESKTOPOS)
+     return CheckOpaqueFDSupport(deviceInfo) || CheckDmaBufSupport(deviceInfo);
+ #else
+     return false;
+@@ -71,7 +72,7 @@ Service::Service(Device* device) {
+     }
+ #endif  // DAWN_PLATFORM_IS(ANDROID)
+ 
+-#if DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS)
++#if DAWN_PLATFORM_IS(LINUX_DESKTOP) || DAWN_PLATFORM_IS(CHROMEOS) || DAWN_PLATFORM_IS(DESKTOPOS)
+     if (CheckOpaqueFDSupport(device->GetDeviceInfo())) {
+         mServiceImpls[ExternalImageType::OpaqueFD] = CreateOpaqueFDService(device);
+     }
+diff --git a/src/dawn/native/vulkan/external_semaphore/SemaphoreService.cpp b/src/dawn/native/vulkan/external_semaphore/SemaphoreService.cpp
+index bd2db2aa30..afcf7dd065 100644
+--- a/src/dawn/native/vulkan/external_semaphore/SemaphoreService.cpp
++++ b/src/dawn/native/vulkan/external_semaphore/SemaphoreService.cpp
+@@ -35,10 +35,10 @@
+ #include "src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationZirconHandle.h"
+ #endif  // DAWN_PLATFORM_IS(FUCHSIA)
+ 
+-// Android, ChromeOS and Linux
+-#if DAWN_PLATFORM_IS(LINUX)
++// Android, ChromeOS, Linux and DesktopOS
++#if DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ #include "src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.h"
+-#endif  // DAWN_PLATFORM_IS(LINUX)
++#endif  // DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)
+ 
+ namespace dawn::native::vulkan::external_semaphore {
+ // static
+@@ -47,7 +47,7 @@ bool Service::CheckSupport(const VulkanDeviceInfo& deviceInfo,
+                            const VulkanFunctions& fn) {
+ #if DAWN_PLATFORM_IS(FUCHSIA)
+     return CheckZirconHandleSupport(deviceInfo, physicalDevice, fn);
+-#elif DAWN_PLATFORM_IS(LINUX)  // Android, ChromeOS and Linux
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(DESKTOPOS)  // Android, ChromeOS, Linux, DesktopOS
+     return CheckFDSupport(deviceInfo, physicalDevice, fn);
+ #else
+     return false;
+@@ -58,7 +58,8 @@ Service::Service(Device* device, VkExternalSemaphoreHandleTypeFlagBits handleTyp
+ #if DAWN_PLATFORM_IS(FUCHSIA)  // Fuchsia
+     DAWN_ASSERT(handleType == VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_ZIRCON_EVENT_BIT_FUCHSIA);
+     mServiceImpl = CreateZirconHandleService(device);
+-#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(CHROMEOS)  // Android, ChromeOS and Linux
++#elif DAWN_PLATFORM_IS(LINUX) || DAWN_PLATFORM_IS(CHROMEOS) || \
++    DAWN_PLATFORM_IS(DESKTOPOS)  // Android, ChromeOS, Linux and DesktopOS
+     mServiceImpl = CreateFDService(device, handleType);
+ #endif
+ }
+diff --git a/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp b/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp
+index 13c748ca18..3fe143b7bb 100644
+--- a/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp
++++ b/src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementationFD.cpp
+@@ -39,8 +39,9 @@
+ #include "src/dawn/native/vulkan/VulkanError.h"
+ #include "src/dawn/native/vulkan/external_semaphore/SemaphoreServiceImplementation.h"
+ 
++// DesktopOS's drivers give a semaphore's payload only as a sync file.
+ static constexpr VkExternalSemaphoreHandleTypeFlagBits kDefaultHandleType =
+-#if DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS)
++#if DAWN_PLATFORM_IS(ANDROID) || DAWN_PLATFORM_IS(CHROMEOS) || DAWN_PLATFORM_IS(DESKTOPOS)
+     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT;
+ #else
+     VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT_KHR;

@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 11 Nov 2026 18:20:44 -0500
+Subject: [PATCH 5/5] Offer native fence syncs on DesktopOS's Vulkan backend
+
+EGL_ANDROID_native_fence_sync, which Chromium orders work on shared
+images with, is offered on DesktopOS as on Android and Linux, where the
+Vulkan driver takes and gives sync files for its fences and semaphores
+(VK_KHR_external_fence_fd and VK_KHR_external_semaphore_fd with
+SYNC_FD). DesktopOS's sync files are descriptors standing for Linux's,
+which poll() watches as ANGLE's wait for one does.
+---
+ src/libANGLE/renderer/vulkan/DisplayVk.cpp   | 6 ++++--
+ src/libANGLE/renderer/vulkan/vk_renderer.cpp | 7 +++++--
+ 2 files changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/src/libANGLE/renderer/vulkan/DisplayVk.cpp b/src/libANGLE/renderer/vulkan/DisplayVk.cpp
+index 072ab0b20f..1bc3173b4d 100644
+--- a/src/libANGLE/renderer/vulkan/DisplayVk.cpp
++++ b/src/libANGLE/renderer/vulkan/DisplayVk.cpp
+@@ -565,9 +565,11 @@ void DisplayVk::generateExtensions(egl::DisplayExtensions *outExtensions) const
+     outExtensions->contextPriority = !getFeatures().allocateNonZeroMemory.enabled;
+     outExtensions->noConfigContext = true;
+ 
+-#if defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX)
++#if defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX) || \
++    defined(ANGLE_PLATFORM_DESKTOPOS)
+     outExtensions->nativeFenceSyncANDROID = getFeatures().supportsAndroidNativeFenceSync.enabled;
+-#endif  // defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX)
++#endif  // defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX) ||
++        // defined(ANGLE_PLATFORM_DESKTOPOS)
+ 
+     outExtensions->bufferAgeEXT = true;
+ 
+diff --git a/src/libANGLE/renderer/vulkan/vk_renderer.cpp b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
+index 12dd70e17c..41c91f01c4 100644
+--- a/src/libANGLE/renderer/vulkan/vk_renderer.cpp
++++ b/src/libANGLE/renderer/vulkan/vk_renderer.cpp
+@@ -5842,7 +5842,9 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+         &mFeatures, supportsExternalFenceFd,
+         ExtensionFound(VK_KHR_EXTERNAL_FENCE_FD_EXTENSION_NAME, deviceExtensionNames));
+ 
+-#if defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX)
++// DesktopOS's sync files, which its drivers give as SYNC_FD payloads, stand for Linux's.
++#if defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX) || \
++    defined(ANGLE_PLATFORM_DESKTOPOS)
+     if (mFeatures.supportsExternalFenceCapabilities.enabled &&
+         mFeatures.supportsExternalSemaphoreCapabilities.enabled)
+     {
+@@ -5887,7 +5889,8 @@ void Renderer::initFeatures(const vk::ExtensionNameList &deviceExtensionNames,
+                                 (mFeatures.supportsExternalFenceFd.enabled &&
+                                  mFeatures.supportsExternalSemaphoreFd.enabled));
+     }
+-#endif  // defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX)
++#endif  // defined(ANGLE_PLATFORM_ANDROID) || defined(ANGLE_PLATFORM_LINUX) ||
++        // defined(ANGLE_PLATFORM_DESKTOPOS)
+ 
+     // Disabled on SwiftShader due to http://crbug.com/40942995
+     ANGLE_FEATURE_CONDITION(
