@@ -7,15 +7,17 @@ DesktopOS has no /bin, no fork() and no exec(). Its shell is zsh at
 /Desktop/Apps/zsh. A program learns the path it was started by from
 AT_EXECFN, and a bundle's program sits at the top of the bundle, so the
 runtime prefix is the program's directory unless the program was started
-from the exec path.
+from the exec path. A symbolic link to the program, such as one in a
+directory on PATH, is followed to the program, as /proc/self/exe is on
+Linux, so that Git started through one still finds its exec path.
 ---
- exec-cmd.c            | 40 ++++++++++++++++++++++++++++++++++++++++
- meson.build           | 30 ++++++++++++++++++++++++++++--
+ exec-cmd.c            | 67 +++++++++++++++++++++++++++++++++++++++++++
+ meson.build           | 30 +++++++++++++++++--
  templates/meson.build |  2 +-
- 3 files changed, 69 insertions(+), 3 deletions(-)
+ 3 files changed, 96 insertions(+), 3 deletions(-)
 
 diff --git a/exec-cmd.c b/exec-cmd.c
-index 507e67d..d70625f 100644
+index 507e67d528..6460f989f7 100644
 --- a/exec-cmd.c
 +++ b/exec-cmd.c
 @@ -15,6 +15,10 @@
@@ -53,36 +55,63 @@ index 507e67d..d70625f 100644
  	return prefix;
  }
  
-@@ -102,6 +116,28 @@ static int git_get_exec_path_procfs(struct strbuf *buf)
+@@ -102,6 +116,55 @@ static int git_get_exec_path_procfs(struct strbuf *buf)
  }
  #endif /* PROCFS_EXECUTABLE_PATH */
  
 +#ifdef HAVE_AUXV_EXECFN
++#ifndef MAXSYMLINKS
++#define MAXSYMLINKS 32
++#endif
++
 +/*
 + * Resolves the executable path from AT_EXECFN in the auxiliary vector, the
-+ * path the program was started by, if it is absolute.
++ * path the program was started by, if it is absolute. A symbolic link to the
++ * program, such as one in a directory on PATH, is followed to the program, as
++ * /proc/self/exe is elsewhere, so that the prefix is the program's own
++ * directory. Only the program's own links are followed: the directories on
++ * the way to it keep the names it was started by.
 + *
 + * Returns 0 on success, -1 on failure.
 + */
 +static int git_get_exec_path_auxv(struct strbuf *buf)
 +{
 +	const char *path = (const char *)getauxval(AT_EXECFN);
++	struct strbuf target = STRBUF_INIT;
++	int links = 0;
 +
-+	if (path && is_absolute_path(path)) {
-+		trace_printf(
-+			"trace: resolved executable path from AT_EXECFN: %s\n",
-+			path);
-+		strbuf_addstr(buf, path);
-+		return 0;
++	if (!path || !is_absolute_path(path))
++		return -1;
++
++	strbuf_addstr(buf, path);
++	while (!strbuf_readlink(&target, buf->buf, 0)) {
++		if (++links > MAXSYMLINKS) {
++			trace_printf("trace: too many links from AT_EXECFN: %s\n",
++				     path);
++			strbuf_release(&target);
++			strbuf_reset(buf);
++			return -1;
++		}
++		/* A relative target is relative to the link's directory. */
++		if (is_absolute_path(target.buf))
++			strbuf_reset(buf);
++		else
++			strbuf_setlen(buf,
++				      find_last_dir_sep(buf->buf) + 1 - buf->buf);
++		strbuf_addbuf(buf, &target);
 +	}
-+	return -1;
++	strbuf_release(&target);
++
++	trace_printf("trace: resolved executable path from AT_EXECFN: %s\n",
++		     buf->buf);
++	return 0;
 +}
 +#endif /* HAVE_AUXV_EXECFN */
 +
  #ifdef HAVE_BSD_KERN_PROC_SYSCTL
  /*
   * Resolves the executable path using KERN_PROC_PATHNAME BSD sysctl.
-@@ -209,6 +245,10 @@ static int git_get_exec_path(struct strbuf *buf, const char *argv0)
+@@ -209,6 +272,10 @@ static int git_get_exec_path(struct strbuf *buf, const char *argv0)
  	 * after the first successful method.
  	 */
  	if (
@@ -94,7 +123,7 @@ index 507e67d..d70625f 100644
  		git_get_exec_path_bsd_sysctl(buf) &&
  #endif /* HAVE_BSD_KERN_PROC_SYSCTL */
 diff --git a/meson.build b/meson.build
-index 0a95d90..5f1ec22 100644
+index 0a95d90d21..5f1ec22679 100644
 --- a/meson.build
 +++ b/meson.build
 @@ -264,6 +264,14 @@ wish = find_program('wish', required: get_option('git_gui').enabled() or get_opt
@@ -163,7 +192,7 @@ index 0a95d90..5f1ec22 100644
    'TEST_OUTPUT_DIRECTORY': test_output_directory,
    'TEST_SHELL_PATH': shell.full_path(),
 diff --git a/templates/meson.build b/templates/meson.build
-index 02e6eeb..f117c87 100644
+index 02e6eebe80..f117c87684 100644
 --- a/templates/meson.build
 +++ b/templates/meson.build
 @@ -1,6 +1,6 @@

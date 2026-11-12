@@ -18,7 +18,7 @@ Git for Windows does, since no process can become another.
  1 file changed, 138 insertions(+), 1 deletion(-)
 
 diff --git a/run-command.c b/run-command.c
-index ce84db8..24d7ef7 100644
+index ce84db8782..24d7ef7333 100644
 --- a/run-command.c
 +++ b/run-command.c
 @@ -2,6 +2,7 @@

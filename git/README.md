@@ -46,8 +46,10 @@ Two [patches](patches) change Git:
 - [Finding the bundle](patches/0001-Find-a-DesktopOS-bundle-s-files-from-the-program-s-p.patch):
   for `host_machine.system() == 'desktopos'`, `meson.build` sets the shell to
   `/Desktop/Apps/zsh` and defines `NO_FORK` and `NO_POSIX_GOODIES`. `exec-cmd.c` reads the
-  program's path from `AT_EXECFN`, and takes the program's own directory as the prefix unless it
-  was started from the exec path.
+  program's path from `AT_EXECFN`, follows it to the program if it is a symbolic link, as Linux's
+  `/proc/self/exe` is followed, and takes the program's own directory as the prefix unless it was
+  started from the exec path. Only links to the program itself are followed: the directories on
+  the way keep the names it was started by, so `/User/Apps/git` stays that.
 - [Starting children](patches/0002-Start-children-with-posix_spawn-where-there-is-no-fo.patch):
   with `NO_FORK`, `start_command()` starts each child with `posix_spawn()`, its standard streams
   set with `dup2` actions and its directory with a `chdir` action. Only ELF images can be
@@ -65,9 +67,14 @@ zsh does not search bundles, so put the bundle on the path, in `/Home/.zshrc` to
 path=(/User/Apps/git $path)
 ```
 
-Then `git` works from Terminal. Other programs should be able to start it as `git`, since the
-Loader resolves a bare name to `/User/Apps/git/git` first; that has not been tried. It has no launcher entry: `APPLICATION` is `None`, since a
-command run without arguments from the launcher would only print its usage.
+Then `git` works from Terminal. A symbolic link to the program in another directory on the path,
+such as `/Home/bin/git` made by `ln -s /User/Apps/git/git /Home/bin/git`, works as well, since Git
+follows it to the bundle. A copy of the program does not: Git looks for `libexec/git-core` and
+`share/git-core` beside the program it was started as, so a copy cannot find its remote helpers
+(`git: 'remote-https' is not a git command`), its shell scripts or its templates. Other programs
+can start it as `git` without the bundle on the path, since the Loader resolves a bare name to
+`/User/Apps/git/git` first. It has no launcher entry: `APPLICATION` is `None`, since a command run
+without arguments from the launcher would only print its usage.
 
 Git starts more Git as it works: `git` itself for subcommands, maintenance and aliases, the
 helpers in `libexec/git-core`, and zsh for its shell-script commands, hooks, shell aliases and the
