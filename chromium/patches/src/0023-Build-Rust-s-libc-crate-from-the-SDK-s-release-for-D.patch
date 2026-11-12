@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:49:03 -0400
-Subject: [PATCH 23/74] Build Rust's libc crate from the SDK's release for
+Subject: [PATCH 23/76] Build Rust's libc crate from the SDK's release for
  DesktopOS
 
 Chromium's vendored libc has no DesktopOS module. The SDK ships the

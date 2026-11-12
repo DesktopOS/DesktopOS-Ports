@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 08:58:34 -0500
-Subject: [PATCH 48/74] Run Viz in Chromium's GPU process on DesktopOS
+Subject: [PATCH 48/76] Run Viz in Chromium's GPU process on DesktopOS
 
 The browser process still opens every compositor window, and gives the
 GPU service a channel of its own to each (Window.connect, wrapped in a

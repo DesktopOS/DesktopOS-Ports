@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 10:47:06 -0500
+Subject: [PATCH 75/76] List no serial ports on DesktopOS
+
+DesktopOS builds no serial port manager, since Chromium's serial code is
+built only where it can enumerate ports, and the device service stopped
+the browser on its NOTREACHED when anything asked for one, as a page
+calling navigator.serial.getPorts() does. A port manager that lists no
+ports and opens none takes its place, since DesktopOS gives programs no
+serial ports to open.
+---
+ services/device/device_service.cc | 45 +++++++++++++++++++++++++++++++
+ 1 file changed, 45 insertions(+)
+
+diff --git a/services/device/device_service.cc b/services/device/device_service.cc
+index 913b569371..ff3b7dab7c 100644
+--- a/services/device/device_service.cc
++++ b/services/device/device_service.cc
+@@ -47,8 +47,50 @@
+ #include "services/device/hid/input_service_linux.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "base/unguessable_token.h"
++#include "mojo/public/cpp/bindings/remote_set.h"
++#include "mojo/public/cpp/bindings/self_owned_receiver.h"
++#include "services/device/public/mojom/serial.mojom.h"
++#endif
++
+ namespace device {
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++namespace {
++
++// DesktopOS gives programs no serial ports to open, so its port manager lists
++// none and opens none, and pages using Web Serial are told there are none.
++class SerialPortManagerDesktopOS : public mojom::SerialPortManager {
++ public:
++  void SetClient(
++      mojo::PendingRemote<mojom::SerialPortManagerClient> client) override {
++    // Kept, as SerialPortManagerImpl keeps them, though no port will be
++    // added or removed to tell them of.
++    clients_.Add(std::move(client));
++  }
++
++  void GetDevices(bool allow_bluetooth_system_prompt,
++                  GetDevicesCallback callback) override {
++    std::move(callback).Run({});
++  }
++
++  void OpenPort(const base::UnguessableToken& token,
++                bool use_alternate_path,
++                mojom::SerialConnectionOptionsPtr options,
++                mojo::PendingRemote<mojom::SerialPortClient> client,
++                mojo::PendingRemote<mojom::SerialPortConnectionWatcher> watcher,
++                OpenPortCallback callback) override {
++    std::move(callback).Run(mojo::NullRemote());
++  }
++
++ private:
++  mojo::RemoteSet<mojom::SerialPortManagerClient> clients_;
++};
++
++}  // namespace
++#endif
++
+ DeviceServiceParams::DeviceServiceParams() = default;
+ 
+ DeviceServiceParams::~DeviceServiceParams() = default;
+@@ -307,6 +349,9 @@ void DeviceService::BindSerialPortManager(
+ #if defined(IS_SERIAL_ENABLED_PLATFORM)
+   serial_port_manager_.AsyncCall(&SerialPortManagerImpl::Bind, FROM_HERE)
+       .WithArgs(std::move(receiver));
++#elif BUILDFLAG(IS_DESKTOPOS)
++  mojo::MakeSelfOwnedReceiver(std::make_unique<SerialPortManagerDesktopOS>(),
++                              std::move(receiver));
+ #else   // defined(IS_SERIAL_ENABLED_PLATFORM)
+   NOTREACHED() << "Serial devices not supported on this platform.";
+ #endif  // defined(IS_SERIAL_ENABLED_PLATFORM)

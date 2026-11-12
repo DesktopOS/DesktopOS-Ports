@@ -469,6 +469,10 @@ Linux where it is a Unix:
   DesktopOS has no camera driver.
 - **HID devices.** There are none: WebHID's service lists no devices and opens none, since
   DesktopOS gives programs no HID devices to open.
+- **Serial ports and USB devices.** There are none, for the same reason: Web Serial's port
+  manager lists no ports and opens none, and WebUSB's service lists no devices. Chromium builds
+  its serial code only where it can enumerate ports, so DesktopOS's port manager is a small one of
+  its own in the device service (`device_service.cc`).
 - **The battery.** The device service has only its default battery reader, which reads nothing, so
   every page's `navigator.getBattery()` answers with the values the service gives when it cannot
   read: a full battery on charge, which needs no time to fill and never runs out. Upstream's

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 21:13:05 -0500
-Subject: [PATCH 66/74] Register DesktopOS's keyed services before profiles
+Subject: [PATCH 66/76] Register DesktopOS's keyed services before profiles
  start
 
 Five keyed service factories that DesktopOS builds and uses were

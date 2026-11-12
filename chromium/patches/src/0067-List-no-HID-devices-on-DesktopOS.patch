@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 21:14:46 -0500
-Subject: [PATCH 67/74] List no HID devices on DesktopOS
+Subject: [PATCH 67/76] List no HID devices on DesktopOS
 
 DesktopOS had no HID service, so HidService::Create returned null and
 the browser stopped on HidManagerImpl's DCHECK when anything first

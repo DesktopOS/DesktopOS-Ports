@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 12:48:31 -0500
-Subject: [PATCH 52/74] Rasterize on the GPU by default on DesktopOS
+Subject: [PATCH 52/76] Rasterize on the GPU by default on DesktopOS
 
 As on Windows, macOS and ChromeOS. Elsewhere it waits for a field trial,
 which DesktopOS's builds never get.

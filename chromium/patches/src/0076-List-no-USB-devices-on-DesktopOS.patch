@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 10:47:08 -0500
+Subject: [PATCH 76/76] List no USB devices on DesktopOS
+
+DesktopOS had no USB service, so UsbService::Create returned null, the
+device manager dropped every connection to it, and the browser's
+enumeration, which a page's navigator.usb.getDevices() waits for, never
+finished. A service that lists no devices takes its place, since
+DesktopOS gives programs no USB devices to open.
+---
+ services/device/usb/usb_service.cc | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/services/device/usb/usb_service.cc b/services/device/usb/usb_service.cc
+index cbe4b23a1b..491414b599 100644
+--- a/services/device/usb/usb_service.cc
++++ b/services/device/usb/usb_service.cc
+@@ -29,6 +29,20 @@
+ 
+ namespace device {
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++namespace {
++
++// DesktopOS gives programs no USB devices to open, so its service lists none,
++// as UsbService's own enumeration of no devices does, and pages using WebUSB
++// are told there are none.
++class UsbServiceDesktopOS : public UsbService {
++ public:
++  ~UsbServiceDesktopOS() override { NotifyWillDestroyUsbService(); }
++};
++
++}  // namespace
++#endif
++
+ UsbService::Observer::~Observer() = default;
+ 
+ void UsbService::Observer::OnDeviceAdded(scoped_refptr<UsbDevice> device) {}
+@@ -53,6 +67,8 @@ std::unique_ptr<UsbService> UsbService::Create() {
+   return base::WrapUnique(new UsbServiceWin());
+ #elif BUILDFLAG(IS_MAC)
+   return base::WrapUnique(new UsbServiceImpl());
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return std::make_unique<UsbServiceDesktopOS>();
+ #else
+   return nullptr;
+ #endif
