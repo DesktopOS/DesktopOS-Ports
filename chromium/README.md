@@ -37,7 +37,7 @@ GN loads only `//chrome:chrome` and what it depends on (`labels` in [port.py](po
 is in `build/gclient/chromium/src/out/chromium-<arch>`, and it stages `out/<arch>/Chromium`:
 
 ```
-Chromium/Chromium                        the program, stripped (about 370 MB on aarch64, 310 MB on x86_64)
+Chromium/Chromium                        the program, stripped (about 370 MB on aarch64, 340 MB on x86_64)
 Chromium/resources.pak                   the browser's resources
 Chromium/chrome_100_percent.pak          images at each scale
 Chromium/chrome_200_percent.pak
@@ -62,6 +62,21 @@ PartitionAlloc's own checks. The x86_64 build, which runs on the laptop, has non
 they slow the browser too much to use. So a fault that only a DCHECK catches stops the browser on
 aarch64 alone, and code under `DCHECK_IS_ON()` behaves as Chromium's release builds do on x86_64:
 Viz, for one, no longer clears an opaque window's undrawn areas to blue there.
+
+The x86_64 build is also linked with ThinLTO (`use_thin_lto`), as Chromium's official builds are:
+every object, C++ and Rust, is LLVM bitcode, and the link imports functions from one file into
+another to inline them, then optimizes the program again as a whole, at `-O2`
+(`thin_lto_enable_optimizations`, which Chromium otherwise turns on only for official builds). That
+is for speed, and it costs size: the program is about 9% larger than without ThinLTO, nearly all of
+it small functions inlined across files, each copied into its callers. It has a fifth fewer
+functions, and its large ones are larger. Official builds also have profiles (PGO), which steer
+inlining toward the code that runs most; this build has none. ThinLTO costs build time too. A change
+to any compiler flag compiles every object again, and the link optimizes the whole program, which
+takes several minutes and up to about 8 GB of memory. The link's `thinlto-cache`, in the build
+directory, makes later links quicker, since a module whose inputs did not change keeps its code.
+Chromium runs a ThinLTO backend on every hardware thread; `desktopos_thinlto_jobs` (a patch) limits
+it to four, each holding a module and what it imports, so the link fits on a 16 GB build machine.
+aarch64, the build tested under QEMU, links without ThinLTO, which is quicker to build.
 
 With the machine stopped, `./ports.py install chromium --arch <arch>` puts the bundle in the
 production build's data volume as `/User/Apps/Chromium`. The launcher lists it as Chromium, and

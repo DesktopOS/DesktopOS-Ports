@@ -82,45 +82,49 @@ DATA = [
 
 
 def build(port):
-    port.gn(
-        ["chrome"],
-        labels=["//chrome:chrome"],
-        args={
-            "is_debug": False,
-            "is_component_build": False,
-            "symbol_level": 1,
-            # DCHECKs, which Chromium's builds have by default but for official ones, only on aarch64, where the port
-            # is tested. They bring V8's debug mode with them, which verifies Blink's heap and puts checks in the code
-            # V8 compiles; that slows the browser too much for x86_64, which builds it for the laptop.
-            "dcheck_always_on": port.architecture == "aarch64",
-            "enable_nocompile_tests": False,
-            # The generator of V8's context snapshot links Blink, which would then be built a second time, for the
-            # build machine. V8's own snapshot is used instead, and Blink makes its contexts at startup.
-            "use_v8_context_snapshot": False,
-            # Optional features, off. Those the browser cannot be built without on a desktop, such as Dice sign-in,
-            # supervised users and the screen AI service's client, are on by DesktopOS's defaults in the .gni files
-            # that declare them.
-            "enable_pdf": False,
-            "enable_printing": False,
-            "enable_plugins": False,
-            "enable_vr": False,
-            "enable_widevine": False,
-            "enable_library_cdms": False,
-            "use_cups": False,
-            "use_dbus": False,
-            "use_udev": False,
-            "use_alsa": False,
-            "use_pulseaudio": False,
-            "use_kerberos": False,
-            "enable_vulkan": False,
-            # The patented codecs, as Google builds Chrome: MP4 and HLS, H.264 and AAC, which FFmpeg's "Chrome"
-            # configuration decodes, and H.264 encoding through OpenH264. HEVC, which Chromium plays only through a
-            # platform's decoder, is decoded through VA-API, which the patches turn on for DesktopOS
-            # (../DesktopOS/drivers/video.md).
-            "proprietary_codecs": True,
-            "ffmpeg_branding": "Chrome",
-        },
-    )
+    args = {
+        "is_debug": False,
+        "is_component_build": False,
+        "symbol_level": 1,
+        # DCHECKs, which Chromium's builds have by default but for official ones, only on aarch64, where the port
+        # is tested. They bring V8's debug mode with them, which verifies Blink's heap and puts checks in the code
+        # V8 compiles; that slows the browser too much for x86_64, which builds it for the laptop.
+        "dcheck_always_on": port.architecture == "aarch64",
+        "enable_nocompile_tests": False,
+        # The generator of V8's context snapshot links Blink, which would then be built a second time, for the
+        # build machine. V8's own snapshot is used instead, and Blink makes its contexts at startup.
+        "use_v8_context_snapshot": False,
+        # Optional features, off. Those the browser cannot be built without on a desktop, such as Dice sign-in,
+        # supervised users and the screen AI service's client, are on by DesktopOS's defaults in the .gni files
+        # that declare them.
+        "enable_pdf": False,
+        "enable_printing": False,
+        "enable_plugins": False,
+        "enable_vr": False,
+        "enable_widevine": False,
+        "enable_library_cdms": False,
+        "use_cups": False,
+        "use_dbus": False,
+        "use_udev": False,
+        "use_alsa": False,
+        "use_pulseaudio": False,
+        "use_kerberos": False,
+        "enable_vulkan": False,
+        # The patented codecs, as Google builds Chrome: MP4 and HLS, H.264 and AAC, which FFmpeg's "Chrome"
+        # configuration decodes, and H.264 encoding through OpenH264. HEVC, which Chromium plays only through a
+        # platform's decoder, is decoded through VA-API, which the patches turn on for DesktopOS
+        # (../DesktopOS/drivers/video.md).
+        "proprietary_codecs": True,
+        "ffmpeg_branding": "Chrome",
+    }
+    if port.architecture == "x86_64":
+        # ThinLTO across the whole browser, its Rust included, as Chromium's official builds are linked: functions
+        # are inlined across files, and the program is optimized again as a whole. Chromium's ThinLTO link optimizes
+        # at -O0 unless the build is official; thin_lto_enable_optimizations makes it -O2. Each of the link's
+        # backends holds a module, what it imports and the code made from them; four at once, in place of one per
+        # hardware thread, keep the link within about 8 GB.
+        args.update(use_thin_lto=True, thin_lto_enable_optimizations=True, desktopos_thinlto_jobs="4")
+    port.gn(["chrome"], labels=["//chrome:chrome"], args=args)
 
     # The program and the data it reads from beside it. Everything else is linked in, but for the shared libraries
     # the program names, which go in Libraries.

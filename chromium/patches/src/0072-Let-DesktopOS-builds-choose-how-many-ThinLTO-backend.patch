@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 00:09:06 -0500
+Subject: [PATCH 72/72] Let DesktopOS builds choose how many ThinLTO backends a
+ link runs
+
+---
+ build/config/compiler/BUILD.gn    | 9 ++++++++-
+ build/config/desktopos/config.gni | 7 +++++++
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index 4fe454f878..762c8e38a8 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -39,6 +39,9 @@ if (is_mac) {
+ if (is_ios) {
+   import("//build/config/ios/ios_sdk.gni")
+ }
++if (is_desktopos) {
++  import("//build/config/desktopos/config.gni")
++}
+ 
+ # Normally, clang will find the correct LLD binary to invoke without needing
+ # -B to be passed. For cases where this does not give the correct result,
+@@ -837,7 +840,11 @@ config("compiler") {
+       # and let it use all cores.
+       # TODO(thakis): Check if '=0' (that is, number of cores, instead
+       # of "all" which means number of hardware threads) is faster.
+-      ldflags += [ "-Wl,--thinlto-jobs=all" ]
++      if (is_desktopos) {
++        ldflags += [ "-Wl,--thinlto-jobs=$desktopos_thinlto_jobs" ]
++      } else {
++        ldflags += [ "-Wl,--thinlto-jobs=all" ]
++      }
+ 
+       if (is_chromeos) {
+         # ARM was originally set lower than x86 to keep the size
+diff --git a/build/config/desktopos/config.gni b/build/config/desktopos/config.gni
+index cd21d56a89..9246136885 100644
+--- a/build/config/desktopos/config.gni
++++ b/build/config/desktopos/config.gni
+@@ -15,6 +15,13 @@ declare_args() {
+   # The major version of that clang, which names its resource directory.
+   desktopos_clang_version = ""
+ 
++  # How many ThinLTO backends a link runs at once when use_thin_lto is set,
++  # in lld's --thinlto-jobs notation. Each holds a module, what it imports
++  # and the code generated for it, so a build machine without the memory
++  # for one on every hardware thread, which is Chromium's choice, asks for
++  # fewer.
++  desktopos_thinlto_jobs = "all"
++
+   # The libraries DesktopOS has as system libraries, which the SDK exports with
+   # their upstream pkg-config packages. Each one's BUILD.gn then defines the
+   # targets //build/linux/unbundle has for it, as Linux distributions build
