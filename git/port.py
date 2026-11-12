@@ -17,6 +17,25 @@ DASHED = ["git", "git-upload-pack", "git-receive-pack", "git-upload-archive"]
 # The remote helpers are one program, upstream's remote-curl, under the name of each protocol.
 REMOTES = ["git-remote-https", "git-remote-ftp", "git-remote-ftps"]
 
+# Upstream's commands written for the shell, which Git runs in zsh as sh, and the libraries they
+# source, as upstream installs them in the exec path. git-sh-i18n--envsubst is the program the
+# library fills in messages with, and mergetools/ the merge tools' definitions.
+SCRIPTS = [
+    "git-difftool--helper",
+    "git-filter-branch",
+    "git-merge-octopus",
+    "git-merge-one-file",
+    "git-merge-resolve",
+    "git-mergetool",
+    "git-mergetool--lib",
+    "git-quiltimport",
+    "git-request-pull",
+    "git-sh-i18n",
+    "git-sh-setup",
+    "git-submodule",
+    "git-web--browse",
+]
+
 
 def build(port):
     # Everything the SDK does not export is off rather than left to what Meson finds on this
@@ -51,9 +70,13 @@ def build(port):
     # credential helper.
     files = {
         f"{exec_path}/git-remote-http": port.build / "git-remote-http",
+        f"{exec_path}/git-sh-i18n--envsubst": port.build / "git-sh-i18n--envsubst",
         "etc/gitconfig": port.directory / "src" / "gitconfig",
         "Licenses/Git.txt": port.source / "COPYING",
     }
+    files.update({f"{exec_path}/{name}": port.build / name for name in SCRIPTS})
+    for path in sorted((port.source / "mergetools").iterdir()):
+        files[f"{exec_path}/mergetools/{path.name}"] = path
     templates = port.build / "templates"
     for path in sorted(templates.rglob("*")):
         if path.is_file():

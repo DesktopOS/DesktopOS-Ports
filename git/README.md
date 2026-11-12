@@ -19,6 +19,11 @@ git/libexec/git-core/git-receive-pack
 git/libexec/git-core/git-upload-archive
 git/libexec/git-core/git-remote-http     the HTTP, HTTPS and FTP remote helper (remote-curl)
 git/libexec/git-core/git-remote-https    links to git-remote-http, as are -ftp and -ftps
+git/libexec/git-core/git-submodule       the commands written for the shell (see Shell scripts),
+git/libexec/git-core/git-merge-octopus   and the rest of upstream's
+git/libexec/git-core/git-sh-setup        the shell library they source, with git-sh-i18n
+git/libexec/git-core/git-sh-i18n--envsubst  the program that library fills in messages with
+git/libexec/git-core/mergetools/         the merge tools mergetool and difftool know by name
 git/share/git-core/templates/            what `git init` copies into a new repository
 git/etc/gitconfig                        the system configuration: the key agent's credential helper
 git/Manifest.json                        declares `network:internet`, `network:local`, `keys:ssh` and `keys:password`, for every program in the bundle
@@ -65,9 +70,29 @@ Loader resolves a bare name to `/User/Apps/git/git` first; that has not been tri
 command run without arguments from the launcher would only print its usage.
 
 Git starts more Git as it works: `git` itself for subcommands, maintenance and aliases, the
-helpers in `libexec/git-core`, and zsh for hooks, shell aliases and the local transport. Every
-program in the bundle has the bundle's `network:internet` and `network:local` grants, and so does
-the ssh it starts for SSH remotes, which can reach no further than git.
+helpers in `libexec/git-core`, and zsh for its shell-script commands, hooks, shell aliases and the
+local transport. Every program in the bundle has the bundle's `network:internet` and
+`network:local` grants, and so does the ssh it starts for SSH remotes, which can reach no further
+than git.
+
+## Shell scripts
+
+Upstream's commands written for the shell are installed in `libexec/git-core` as upstream installs
+them: `git submodule`, `filter-branch`, `mergetool`, `quiltimport` and `request-pull`, the
+`octopus` and `resolve` merge strategies, `difftool`'s helper, and the library they source. Git
+runs each, as it runs hooks and `!` aliases, in zsh under the name `sh`, which makes zsh emulate
+one; the interpreter a script's `#!` names is ignored. `git clone --recurse-submodules` and
+`git pull --recurse-submodules` run `git submodule` too.
+
+zsh here cannot fork, so it runs a subshell, a command substitution and a command in the
+background in the shell itself, to completion
+([zsh](../../DesktopOS/ports/zsh/README.md#subshells)). Scripts written for a forking shell mostly
+cannot tell, but a parameter a subshell assigns without declaring it stays assigned once the
+subshell is done, `&` waits for the command, and `>(...)` is refused.
+
+The tools `mergetool` and `difftool` know by name, in `mergetools/`, are programs the system does
+not have, and it has no `diff`, so a tool has to be given as a command: `git difftool -x <command>`,
+or `difftool.<tool>.cmd` and `mergetool.<tool>.cmd` in the configuration.
 
 ## Credentials
 
@@ -84,11 +109,7 @@ only for a login none is kept for, and cannot forget one; `keys keep-password` a
 
 ## Limitations
 
-- **No shell scripts.** zsh here cannot fork, so subshells, command substitution and background
-  jobs fail in hooks and `!` aliases, and Git's own shell-script commands are not installed:
-  `git submodule`, `filter-branch`, `mergetool`, `difftool`, `quiltimport`, `request-pull`, and
-  the `octopus` and `resolve` merge strategies. The interpreter a script's `#!` names is ignored:
-  every script runs in zsh as `sh`.
+- **Shell scripts** run in a zsh that cannot fork; see [Shell scripts](#shell-scripts).
 - **Not built:** commands written in Perl or Python (`send-email`, `svn`, `p4`), `http-push`,
   `grep -P`, translations, and re-encoding of commit messages (no iconv).
 - **Signals.** Git cannot end its children, since `kill()` reaches only its own process; one Git
@@ -96,5 +117,5 @@ only for a login none is kept for, and cannot forget one; `keys keep-password` a
   handlers ([zsh](../../DesktopOS/ports/zsh/README.md#jobs)), so Git's cleanup does
   not run and a lock file such as `.git/index.lock` can be left behind. Not tried.
 - No manual pages are installed; `git <command> -h` prints usage.
-- **Not tried:** SSH remotes, pushing to a server, a remote on the local network, and large
-  repositories.
+- **Not tried:** SSH remotes, pushing to a server, a remote on the local network, large
+  repositories, and `filter-branch`, `mergetool`, `quiltimport` and `request-pull`.
