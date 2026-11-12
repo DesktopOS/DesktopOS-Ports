@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 09:09:46 -0500
+Subject: [PATCH 73/73] Time presented frames with fences on ANGLE's Vulkan
+ backend
+
+GLSurfacePresentationHelper timed each swap with a GPU timer query
+where the context offers one, and reading a timestamp query's result
+asks for GL_TIMESTAMP to relate the GPU's clock to the CPU's, again on
+every result under EXT_disjoint_timer_query. ANGLE's Vulkan backend
+answers GL_TIMESTAMP by submitting a timestamp write and waiting for
+it, behind everything already queued, so the GPU process's main thread
+waited for the GPU to finish all its work once or twice a frame, and the
+GPU then sat idle until that thread submitted again: about 1 ms a frame,
+5% of the GPU's time under a WebGL page on DesktopOS's AMD laptop.
+
+On that backend the helper now uses a GL fence, as it does where there
+are no timer queries, which says when the frame finished without a
+submission of its own.
+---
+ ui/gl/gl_surface_presentation_helper.cc | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/ui/gl/gl_surface_presentation_helper.cc b/ui/gl/gl_surface_presentation_helper.cc
+index 45c4da55f1..2fabcc23ba 100644
+--- a/ui/gl/gl_surface_presentation_helper.cc
++++ b/ui/gl/gl_surface_presentation_helper.cc
+@@ -14,6 +14,7 @@
+ #include "ui/gl/egl_timestamps.h"
+ #include "ui/gl/gl_context.h"
+ #include "ui/gl/gl_fence.h"
++#include "ui/gl/gl_implementation.h"
+ #include "ui/gl/gpu_timing.h"
+ 
+ namespace gl {
+@@ -209,9 +210,16 @@ void GLSurfacePresentationHelper::OnMakeCurrent(GLContext* context,
+       egl_timestamp_client_ = nullptr;
+   }
+ 
+-  gpu_timing_client_ = context->CreateGPUTimingClient();
+-  if (!gpu_timing_client_->IsAvailable())
+-    gpu_timing_client_ = nullptr;
++  // ANGLE's Vulkan backend answers GL_TIMESTAMP, which reading a timer
++  // query's result asks for, by submitting a timestamp write and waiting for
++  // it, behind everything already queued: the GPU then sits idle until this
++  // thread submits again, once or twice a frame. A fence says when the frame
++  // finished without that.
++  if (GetANGLEImplementation() != ANGLEImplementation::kVulkan) {
++    gpu_timing_client_ = context->CreateGPUTimingClient();
++    if (!gpu_timing_client_->IsAvailable())
++      gpu_timing_client_ = nullptr;
++  }
+ 
+ // https://crbug.com/854298 : disable GLFence on Android as they seem to cause
+ // issues on some devices.

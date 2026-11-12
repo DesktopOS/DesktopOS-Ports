@@ -286,6 +286,12 @@ Linux where it is a Unix:
   composited in software has its frames read back. ANGLE's system information lists the Vulkan
   driver's devices, as on Fuchsia. Chromium rasterizes on the GPU by default only on Windows, macOS,
   ChromeOS and Android, and elsewhere through a field trial, so `0052` turns it on for DesktopOS.
+  Chromium times each frame a GPU surface presents with a GPU timer query where the context has
+  one, and reading its result asks for `GL_TIMESTAMP`, which ANGLE's Vulkan backend answers by
+  submitting a timestamp write and waiting for everything queued before it: the GPU then idles
+  until the GPU process's main thread submits again. So `0073` times them with a GL fence on that
+  backend, as Chromium does where there are no timer queries. A WebGL page that reads
+  `TIMESTAMP_EXT` itself still makes ANGLE wait that way.
 - **WebGPU** is Dawn's, on its Vulkan backend over the same driver as ANGLE, in the GPU process, and
   on by default, as on Chromium's other platforms (`0070`). Pages are given Dawn's adapter for the
   Vulkan device: Venus under UTM, and RADV on the laptop, where WebGPU has not been tried. Where the
