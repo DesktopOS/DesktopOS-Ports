@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 11:40:05 -0500
-Subject: [PATCH 50/73] Composite DesktopOS's top-level windows on the GPU
+Subject: [PATCH 50/74] Composite DesktopOS's top-level windows on the GPU
 
 Viz composites an opaque top-level window on the GPU, through ANGLE's
 DesktopOS window surface: the GPU process asks its presenter for the

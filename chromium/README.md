@@ -469,6 +469,12 @@ Linux where it is a Unix:
   DesktopOS has no camera driver.
 - **HID devices.** There are none: WebHID's service lists no devices and opens none, since
   DesktopOS gives programs no HID devices to open.
+- **The battery.** The device service has only its default battery reader, which reads nothing, so
+  every page's `navigator.getBattery()` answers with the values the service gives when it cannot
+  read: a full battery on charge, which needs no time to fill and never runs out. Upstream's
+  service gives them only to its first consumer, which in `//chrome` is the browser's own battery
+  metrics, kept for the whole run; `0074` gives them to every consumer, so a page's request
+  resolves.
 - **Memory.** Every process allocates its shared memory itself, whatever its sandbox, rather than
   through Mojo's broker. ArrayBuffers live in a PartitionAlloc pool inside V8's sandbox, which
   PartitionAlloc commits and frees with `mprotect`, `madvise` and `mmap`; V8 lends each reservation
@@ -618,6 +624,9 @@ than the SDK's release has.
 - **File icons.** Every file in the downloads list has the browser's generic icon.
 - **Device signals.** The enterprise device signals report no serial number, model, MAC addresses,
   screen lock, disk encryption, DNS servers or firewall.
+- **The battery.** Pages see a full, charging battery whatever the machine's
+  ([the battery](#how-it-is-ported)): Chromium does not read the OS's power service, which reports
+  the laptop's.
 - **Processor times.** `chrome.system.cpu` reports none.
 - **Removable storage.** `chrome.imageWriterPrivate` lists no devices.
 - **Proxy settings.** The settings page's link to the system's proxy settings does nothing.

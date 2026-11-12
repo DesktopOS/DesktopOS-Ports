@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 8 Nov 2026 11:03:30 -0500
-Subject: [PATCH 59/73] Apply the system's font settings to DesktopOS's
+Subject: [PATCH 59/74] Apply the system's font settings to DesktopOS's
  renderers
 
 Renderers left to RendererPreferences' defaults hint normally with

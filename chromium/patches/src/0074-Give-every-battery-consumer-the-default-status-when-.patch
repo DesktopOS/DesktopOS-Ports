@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 10:17:02 -0500
+Subject: [PATCH 74/74] Give every battery consumer the default status when
+ none can be read
+
+When the battery fetcher cannot start, BatteryStatusService passed the
+default status to the first consumer only, and later ones waited for an
+update that a fetcher that never started does not send. DesktopOS has
+only the default fetcher, which cannot start, and //chrome's
+BatteryMetrics subscribes at startup and stays, so every page's
+navigator.getBattery() stayed pending. Cloudflare's challenge waits for
+it, and never finished. The default status is now kept as the status
+while the fetcher cannot report, so every consumer receives it.
+---
+ services/device/battery/battery_status_service.cc | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/services/device/battery/battery_status_service.cc b/services/device/battery/battery_status_service.cc
+index 2098570e0f..1252802a19 100644
+--- a/services/device/battery/battery_status_service.cc
++++ b/services/device/battery/battery_status_service.cc
+@@ -45,9 +45,13 @@ base::CallbackListSubscription BatteryStatusService::AddCallback(
+ 
+   if (callback_list_.empty()) {
+     bool success = battery_fetcher_->StartListeningBatteryChange();
+-    // On failure pass the default values back.
+-    if (!success)
+-      callback.Run(mojom::BatteryStatus());
++    // On failure pass the default values back, to this callback and to every
++    // one added before the last is removed: a fetcher that could not start
++    // sends no update, so no other status will reach them.
++    if (!success) {
++      status_ = mojom::BatteryStatus();
++      status_updated_ = true;
++    }
+   }
+ 
+   if (status_updated_) {
