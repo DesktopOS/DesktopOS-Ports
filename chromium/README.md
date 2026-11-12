@@ -18,7 +18,7 @@ internet, with each child process [confined](#how-it-is-ported) to what its type
 the GPU only where the OS offers window surfaces, on the laptop's AMD GPU, and lacks much of the
 desktop integration a browser expects;
 [next steps](#next-steps) is the plan for those. Its optional features are off, but for the
-patented codecs.
+patented codecs and the PDF viewer and printing to PDF.
 
 Chromium is 156.0.8078.88 (`chromium/src` at `8954d18543712dc11b97c3aca0a6e714aa2d7dcd`), an
 Extended Stable release, checked out as a [gclient port](../README.md#gclient-ports).
@@ -37,7 +37,7 @@ GN loads only `//chrome:chrome` and what it depends on (`labels` in [port.py](po
 is in `build/gclient/chromium/src/out/chromium-<arch>`, and it stages `out/<arch>/Chromium`:
 
 ```
-Chromium/Chromium                        the program, stripped (about 370 MB on aarch64, 340 MB on x86_64)
+Chromium/Chromium                        the program, stripped (about 375 MB on aarch64, 350 MB on x86_64)
 Chromium/resources.pak                   the browser's resources
 Chromium/chrome_100_percent.pak          images at each scale
 Chromium/chrome_200_percent.pak
@@ -439,6 +439,26 @@ Linux where it is a Unix:
   on Fuchsia. Pages are drawn with `gfx`'s Skia defaults, which `0059` hands to the renderers:
   slight hinting, which FreeType's autohinter applies vertically only, with subpixel positioning
   and linear advances, at every display scale.
+- **PDF** documents open in Chromium's PDF viewer, which PDFium draws in a renderer, running the
+  JavaScript of a document's forms on the renderer's V8. XFA forms are not built: PDFium builds
+  them only for Windows, macOS, Linux and ChromeOS, where Chromium leaves them off at run time.
+  PDFium's own platform layer is Linux's, which looks for fonts in `/User/Fonts` and then
+  `/Desktop/Fonts` (the one patch in [patches/src/third_party/pdfium](patches/src/third_party/pdfium)),
+  but Chromium replaces it (`0077`): a font a document names without embedding it comes from the
+  OS's font manager, as Blink's do. The standard fonts are asked for as Arial, Times New Roman and
+  Courier New, which the manager's aliases give as Arimo, Tinos and Cousine. Any other family is
+  asked for by its name, then by its PostScript name with its words spaced, so `ComicSansMS` is
+  Comic Sans MS and so Comic Relief. Text in a script other than Latin, in a family the system
+  lacks, takes the generic family the document asks for if that has the script, and otherwise the
+  font the system draws the script with, in the forms of the language PDFium names by the font's
+  character set: Japanese, Korean and Chinese text takes the matching face of Noto Sans CJK.
+  Latin text in a family the system lacks is left to PDFium's built-in fonts, which it fits to the
+  widths the document gives.
+- **Printing** is to PDF files only. DesktopOS has no printers and no system print dialog, so print
+  preview offers Save as PDF alone, written where the person chooses in the OS's file dialog, and
+  the Manage button of its list of destinations does nothing (`0078`). The print compositor, which
+  makes the PDF, is a utility like any other ([confinement](#how-it-is-ported)) and reads no fonts:
+  the typefaces of the pages it is sent come with their data.
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
   against the Chrome Root Store alone, and network changes are not followed: the connection's type
   is always unknown, which Chromium and pages take as online.
@@ -577,7 +597,10 @@ than the SDK's release has.
   frames by their fences learns it.
 - **Fonts.** No installed family stands in for Chromium's `cursive` and `fantasy` defaults,
   Script and Impact. Chinese, Japanese and Korean have a regular weight only, so their bold is
-  Skia's emboldened outline.
+  Skia's emboldened outline, and a sans-serif face only, so a PDF's Mincho or Song text that is not
+  embedded is drawn sans-serif.
+- **Printing** goes to PDF files only, and print preview's Manage button does nothing. PDF
+  documents' XFA forms do not work.
 - **Desktop integration.** No dead keys or input methods.
 - **Drag and drop** shares at most 32 KiB, in at most 8 formats, with other programs, as the
   clipboard does: an image dragged out of a page carries its link and not its pixels. A file
@@ -646,7 +669,8 @@ than the SDK's release has.
   missing `liboptimization_guide_internal.so`, which it loads only if it is there, and a repeated
   "Requested load of chrome://newtab/ for incorrect profile type".
 - **Not tried.** WebGPU on the laptop's RADV, importing bookmarks from a file, a profile holding
-  data under `v10`, and a browser run from outside `/User/Apps`. Latency and audio-video
+  data under `v10`, a browser run from outside `/User/Apps`, a PDF from the network, and the PDF
+  viewer's annotations and saving a document changed in it. Latency and audio-video
   synchronization have not been measured.
 
 ## Next steps
@@ -730,8 +754,8 @@ Then:
 Video playback: FFmpeg decodes VP9, H.264 and AAC; H.264, HEVC and VP9 decode on the laptop's GPU
 through VA-API ([how it is ported](#how-it-is-ported)), and the HEVC freeze in the
 [limitations](#limitations) is unresolved. Capture once the OS records sound and has cameras, with
-permission prompts. Then accessibility, printing and PDF (built off now), and the locales other
-than American English (118 MB, built but not staged).
+permission prompts. Then accessibility, printing to printers once DesktopOS has them, and the
+locales other than American English (118 MB, built but not staged).
 
 ### Staying current
 

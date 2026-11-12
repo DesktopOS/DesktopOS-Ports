@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 11:28:53 -0500
+Subject: [PATCH] Build PDFium's Linux platform layer for DesktopOS
+
+DesktopOS takes the platform layer that finds system fonts by scanning
+folders, Linux's, with its own font folders: the person's in
+/User/Fonts, then the system's in /Desktop/Fonts. An embedder that maps
+fonts itself, as Chromium does, replaces it before any font is looked
+for.
+---
+ core/fxge/BUILD.gn                | 2 +-
+ core/fxge/linux/fx_linux_impl.cpp | 9 ++++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/core/fxge/BUILD.gn b/core/fxge/BUILD.gn
+index 4743d2216..65dd6b3cc 100644
+--- a/core/fxge/BUILD.gn
++++ b/core/fxge/BUILD.gn
+@@ -171,7 +171,7 @@ source_set("fxge") {
+     ]
+   }
+ 
+-  if (is_linux || is_chromeos) {
++  if (is_linux || is_chromeos || is_desktopos) {
+     sources += [ "linux/fx_linux_impl.cpp" ]
+   }
+ 
+diff --git a/core/fxge/linux/fx_linux_impl.cpp b/core/fxge/linux/fx_linux_impl.cpp
+index 3cf0a2cf3..603164201 100644
+--- a/core/fxge/linux/fx_linux_impl.cpp
++++ b/core/fxge/linux/fx_linux_impl.cpp
+@@ -18,7 +18,8 @@
+ #include "core/fxge/fx_font.h"
+ #include "core/fxge/systemfontinfo_iface.h"
+ 
+-#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS) && !defined(OS_ASMJS)
++#if !BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS) && \
++    !BUILDFLAG(IS_DESKTOPOS) && !defined(OS_ASMJS)
+ #error "Included on the wrong platform"
+ #endif
+ 
+@@ -170,10 +171,16 @@ class CLinuxPlatform : public CFX_GEModule::PlatformIface {
+         pInfo->AddPath(path);
+       }
+     } else {
++#if BUILDFLAG(IS_DESKTOPOS)
++      // The person's fonts, then the system's.
++      pInfo->AddPath("/User/Fonts");
++      pInfo->AddPath("/Desktop/Fonts");
++#else
+       pInfo->AddPath("/usr/share/fonts");
+       pInfo->AddPath("/usr/share/X11/fonts/Type1");
+       pInfo->AddPath("/usr/share/X11/fonts/TTF");
+       pInfo->AddPath("/usr/local/share/fonts");
++#endif
+     }
+     return pInfo;
+   }

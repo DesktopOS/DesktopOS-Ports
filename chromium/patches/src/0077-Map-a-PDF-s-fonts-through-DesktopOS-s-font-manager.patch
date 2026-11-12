@@ -1,0 +1,416 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 12:44:50 -0500
+Subject: [PATCH 77/78] Map a PDF's fonts through DesktopOS's font manager
+
+A font a document names but does not embed comes from the font manager
+Blink draws with, the OS's own, as Windows's comes from Skia's: the
+standard fonts as Arial, Times New Roman and Courier New, which the OS's
+aliases give as their metric-compatible stand-ins; a family the system
+has, or has once the words of its PostScript name are spaced; and for
+text in a script other than Latin, the generic family if it has the
+script, else the font the system draws the script with, in the forms of
+the script's language, which picks a region's face of a CJK collection.
+PDFium is given a collection whole, with the length that tells it which
+face. Latin text in a family the system lacks is left to PDFium's
+built-in fonts, which it fits to the widths the document gives.
+---
+ pdf/BUILD.gn                        |  10 +
+ pdf/pdfium/pdfium_engine.cc         |   9 +
+ pdf/pdfium/pdfium_font_desktopos.cc | 314 ++++++++++++++++++++++++++++
+ pdf/pdfium/pdfium_font_desktopos.h  |  17 ++
+ 4 files changed, 350 insertions(+)
+ create mode 100644 pdf/pdfium/pdfium_font_desktopos.cc
+ create mode 100644 pdf/pdfium/pdfium_font_desktopos.h
+
+diff --git a/pdf/BUILD.gn b/pdf/BUILD.gn
+index d67864c035..eab72cb30d 100644
+--- a/pdf/BUILD.gn
++++ b/pdf/BUILD.gn
+@@ -259,6 +259,16 @@ if (enable_pdf) {
+       deps += [ "//third_party/re2" ]
+     }
+ 
++    if (is_desktopos) {
++      sources += [
++        "pdfium/pdfium_font_desktopos.cc",
++        "pdfium/pdfium_font_desktopos.h",
++        "pdfium/pdfium_font_helpers.cc",
++        "pdfium/pdfium_font_helpers.h",
++      ]
++      deps += [ "//third_party/re2" ]
++    }
++
+     if (is_chromeos) {
+       sources += [
+         "flatten_pdf_result.cc",
+diff --git a/pdf/pdfium/pdfium_engine.cc b/pdf/pdfium/pdfium_engine.cc
+index d887864bb6..f145902b7c 100644
+--- a/pdf/pdfium/pdfium_engine.cc
++++ b/pdf/pdfium/pdfium_engine.cc
+@@ -141,6 +141,10 @@
+ #include "pdf/pdfium/pdfium_font_win.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "pdf/pdfium/pdfium_font_desktopos.h"
++#endif
++
+ using printing::ConvertUnit;
+ using printing::ConvertUnitFloat;
+ using printing::kPixelsPerInch;
+@@ -1022,6 +1026,11 @@ void InitializeSDK(bool enable_v8,
+   }
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  g_font_mapping_mode = font_mapping_mode;
++  InitializeDesktopOSFontMapper();
++#endif
++
+   InitializeUnsupportedFeaturesHandler();
+ }
+ 
+diff --git a/pdf/pdfium/pdfium_font_desktopos.cc b/pdf/pdfium/pdfium_font_desktopos.cc
+new file mode 100644
+index 0000000000..0765bade58
+--- /dev/null
++++ b/pdf/pdfium/pdfium_font_desktopos.cc
+@@ -0,0 +1,314 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "pdf/pdfium/pdfium_font_desktopos.h"
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <algorithm>
++#include <array>
++#include <iterator>
++#include <memory>
++#include <optional>
++#include <string>
++#include <utility>
++
++#include "base/check_op.h"
++#include "base/containers/flat_map.h"
++#include "base/containers/span.h"
++#include "base/no_destructor.h"
++#include "base/numerics/byte_conversions.h"
++#include "base/sequence_checker.h"
++#include "pdf/pdfium/pdfium_engine.h"
++#include "pdf/pdfium/pdfium_font_helpers.h"
++#include "skia/ext/font_utils.h"
++#include "third_party/blink/public/platform/web_font_description.h"
++#include "third_party/pdfium/public/fpdf_sysfontinfo.h"
++#include "third_party/re2/src/re2/re2.h"
++#include "third_party/skia/include/core/SkFontMgr.h"
++#include "third_party/skia/include/core/SkFontStyle.h"
++#include "third_party/skia/include/core/SkStream.h"
++#include "third_party/skia/include/core/SkTypeface.h"
++
++namespace chrome_pdf {
++
++namespace {
++
++// The tags PDFium asks for in place of a table: the whole of a single font, and
++// the whole of the collection a font is one of.
++constexpr unsigned int kWholeFont = 0;
++constexpr unsigned int kWholeCollection = 0x74746366;  // 'ttcf'
++
++// A script PDFium's character sets stand for: a language it is written for,
++// which settles the forms Han characters take, and a character written in it.
++struct Script {
++  int charset;
++  const char* language;
++  SkUnichar sample;
++};
++
++constexpr Script kScripts[] = {
++    {FXFONT_SHIFTJIS_CHARSET, "ja", 0x3042},
++    {FXFONT_HANGEUL_CHARSET, "ko", 0xAC00},
++    {FXFONT_GB2312_CHARSET, "zh-Hans", 0x4E2D},
++    {FXFONT_CHINESEBIG5_CHARSET, "zh-Hant", 0x4E2D},
++    {FXFONT_GREEK_CHARSET, "el", 0x03B1},
++    {FXFONT_VIETNAMESE_CHARSET, "vi", 0x01A1},
++    {FXFONT_HEBREW_CHARSET, "he", 0x05D0},
++    {FXFONT_ARABIC_CHARSET, "ar", 0x0627},
++    {FXFONT_CYRILLIC_CHARSET, "ru", 0x0436},
++    {FXFONT_THAI_CHARSET, "th", 0x0E01},
++    {FXFONT_EASTERNEUROPEAN_CHARSET, "pl", 0x0142},
++};
++
++const Script* ScriptOf(int charset) {
++  auto* found = std::ranges::find(kScripts, charset, &Script::charset);
++  return found == std::end(kScripts) ? nullptr : found;
++}
++
++const char* GenericFamilyName(
++    blink::WebFontDescription::GenericFamily generic_family) {
++  switch (generic_family) {
++    case blink::WebFontDescription::kGenericFamilyMonospace:
++      return "monospace";
++    case blink::WebFontDescription::kGenericFamilySerif:
++      return "serif";
++    default:
++      return "sans-serif";
++  }
++}
++
++// Where the table directory of face `index` of a collection starts, or nullopt
++// if `stream` holds a single font. Leaves `stream` anywhere.
++std::optional<size_t> FaceOffset(SkStream& stream, int index) {
++  // The header: 'ttcf', a version, the number of faces, then each one's offset.
++  std::array<uint8_t, 12> header;
++  if (stream.read(header.data(), header.size()) != header.size() ||
++      base::U32FromBigEndian(base::span(header).first<4u>()) !=
++          kWholeCollection) {
++    return std::nullopt;
++  }
++  uint32_t count = base::U32FromBigEndian(base::span(header).subspan<8u, 4u>());
++  if (index < 0 || static_cast<uint32_t>(index) >= count) {
++    return 0;
++  }
++  std::array<uint8_t, 4> offset;
++  size_t skip = static_cast<size_t>(index) * offset.size();
++  if (stream.skip(skip) != skip ||
++      stream.read(offset.data(), offset.size()) != offset.size()) {
++    return 0;
++  }
++  return base::U32FromBigEndian(offset);
++}
++
++// Maps PDFium's font descriptions to typefaces of the OS's font manager, which
++// Blink draws with: the person's fonts, then the system's, with the aliases
++// that give Arial, Times New Roman and Courier New, the families PDF's standard
++// fonts are mapped to, their metric-compatible stand-ins.
++class SkiaFontMapper {
++ public:
++  // Defined as the type most convenient for use with PDFium's
++  // `FPDF_SYSFONTINFO` functions.
++  using FontId = void*;
++
++  SkiaFontMapper() : manager_(skia::DefaultFontMgr()) {}
++
++  ~SkiaFontMapper() = delete;
++
++  // Returns a handle to the typeface mapped from the description, for use as
++  // the `font_id` in GetFontData() and DeleteFont() below, or nullptr if the
++  // system has none to give.
++  FontId MapFont(int weight,
++                 int italic,
++                 int charset,
++                 int pitch_family,
++                 const char* face) {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    sk_sp<SkTypeface> typeface =
++        MapTypeface(weight, italic, charset, pitch_family, face);
++    if (!typeface) {
++      return nullptr;
++    }
++    FontId id = reinterpret_cast<FontId>(typeface->uniqueID());
++    id_to_typeface_.try_emplace(id, std::move(typeface));
++    return id;
++  }
++
++  // Lets go of the typeface `font_id` names. The font manager may keep its own.
++  void DeleteFont(FontId font_id) {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    id_to_typeface_.erase(font_id);
++  }
++
++  // Reads `table` of the typeface `font_id` names into `buffer`, and returns
++  // its size, or 0 if it has none. With no buffer, or one too small, returns
++  // the size it needs.
++  unsigned long GetFontData(FontId font_id,
++                            unsigned int table,
++                            unsigned char* buffer,
++                            unsigned long buf_size) const {
++    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++    auto found = id_to_typeface_.find(font_id);
++    if (found == id_to_typeface_.end()) {
++      return 0;
++    }
++    const sk_sp<SkTypeface>& typeface = found->second;
++
++    if (table != kWholeFont && table != kWholeCollection) {
++      size_t size = typeface->getTableSize(table);
++      if (!buffer || buf_size < size) {
++        return size;
++      }
++      return typeface->getTableData(table, /*offset=*/0, size, buffer);
++    }
++
++    int index = 0;
++    std::unique_ptr<SkStreamAsset> stream = typeface->openStream(&index);
++    if (!stream) {
++      return 0;
++    }
++    std::optional<size_t> offset = FaceOffset(*stream, index);
++    if (!stream->rewind()) {
++      return 0;
++    }
++    size_t length = stream->getLength();
++    if (table == kWholeCollection) {
++      // A single font: PDFium asks for the whole font instead.
++      if (!offset.has_value()) {
++        return 0;
++      }
++    } else if (offset.has_value()) {
++      // One face of a collection. PDFium reads the whole collection, and finds
++      // the face from this, the length of what follows the face's table
++      // directory; it never reads the face on its own.
++      if (buffer || offset.value() >= length) {
++        return 0;
++      }
++      return length - offset.value();
++    }
++    if (!buffer || buf_size < length) {
++      return length;
++    }
++    return stream->read(buffer, length);
++  }
++
++ private:
++  sk_sp<SkTypeface> MapTypeface(int weight,
++                                int italic,
++                                int charset,
++                                int pitch_family,
++                                const char* face) {
++    // This gives the standard fonts' TrueType families, makes the name UTF-8,
++    // and leaves Symbol to PDFium's built-in font.
++    std::optional<blink::WebFontDescription> desc =
++        PdfFontToBlinkFontMapping(weight, italic, pitch_family, face);
++    if (!desc.has_value()) {
++      return nullptr;
++    }
++    SkFontStyle style((desc->weight + 1) * 100, SkFontStyle::kNormal_Width,
++                      desc->italic ? SkFontStyle::kItalic_Slant
++                                   : SkFontStyle::kUpright_Slant);
++    const Script* script = ScriptOf(charset);
++
++    std::string family = desc->family.Utf8();
++    if (sk_sp<SkTypeface> typeface = Match(family, style, script)) {
++      return typeface;
++    }
++    // PostScript names run a family's words together, as ComicSansMS does.
++    if (re2::RE2::GlobalReplace(&family, "(\\p{Ll})(\\p{Lu})", "\\1 \\2") > 0) {
++      if (sk_sp<SkTypeface> typeface = Match(family, style, script)) {
++        return typeface;
++      }
++    }
++
++    // Latin text in a family the system lacks is drawn with PDFium's built-in
++    // fonts, which it fits to the widths the document gives.
++    if (!script) {
++      return nullptr;
++    }
++    // Text in another script: the kind of family the document asks for, if
++    // the system's has the script, else the font the system draws the script
++    // with, in the forms its language takes.
++    if (sk_sp<SkTypeface> typeface =
++            Match(GenericFamilyName(desc->generic_family), style, script)) {
++      return typeface;
++    }
++    const char* language = script->language;
++    return manager_->matchFamilyStyleCharacter(nullptr, style, &language, 1,
++                                               script->sample);
++  }
++
++  // The typeface of `family` nearest `style`, if the system has the family and
++  // it has a glyph for `script`'s sample.
++  sk_sp<SkTypeface> Match(const std::string& family,
++                          const SkFontStyle& style,
++                          const Script* script) const {
++    sk_sp<SkTypeface> typeface =
++        manager_->matchFamilyStyle(family.c_str(), style);
++    if (!typeface || (script && !typeface->unicharToGlyph(script->sample))) {
++      return nullptr;
++    }
++    return typeface;
++  }
++
++  const sk_sp<SkFontMgr> manager_;
++  base::flat_map<FontId, sk_sp<SkTypeface>> id_to_typeface_;
++  SEQUENCE_CHECKER(sequence_checker_);
++};
++
++SkiaFontMapper& GetSkiaFontMapper() {
++  static base::NoDestructor<SkiaFontMapper> mapper;
++  return *mapper;
++}
++
++void* MapFont(FPDF_SYSFONTINFO*,
++              int weight,
++              int italic,
++              int charset,
++              int pitch_family,
++              const char* face,
++              int* exact) {
++  // Processes that PDFium does not draw text for on the screen map no fonts.
++  if (PDFiumEngine::GetFontMappingMode() != FontMappingMode::kBlink) {
++    DCHECK_EQ(PDFiumEngine::GetFontMappingMode(), FontMappingMode::kNoMapping);
++    return nullptr;
++  }
++  return GetSkiaFontMapper().MapFont(weight, italic, charset, pitch_family,
++                                     face);
++}
++
++unsigned long GetFontData(FPDF_SYSFONTINFO*,
++                          void* font_id,
++                          unsigned int table,
++                          unsigned char* buffer,
++                          unsigned long buf_size) {
++  DCHECK_EQ(PDFiumEngine::GetFontMappingMode(), FontMappingMode::kBlink);
++  return GetSkiaFontMapper().GetFontData(font_id, table, buffer, buf_size);
++}
++
++void DeleteFont(FPDF_SYSFONTINFO*, void* font_id) {
++  DCHECK_EQ(PDFiumEngine::GetFontMappingMode(), FontMappingMode::kBlink);
++  GetSkiaFontMapper().DeleteFont(font_id);
++}
++
++// Version 2: PDFium asks for each font it needs, rather than listing the
++// system's fonts first.
++FPDF_SYSFONTINFO g_font_info = {.version = 2,
++                                .Release = nullptr,
++                                .EnumFonts = nullptr,
++                                .MapFont = MapFont,
++                                .GetFont = nullptr,
++                                .GetFontData = GetFontData,
++                                .GetFaceName = nullptr,
++                                .GetFontCharset = nullptr,
++                                .DeleteFont = DeleteFont};
++
++}  // namespace
++
++void InitializeDesktopOSFontMapper() {
++  FPDF_SetSystemFontInfo(&g_font_info);
++}
++
++}  // namespace chrome_pdf
+diff --git a/pdf/pdfium/pdfium_font_desktopos.h b/pdf/pdfium/pdfium_font_desktopos.h
+new file mode 100644
+index 0000000000..aea2ddcab0
+--- /dev/null
++++ b/pdf/pdfium/pdfium_font_desktopos.h
+@@ -0,0 +1,17 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef PDF_PDFIUM_PDFIUM_FONT_DESKTOPOS_H_
++#define PDF_PDFIUM_PDFIUM_FONT_DESKTOPOS_H_
++
++namespace chrome_pdf {
++
++// Gives PDFium the fonts a document names but does not embed from the font
++// manager Blink draws with, the OS's own, in place of PDFium's scan of the
++// font folders.
++void InitializeDesktopOSFontMapper();
++
++}  // namespace chrome_pdf
++
++#endif  // PDF_PDFIUM_PDFIUM_FONT_DESKTOPOS_H_

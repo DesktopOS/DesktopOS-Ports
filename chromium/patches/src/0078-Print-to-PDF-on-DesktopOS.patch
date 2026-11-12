@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 12 Nov 2026 12:44:52 -0500
+Subject: [PATCH 78/78] Print to PDF on DesktopOS
+
+DesktopOS has no printers and no system print dialog, so print preview
+offers Save as PDF alone, and its Manage button does nothing. The print
+compositor starts Blink without the sandbox support Linux's has, which
+DesktopOS lacks: the typefaces of what it composites come with their
+data, which the OS's font manager reads itself.
+---
+ chrome/browser/printing/BUILD.gn                 |  4 ++++
+ .../printing/printer_manager_dialog_desktopos.cc | 16 ++++++++++++++++
+ .../print_compositor/print_compositor_impl.cc    |  6 ++++--
+ printing/buildflags/buildflags.gni               |  4 ++--
+ 4 files changed, 26 insertions(+), 4 deletions(-)
+ create mode 100644 chrome/browser/printing/printer_manager_dialog_desktopos.cc
+
+diff --git a/chrome/browser/printing/BUILD.gn b/chrome/browser/printing/BUILD.gn
+index cefebfbe33..64bae53656 100644
+--- a/chrome/browser/printing/BUILD.gn
++++ b/chrome/browser/printing/BUILD.gn
+@@ -168,6 +168,10 @@ if (enable_printing) {
+       sources += [ "printer_manager_dialog_linux.cc" ]
+     }
+ 
++    if (is_desktopos) {
++      sources += [ "printer_manager_dialog_desktopos.cc" ]
++    }
++
+     if (enable_extensions_core) {
+       deps += [ "//extensions/browser" ]
+     }
+diff --git a/chrome/browser/printing/printer_manager_dialog_desktopos.cc b/chrome/browser/printing/printer_manager_dialog_desktopos.cc
+new file mode 100644
+index 0000000000..b95655da33
+--- /dev/null
++++ b/chrome/browser/printing/printer_manager_dialog_desktopos.cc
+@@ -0,0 +1,16 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/printing/printer_manager_dialog.h"
++
++namespace printing {
++
++// static
++void PrinterManagerDialog::ShowPrinterManagerDialog() {
++  // DesktopOS has no printers, and so nothing to manage them with. Print
++  // preview's Manage button does nothing, as Linux's does where no printer
++  // settings program is installed.
++}
++
++}  // namespace printing
+diff --git a/components/services/print_compositor/print_compositor_impl.cc b/components/services/print_compositor/print_compositor_impl.cc
+index 8c57b63563..5468a53fcd 100644
+--- a/components/services/print_compositor/print_compositor_impl.cc
++++ b/components/services/print_compositor/print_compositor_impl.cc
+@@ -34,7 +34,7 @@
+ #elif BUILDFLAG(IS_APPLE)
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/skia/include/core/SkFontMgr.h"
+-#elif BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#elif BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+ #include "third_party/blink/public/platform/platform.h"
+ #endif
+ 
+@@ -102,11 +102,13 @@ PrintCompositorImpl::PrintCompositorImpl(
+   SkGraphics::SetImageGeneratorFromEncodedDataFactory(
+       blink::WebImageGenerator::CreateAsSkImageGenerator);
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   content::UtilityThread::Get()->EnsureBlinkInitializedWithSandboxSupport();
+   // Check that we have sandbox support on this platform.
+   DCHECK(blink::Platform::Current()->GetSandboxSupport());
+ #else
++  // DesktopOS has no sandbox support to give: a document's typefaces come with
++  // their data, which the OS's font manager reads itself.
+   content::UtilityThread::Get()->EnsureBlinkInitialized();
+ #endif
+ 
+diff --git a/printing/buildflags/buildflags.gni b/printing/buildflags/buildflags.gni
+index 8194f3f242..d9d00caf9b 100644
+--- a/printing/buildflags/buildflags.gni
++++ b/printing/buildflags/buildflags.gni
+@@ -30,8 +30,8 @@ declare_args() {
+   enable_print_preview = enable_printing && enable_pdf && !is_android
+ 
+   # Enables the printing system dialog for platforms that support printing
+-  # and have a system dialog.
+-  enable_basic_print_dialog = enable_printing && !is_chromeos
++  # and have a system dialog. DesktopOS has no system print dialog.
++  enable_basic_print_dialog = enable_printing && !is_chromeos && !is_desktopos
+ 
+   if (use_fuzzing_engine && (is_linux || is_chromeos)) {
+     # For fuzzing, just restrict to chromeos and linux.

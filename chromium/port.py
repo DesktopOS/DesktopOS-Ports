@@ -96,10 +96,8 @@ def build(port):
         "use_v8_context_snapshot": False,
         # Optional features, off. Those the browser cannot be built without on a desktop, such as Dice sign-in,
         # supervised users and the screen AI service's client, are on by DesktopOS's defaults in the .gni files
-        # that declare them.
-        "enable_pdf": False,
-        "enable_printing": False,
-        "enable_plugins": False,
+        # that declare them. The PDF viewer and printing to PDF, with the plugin support the viewer is built on,
+        # are on by Chromium's defaults.
         "enable_vr": False,
         "enable_widevine": False,
         "enable_library_cdms": False,
