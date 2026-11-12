@@ -1,1 +1,0 @@
-option('upstream', type: 'string', description: 'the patched copy of openrsync, which ports.py passes')
