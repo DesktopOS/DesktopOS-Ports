@@ -371,10 +371,14 @@ Linux where it is a Unix:
 - **File dialogs** are the OS's own, which its Open service draws in a dialog of the browser's
   window, the powerbox ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)), asked for through a
   `DesktopOSExtension` of the window's platform window. The file the person chooses is added to what
-  the browser sees before Chromium hears its path. The dialog opens or saves one file: a choice of
-  several files is one, and a choice of a folder is canceled at once, as for a folder upload or the
-  downloads folder in settings. It does not say which kind of file was chosen, so Chromium hears the
-  one it asked to start with, which is how a page is saved, HTML only or complete. Of the browser's
+  the browser sees before Chromium hears its path. The dialog opens or saves one file, a choice of
+  several files being one, or chooses one folder in its Choose Folder mode, for a folder upload, the
+  downloads folder in settings or a page's directory picker: the browser is given the folder whole,
+  to read for an upload and to change as well for the others, and sees it every time it starts until
+  the person revokes it in the OS's Settings > Privacy
+  ([chosen folders](../../DesktopOS/services/open.md#chosen-folders)). It does not say which kind of
+  file was chosen, so Chromium hears the one it asked to start with, which is how a page is saved,
+  HTML only or complete. Of the browser's
   processes, the browser sees the file; it opens the file for its children, as for an upload.
 - **Opening files and links in other programs** goes through the OS's
   [Open service](../../DesktopOS/services/open.md), which the manifest declares (`open`): a download

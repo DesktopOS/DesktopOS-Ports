@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 26 Oct 2026 02:26:39 -0400
-Subject: [PATCH 34/78] Call Rust through a Crubit built for the SDK's Rust
+Subject: [PATCH 34/79] Call Rust through a Crubit built for the SDK's Rust
 
 crubit_root names where Crubit is, laid out as in Chromium's toolchain
 package: //third_party/rust-toolchain with Chromium's own toolchain,

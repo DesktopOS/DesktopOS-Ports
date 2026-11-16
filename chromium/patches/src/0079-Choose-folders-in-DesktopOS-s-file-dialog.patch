@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 16 Nov 2026 09:10:25 -0500
+Subject: [PATCH 79/79] Choose folders in DesktopOS's file dialog
+
+Folder uploads, the downloads folder setting and a page's directory
+picker show the OS's Choose Folder dialog rather than being canceled.
+A folder uploaded is given to read; the others to change as well. The
+OS keeps a chosen folder for the browser, which sees it every time it
+starts.
+---
+ .../platform/desktopos/desktopos_connection.cc  |  6 +++++-
+ .../extensions/desktopos_extension.h            |  4 ++++
+ .../select_file_dialog_desktopos.cc             | 17 +++++++++--------
+ 3 files changed, 18 insertions(+), 9 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 8809a8b450..5a069780ba 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -596,6 +596,7 @@ desktop::base::Task DesktopOSWindowConnection::Choose(
+   auto& executor = DesktopOSConnection::Get().executor();
+   const std::string title = !request.title.empty() ? request.title
+                             : request.save         ? std::string("Save As")
++                            : request.folder       ? std::string("Choose Folder")
+                                                    : std::string("Open");
+   std::optional<std::string> chosen;
+ 
+@@ -618,7 +619,10 @@ desktop::base::Task DesktopOSWindowConnection::Choose(
+       chooser_->start();
+       auto call = broker.chooseRequest();
+       call.handles.dialog = std::move(dialog);
+-      call.setMode(request.save ? ::DialogMode::SAVE : ::DialogMode::OPEN);
++      call.setMode(request.save     ? ::DialogMode::SAVE
++                   : request.folder ? ::DialogMode::FOLDER
++                                    : ::DialogMode::OPEN);
++      call.setWrite(request.write);
+       call.setTitle(title.c_str());
+       call.setPath(request.path.c_str());
+       call.setName(request.name.c_str());
+diff --git a/ui/platform_window/extensions/desktopos_extension.h b/ui/platform_window/extensions/desktopos_extension.h
+index 5d655fbcca..60e20daa91 100644
+--- a/ui/platform_window/extensions/desktopos_extension.h
++++ b/ui/platform_window/extensions/desktopos_extension.h
+@@ -44,6 +44,10 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+ 
+     // Save rather than open.
+     bool save = false;
++    // Choose a folder rather than a file, which the browser then sees every
++    // time it starts, to change as well as read with `write`.
++    bool folder = false;
++    bool write = false;
+     // The caption, or empty for the dialog's own.
+     std::string title;
+     // The folder it starts in, or a file in it to select.
+diff --git a/ui/shell_dialogs/select_file_dialog_desktopos.cc b/ui/shell_dialogs/select_file_dialog_desktopos.cc
+index 56e94d87df..4fdaec6e7d 100644
+--- a/ui/shell_dialogs/select_file_dialog_desktopos.cc
++++ b/ui/shell_dialogs/select_file_dialog_desktopos.cc
+@@ -24,10 +24,10 @@
+ 
+ // The OS's own file dialog, which its Open service draws over the owning
+ // window (the powerbox; the OS checkout's services/open.md), through the
+-// window's DesktopOSExtension. It opens or saves one file: it chooses no
+-// folders and no more than one file, so a folder is never chosen and a choice
+-// of several files is one. It does not say which kind of file was chosen, so
+-// the caller hears the one it asked to start with.
++// window's DesktopOSExtension. It opens or saves one file, or chooses one
++// folder, which the browser then sees every time it starts: no more than one
++// file, so a choice of several files is one. It does not say which kind of file
++// was chosen, so the caller hears the one it asked to start with.
+ 
+ namespace ui {
+ 
+@@ -84,10 +84,7 @@ class SelectFileDialogDesktopOS : public SelectFileDialog {
+     const bool folder = type == SELECT_FOLDER ||
+                         type == SELECT_UPLOAD_FOLDER ||
+                         type == SELECT_EXISTING_FOLDER;
+-    if (!extension || folder || !owner_.windows().empty()) {
+-      if (folder) {
+-        LOG(WARNING) << "DesktopOS's file dialog chooses no folders.";
+-      }
++    if (!extension || !owner_.windows().empty()) {
+       // Later, as a dialog's answer comes, rather than inside the caller.
+       base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+           FROM_HERE, base::BindOnce(&SelectFileDialogDesktopOS::Chosen, this,
+@@ -98,6 +95,10 @@ class SelectFileDialogDesktopOS : public SelectFileDialog {
+ 
+     DesktopOSExtension::FileRequest request;
+     request.save = type == SELECT_SAVEAS_FILE;
++    // A folder uploaded is only read; one chosen for downloads or a page's
++    // directory picker may be written.
++    request.folder = folder;
++    request.write = folder && type != SELECT_UPLOAD_FOLDER;
+     request.title = base::UTF16ToUTF8(title);
+     if (request.save && !default_path.empty()) {
+       // A save starts in the path's folder with its name, or with the name
