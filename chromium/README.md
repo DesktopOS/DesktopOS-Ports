@@ -338,7 +338,13 @@ Linux where it is a Unix:
   the key's character, through Ozone's minimal input method. Super+C, X and V, which the compositor
   sends as editing requests rather than keys, arrive as Control with the key, which is what
   Chromium copies, cuts and pastes on, as Control with the key itself does. Pointer buttons, motion
-  and wheel steps become Chromium's events. A window holds pointer capture until it releases it,
+  and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
+  which go back and forward as they come up. A touchpad's scrolling, which the compositor reports in
+  the [phases of its gesture](../../DesktopOS/services/windows.md#scrolling), becomes scroll events
+  with the phases Windows gives a precision touchpad's, with the momentum the compositor computes,
+  so a two-finger swipe that scrolls a page past its edge goes back or forward, with Chromium's
+  arrow showing as it goes (touchpad overscroll history navigation, on as on Linux, `0080`).
+  A window holds pointer capture until it releases it,
   another window takes it, or it stops being active. Cursors are those of the OS's Cursors icon set
   nearest to Chromium's, or pictures for custom ones: copy and alias are the OS's `drag-copy` and
   `drag-link`, and a context menu's has nothing near it and shows the arrow.

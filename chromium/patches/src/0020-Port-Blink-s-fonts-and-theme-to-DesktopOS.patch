@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:47:52 -0400
-Subject: [PATCH 20/79] Port Blink's fonts and theme to DesktopOS
+Subject: [PATCH 20/80] Port Blink's fonts and theme to DesktopOS
 
 Skia finds fonts with the OS's own font manager, compiled against this
 Skia from the source the SDK exports in share/skia: the person's fonts

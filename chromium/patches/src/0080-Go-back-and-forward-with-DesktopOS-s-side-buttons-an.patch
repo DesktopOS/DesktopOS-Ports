@@ -1,0 +1,190 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Tue, 17 Nov 2026 04:43:11 -0500
+Subject: [PATCH 80/80] Go back and forward with DesktopOS's side buttons and
+ swipes
+
+A mouse's side buttons, which the compositor reports as its back and
+forward buttons, are Chromium's back and forward mouse buttons, which a
+page hears and which navigate as they come up.
+
+A touchpad's scrolling, which the compositor reports in the phases of its
+gesture, becomes ScrollEvents with the phases Windows gives a precision
+touchpad's: two fingers' scrolling, then momentum from its beginning to
+its end, which the compositor computes. A gesture that left nothing
+coasting still has momentum that begins and ends at once, since its end
+is what completes an overscroll. With touchpad overscroll history
+navigation on, as on Linux, a swipe that scrolls a page past its edge
+goes back or forward. A wheel's scrolling stays a MouseWheelEvent.
+---
+ content/common/features.cc                    |  3 +-
+ .../platform/desktopos/desktopos_window.cc    | 82 +++++++++++++++++--
+ .../platform/desktopos/desktopos_window.h     |  9 ++
+ 3 files changed, 87 insertions(+), 7 deletions(-)
+
+diff --git a/content/common/features.cc b/content/common/features.cc
+index 27f7314ba2..a75932ebac 100644
+--- a/content/common/features.cc
++++ b/content/common/features.cc
+@@ -845,7 +845,8 @@ BASE_FEATURE(kStrictHighRankProcessLRU, base::FEATURE_ENABLED_BY_DEFAULT);
+ // is handled at a different level and not through the interpretation of scroll
+ // events.
+ BASE_FEATURE(kTouchpadOverscrollHistoryNavigation,
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #else
+              base::FEATURE_DISABLED_BY_DEFAULT
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 2759551f9c..0f244e7764 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -59,6 +59,8 @@ constexpr uint8_t kRepeat = 2;
+ constexpr uint16_t kLeftButton = 1;
+ constexpr uint16_t kRightButton = 2;
+ constexpr uint16_t kMiddleButton = 3;
++constexpr uint16_t kBackButton = 4;
++constexpr uint16_t kForwardButton = 5;
+ 
+ // drivers/keyboard.capnp's Key, by ordinal, as the physical key it names.
+ constexpr auto kKeys = std::to_array<DomCode>({
+@@ -219,6 +221,12 @@ int FlagForButton(uint16_t button) {
+       return EF_RIGHT_MOUSE_BUTTON;
+     case kMiddleButton:
+       return EF_MIDDLE_MOUSE_BUTTON;
++    // A mouse's side buttons, which a page hears as buttons 3 and 4 and which
++    // go back and forward as they come up (WebContentsImpl::HandleMouseEvent).
++    case kBackButton:
++      return EF_BACK_MOUSE_BUTTON;
++    case kForwardButton:
++      return EF_FORWARD_MOUSE_BUTTON;
+     default:
+       return 0;
+   }
+@@ -958,11 +966,16 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+     case desktop::window::Input::kScroll: {
+       // Both count 120ths of a detent. Chromium's horizontal offset is
+       // positive to the left, the compositor's to the right.
+-      MouseWheelEvent wheel(
+-          gfx::Vector2d(-event.scrollHorizontal, event.scrollVertical),
+-          gfx::ToFlooredPoint(pointer_), gfx::ToFlooredPoint(pointer_), now,
+-          modifiers_ | buttons_, 0);
+-      DispatchLocated(&wheel);
++      if (event.scrollPhase == desktop::window::ScrollPhase::kWheel) {
++        MouseWheelEvent wheel(
++            gfx::Vector2d(-event.scrollHorizontal, event.scrollVertical),
++            gfx::ToFlooredPoint(pointer_), gfx::ToFlooredPoint(pointer_), now,
++            modifiers_ | buttons_, 0);
++        DispatchLocated(&wheel);
++        break;
++      }
++      DispatchTouchpadScroll(event.scrollPhase, -event.scrollHorizontal,
++                             event.scrollVertical, now);
+       break;
+     }
+     default:
+@@ -1147,11 +1160,68 @@ void DesktopOSWindow::OnDropped(
+   }
+ }
+ 
++void DesktopOSWindow::DispatchTouchpadScroll(
++    desktop::window::ScrollPhase phase,
++    float x,
++    float y,
++    base::TimeTicks now) {
++  // A touchpad's gesture, as Windows gives a precision touchpad's: two
++  // fingers' scrolling that begins, changes and ends, then momentum, which
++  // the compositor computes, from its beginning to its end, each with no
++  // distance. The momentum's end, which follows every gesture, is what lets
++  // a page scrolled past its edge go back or forward
++  // (OverscrollController::ProcessEventForOverscroll).
++  auto weak = weak_factory_.GetWeakPtr();
++  auto dispatch = [&](float dx, float dy, EventMomentumPhase momentum,
++                      ScrollEventPhase scroll) {
++    if (!weak) {
++      return;
++    }
++    ScrollEvent event(EventType::kScroll, pointer_, pointer_, now,
++                      modifiers_ | buttons_, dx, dy, dx, dy,
++                      /*finger_count=*/2, momentum, scroll);
++    DispatchLocated(&event);
++  };
++  using desktop::window::ScrollPhase;
++  switch (phase) {
++    case ScrollPhase::kBegan:
++      momentum_ = false;
++      dispatch(x, y, EventMomentumPhase::NONE, ScrollEventPhase::kBegan);
++      break;
++    case ScrollPhase::kChanged:
++      dispatch(x, y, EventMomentumPhase::NONE, ScrollEventPhase::kUpdate);
++      break;
++    case ScrollPhase::kEnded:
++      dispatch(0, 0, EventMomentumPhase::NONE, ScrollEventPhase::kEnd);
++      break;
++    case ScrollPhase::kMomentum:
++      if (!momentum_) {
++        momentum_ = true;
++        dispatch(0, 0, EventMomentumPhase::BEGAN, ScrollEventPhase::kNone);
++      }
++      dispatch(x, y, EventMomentumPhase::INERTIAL_UPDATE,
++               ScrollEventPhase::kNone);
++      break;
++    case ScrollPhase::kMomentumEnded:
++      // A gesture that left nothing coasting has momentum all the same, that
++      // begins and ends at once, as the end of one that did.
++      if (!momentum_) {
++        dispatch(0, 0, EventMomentumPhase::BEGAN, ScrollEventPhase::kNone);
++      }
++      momentum_ = false;
++      dispatch(0, 0, EventMomentumPhase::END, ScrollEventPhase::kNone);
++      break;
++    default:
++      break;
++  }
++}
++
+ void DesktopOSWindow::ReleaseButtons() {
+   auto weak = weak_factory_.GetWeakPtr();
+   const base::TimeTicks now = base::TimeTicks::Now();
+   for (int button :
+-       {EF_LEFT_MOUSE_BUTTON, EF_MIDDLE_MOUSE_BUTTON, EF_RIGHT_MOUSE_BUTTON}) {
++       {EF_LEFT_MOUSE_BUTTON, EF_MIDDLE_MOUSE_BUTTON, EF_RIGHT_MOUSE_BUTTON,
++        EF_BACK_MOUSE_BUTTON, EF_FORWARD_MOUSE_BUTTON}) {
+     if (buttons_ & button) {
+       MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
+                          modifiers_ | buttons_, button);
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index e52324d86f..dfb7f844bf 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -14,6 +14,7 @@
+ #include "base/functional/callback.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/weak_ptr.h"
++#include "base/time/time.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+@@ -183,6 +184,12 @@ class DesktopOSWindow : public PlatformWindow,
+   // and pastes on.
+   void DispatchEditRequest(DomCode code);
+   void DispatchPointer(const desktop::window::Event& event);
++  // A touchpad's scrolling in one phase of its gesture, at `x` and `y` in
++  // Chromium's directions.
++  void DispatchTouchpadScroll(desktop::window::ScrollPhase phase,
++                              float x,
++                              float y,
++                              base::TimeTicks now);
+   // The window at the top of this one's chain of owners.
+   DesktopOSWindow* ChainRoot();
+   // Gives a pointer event to this window's delegate, or if another popup of
+@@ -245,6 +252,8 @@ class DesktopOSWindow : public PlatformWindow,
+   // Modifier keys and mouse buttons held, as event flags.
+   int modifiers_ = 0;
+   int buttons_ = 0;
++  // Whether a touchpad gesture's momentum has begun, which its end closes.
++  bool momentum_ = false;
+   // Buttons whose press closed this window's popup, whose release is dropped
+   // with the press.
+   int swallowed_ = 0;
