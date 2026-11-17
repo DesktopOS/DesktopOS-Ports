@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Tue, 17 Nov 2026 16:58:27 -0500
+Subject: [PATCH 81/81] Ignore the compositor once a DesktopOS window is
+ closing
+
+DesktopWindowTreeHostPlatform::Close hides the window and closes it a
+task later, and the Widget can be gone by then: a client owning its
+Widget deletes it first, and its native widget only asks the host to
+close. Input, a configuration or a lost window arriving in between
+reached the host, whose GetWidget() is null then, and a close request
+crashed in Widget::CloseWithReason.
+
+PrepareForShutdown, which Close calls first, now marks the window as
+closing, and nothing the compositor sends reaches the delegate after
+it, as X11's window stops observing events there.
+---
+ ui/ozone/platform/desktopos/desktopos_window.cc | 13 +++++++++----
+ ui/ozone/platform/desktopos/desktopos_window.h  |  2 ++
+ 2 files changed, 11 insertions(+), 4 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 0f244e7764..e535be06f9 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -657,7 +657,7 @@ void DesktopOSWindow::OnConfigured(
+     uint32_t serial,
+     const desktop::window::Configuration& configuration,
+     const gfx::Point& origin) {
+-  if (closed_ || serial != serial_) {
++  if (closed_ || shutting_down_ || serial != serial_) {
+     return;
+   }
+   configured_ = true;
+@@ -696,7 +696,7 @@ void DesktopOSWindow::OnConfigured(
+ }
+ 
+ void DesktopOSWindow::OnLost(uint32_t serial) {
+-  if (closed_ || serial != serial_) {
++  if (closed_ || shutting_down_ || serial != serial_) {
+     return;
+   }
+   if (kind_ != Kind::kTiled) {
+@@ -716,7 +716,7 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+   auto weak = weak_factory_.GetWeakPtr();
+   for (const auto& event : events) {
+     // A dispatched event can close and destroy this window.
+-    if (!weak || closed_ || serial != serial_) {
++    if (!weak || closed_ || shutting_down_ || serial != serial_) {
+       return;
+     }
+     switch (event.kind) {
+@@ -1146,7 +1146,7 @@ void DesktopOSWindow::OnDropped(
+     uint32_t serial,
+     std::optional<std::vector<desktop::window::ClipboardItem>> items) {
+   WmDropHandler* handler = GetWmDropHandler(*this);
+-  if (serial != serial_ || closed_ || !handler) {
++  if (serial != serial_ || closed_ || shutting_down_ || !handler) {
+     return;
+   }
+   if (!items) {
+@@ -1323,7 +1323,12 @@ bool DesktopOSWindow::ShouldWindowContentsBeTransparent() const {
+   return translucent_;
+ }
+ 
++// The host is closing the window, a task later, and may already have lost its
++// Widget, which a close request or a state change would reach through. So
++// nothing the compositor sends reaches the delegate from here on, as X11's
++// window stops observing events here.
+ void DesktopOSWindow::PrepareForShutdown() {
++  shutting_down_ = true;
+   if (drag_finished_) {
+     CancelDrag();
+     OnDragEnded(desktop::window::kDragNone);
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index dfb7f844bf..7109e53c0d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -232,6 +232,8 @@ class DesktopOSWindow : public PlatformWindow,
+   bool active_ = false;
+   bool focused_ = false;
+   bool closed_ = false;
++  // Whether PrepareForShutdown said the window is closing.
++  bool shutting_down_ = false;
+   // Normal, or fullscreen, as Chromium last asked or the compositor last said.
+   PlatformWindowState state_ = PlatformWindowState::kNormal;
+   // Fullscreen requests not yet answered, and whether the compositor's
