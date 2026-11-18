@@ -341,13 +341,18 @@ Linux where it is a Unix:
   and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
   which go back and forward as they come up. A touchpad's scrolling, which the compositor reports in
   the [phases of its gesture](../../DesktopOS/services/windows.md#scrolling), becomes scroll events
-  with the phases Windows gives a precision touchpad's, with the momentum the compositor computes,
-  so a two-finger swipe that scrolls a page past its edge goes back or forward, with Chromium's
-  arrow showing as it goes (touchpad overscroll history navigation, on as on Linux, `0080`).
-  A window holds pointer capture until it releases it,
-  another window takes it, or it stops being active. Cursors are those of the OS's Cursors icon set
-  nearest to Chromium's, or pictures for custom ones: copy and alias are the OS's `drag-copy` and
-  `drag-link`, and a context menu's has nothing near it and shows the arrow.
+  with the phases Windows gives a precision touchpad's, with the momentum the compositor computes
+  and no scroll end before it, as Windows sends none when momentum follows. Like Windows, too, a
+  gesture that starts mostly across or mostly down keeps to that axis, so a swipe across doesn't
+  scroll a page down a little, which would make the whole gesture the page's. A two-finger swipe
+  that scrolls a page past its edge goes back or forward, with Chromium's arrow showing as it goes,
+  once it has scrolled past the edge by 30% of the display's longer side, in Chromium's pixels
+  (touchpad overscroll history navigation, on as on Linux, `0080`); the compositor reports 120 for
+  every 3 mm the fingers move, which Chromium scrolls as that many pixels. A window holds pointer
+  capture until it releases it, another window takes it, or it stops being active. Cursors are
+  those of the OS's Cursors icon set nearest to Chromium's, or pictures for custom ones: copy and
+  alias are the OS's `drag-copy` and `drag-link`, and a context menu's has nothing near it and shows
+  the arrow.
 - **The clipboard** is the compositor's, which every program shares
   ([clipboard](../../DesktopOS/services/windows.md#clipboard)), reached through any of the browser's
   windows. The compositor holds at most 32 KiB in at most 8 formats, so a copy goes to it in the

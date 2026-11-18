@@ -11,16 +11,20 @@ page hears and which navigate as they come up.
 A touchpad's scrolling, which the compositor reports in the phases of its
 gesture, becomes ScrollEvents with the phases Windows gives a precision
 touchpad's: two fingers' scrolling, then momentum from its beginning to
-its end, which the compositor computes. A gesture that left nothing
-coasting still has momentum that begins and ends at once, since its end
-is what completes an overscroll. With touchpad overscroll history
-navigation on, as on Linux, a swipe that scrolls a page past its edge
-goes back or forward. A wheel's scrolling stays a MouseWheelEvent.
+its end, which the compositor computes, with no scroll end between them,
+since that would close the gesture scroll before the momentum's end could
+complete an overscroll. A gesture that left nothing coasting still has
+momentum that begins and ends at once. As Windows rails a touchpad's
+scrolling, a gesture that starts mostly across or mostly down keeps to
+that axis, so a swipe across a page that scrolls down doesn't scroll it,
+which would give the whole gesture to the page. With touchpad overscroll
+history navigation on, as on Linux, a swipe that scrolls a page past its
+edge goes back or forward. A wheel's scrolling stays a MouseWheelEvent.
 ---
- content/common/features.cc                    |  3 +-
- .../platform/desktopos/desktopos_window.cc    | 82 +++++++++++++++++--
- .../platform/desktopos/desktopos_window.h     |  9 ++
- 3 files changed, 87 insertions(+), 7 deletions(-)
+ content/common/features.cc                    |   3 +-
+ .../platform/desktopos/desktopos_window.cc    | 102 ++++++++++++++++--
+ .../platform/desktopos/desktopos_window.h     |  12 +++
+ 3 files changed, 110 insertions(+), 7 deletions(-)
 
 diff --git a/content/common/features.cc b/content/common/features.cc
 index 27f7314ba2..a75932ebac 100644
@@ -37,7 +41,7 @@ index 27f7314ba2..a75932ebac 100644
  #else
               base::FEATURE_DISABLED_BY_DEFAULT
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index 2759551f9c..0f244e7764 100644
+index 2759551f9c..93294d627b 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -59,6 +59,8 @@ constexpr uint8_t kRepeat = 2;
@@ -84,7 +88,7 @@ index 2759551f9c..0f244e7764 100644
        break;
      }
      default:
-@@ -1147,11 +1160,68 @@ void DesktopOSWindow::OnDropped(
+@@ -1147,11 +1160,88 @@ void DesktopOSWindow::OnDropped(
    }
  }
  
@@ -93,17 +97,31 @@ index 2759551f9c..0f244e7764 100644
 +    float x,
 +    float y,
 +    base::TimeTicks now) {
-+  // A touchpad's gesture, as Windows gives a precision touchpad's: two
-+  // fingers' scrolling that begins, changes and ends, then momentum, which
-+  // the compositor computes, from its beginning to its end, each with no
-+  // distance. The momentum's end, which follows every gesture, is what lets
-+  // a page scrolled past its edge go back or forward
-+  // (OverscrollController::ProcessEventForOverscroll).
++  // A touchpad's gesture, as Windows gives a precision touchpad's
++  // (DirectManipulationEventHandler): two fingers' scrolling that begins and
++  // changes, then momentum, which the compositor computes, from its beginning
++  // to its end, which follows every gesture. The fingers lifting ends
++  // nothing, since Windows sends no end when momentum follows, and a scroll
++  // end without momentum closes Chromium's gesture scroll before the
++  // momentum's end can complete an overscroll: that end, or the first
++  // momentum update past the threshold, is what lets a page scrolled past
++  // its edge go back or forward (OverscrollController::
++  // DispatchEventCompletesAction).
++  //
++  // As on Windows, whose touchpad scrolling is railed, a gesture that starts
++  // mostly across or mostly down keeps to that axis, so that a swipe across
++  // a page that scrolls down doesn't scroll it a little, which would make the
++  // whole gesture the page's (OverscrollController's CONTENT_CONSUMING).
 +  auto weak = weak_factory_.GetWeakPtr();
 +  auto dispatch = [&](float dx, float dy, EventMomentumPhase momentum,
 +                      ScrollEventPhase scroll) {
 +    if (!weak) {
 +      return;
++    }
++    if (rail_ == Rail::kAcross) {
++      dy = 0;
++    } else if (rail_ == Rail::kDown) {
++      dx = 0;
 +    }
 +    ScrollEvent event(EventType::kScroll, pointer_, pointer_, now,
 +                      modifiers_ | buttons_, dx, dy, dx, dy,
@@ -114,13 +132,17 @@ index 2759551f9c..0f244e7764 100644
 +  switch (phase) {
 +    case ScrollPhase::kBegan:
 +      momentum_ = false;
++      if (std::abs(x) >= 2 * std::abs(y)) {
++        rail_ = Rail::kAcross;
++      } else if (std::abs(y) >= 2 * std::abs(x)) {
++        rail_ = Rail::kDown;
++      } else {
++        rail_ = Rail::kNone;
++      }
 +      dispatch(x, y, EventMomentumPhase::NONE, ScrollEventPhase::kBegan);
 +      break;
 +    case ScrollPhase::kChanged:
 +      dispatch(x, y, EventMomentumPhase::NONE, ScrollEventPhase::kUpdate);
-+      break;
-+    case ScrollPhase::kEnded:
-+      dispatch(0, 0, EventMomentumPhase::NONE, ScrollEventPhase::kEnd);
 +      break;
 +    case ScrollPhase::kMomentum:
 +      if (!momentum_) {
@@ -132,12 +154,14 @@ index 2759551f9c..0f244e7764 100644
 +      break;
 +    case ScrollPhase::kMomentumEnded:
 +      // A gesture that left nothing coasting has momentum all the same, that
-+      // begins and ends at once, as the end of one that did.
++      // begins and ends at once, as the end of one that did, so that its
++      // scroll ends in momentum.
 +      if (!momentum_) {
 +        dispatch(0, 0, EventMomentumPhase::BEGAN, ScrollEventPhase::kNone);
 +      }
 +      momentum_ = false;
 +      dispatch(0, 0, EventMomentumPhase::END, ScrollEventPhase::kNone);
++      rail_ = Rail::kNone;
 +      break;
 +    default:
 +      break;
@@ -155,7 +179,7 @@ index 2759551f9c..0f244e7764 100644
        MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
                           modifiers_ | buttons_, button);
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index e52324d86f..dfb7f844bf 100644
+index e52324d86f..f3485d0ed0 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -14,6 +14,7 @@
@@ -179,12 +203,15 @@ index e52324d86f..dfb7f844bf 100644
    // The window at the top of this one's chain of owners.
    DesktopOSWindow* ChainRoot();
    // Gives a pointer event to this window's delegate, or if another popup of
-@@ -245,6 +252,8 @@ class DesktopOSWindow : public PlatformWindow,
+@@ -245,6 +252,11 @@ class DesktopOSWindow : public PlatformWindow,
    // Modifier keys and mouse buttons held, as event flags.
    int modifiers_ = 0;
    int buttons_ = 0;
 +  // Whether a touchpad gesture's momentum has begun, which its end closes.
 +  bool momentum_ = false;
++  // The axis a touchpad gesture keeps to, chosen as it begins.
++  enum class Rail { kNone, kAcross, kDown };
++  Rail rail_ = Rail::kNone;
    // Buttons whose press closed this window's popup, whose release is dropped
    // with the press.
    int swallowed_ = 0;
