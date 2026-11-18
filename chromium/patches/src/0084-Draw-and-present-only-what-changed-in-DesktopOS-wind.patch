@@ -1,0 +1,265 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 18 Nov 2026 12:14:51 -0500
+Subject: [PATCH 84/84] Draw and present only what changed in DesktopOS windows
+ on the GPU
+
+Viz composited each DesktopOS window drawn on the GPU in full every
+frame, and presented it with eglSwapBuffers, so the OS compositor was
+told the whole window changed and redrew all of it: a page whose video
+alone changed cost a full-window pass in Viz and another in the
+compositor every frame.
+
+DesktopOS's GL surface now supports partial swap where ANGLE offers
+EGL_KHR_swap_buffers_with_damage and EGL_EXT_buffer_age, as its Vulkan
+backend does. A partial swap passes Viz's damage to
+eglSwapBuffersWithDamageKHR, since ANGLE's Vulkan backend does not
+implement eglPostSubBufferNV; ANGLE presents it as
+VK_KHR_incremental_present's regions, which DesktopOS's window surface
+commits as the window's damage.
+
+Partial swap draws only the damage, so Viz must know what the back
+buffer lacks. ANGLE discards a swapchain image's contents on acquiring
+it unless its age is asked for. GLSurface gains SupportsBufferAge and
+GetBufferAge, and SkiaOutputDeviceGL, where the surface says how old its
+back buffer is, keeps what each recent present changed and reports the
+union of those since the back buffer was last presented as its damage
+area, or all of it when the age is unknown or a swap failed. Asking for
+the age right after each swap has ANGLE acquire the next image then
+rather than at the next frame's first draw.
+---
+ .../display_embedder/skia_output_device_gl.cc | 49 ++++++++++++++++++-
+ .../display_embedder/skia_output_device_gl.h  | 15 ++++++
+ ui/gl/gl_surface.cc                           |  8 +++
+ ui/gl/gl_surface.h                            | 10 ++++
+ .../desktopos/desktopos_surface_factory.cc    | 43 ++++++++++++++++
+ 5 files changed, 123 insertions(+), 2 deletions(-)
+
+diff --git a/components/viz/service/display_embedder/skia_output_device_gl.cc b/components/viz/service/display_embedder/skia_output_device_gl.cc
+index 82835f1786..479af1df26 100644
+--- a/components/viz/service/display_embedder/skia_output_device_gl.cc
++++ b/components/viz/service/display_embedder/skia_output_device_gl.cc
+@@ -114,6 +114,12 @@ SkiaOutputDeviceGL::SkiaOutputDeviceGL(
+   }
+   capabilities_.pending_swap_params.max_pending_swaps =
+       gl_surface_->GetBufferCount() - 1;
++  // Partial swap draws only the damage, into a back buffer Viz otherwise
++  // takes to hold the frame before. Where the surface says how old the back
++  // buffer is, the device reports what it lacks instead.
++  capabilities_.damage_area_from_skia_output_device =
++      capabilities_.supports_post_sub_buffer &&
++      gl_surface_->SupportsBufferAge();
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+   // If Chrome OS is run on Linux for development purposes, we need to
+@@ -191,6 +197,9 @@ bool SkiaOutputDeviceGL::Reshape(const ReshapeParams& params) {
+   const SkColorType color_type = params.image_info.colorType();
+   const bool has_alpha = !params.image_info.isOpaque();
+ 
++  // A resized surface's buffers hold nothing worth keeping.
++  damage_history_.clear();
++
+   if (!gl_surface_->Resize(size, params.device_scale_factor, params.color_space,
+                            has_alpha)) {
+     CheckForLoopFailures();
+@@ -260,6 +269,13 @@ void SkiaOutputDeviceGL::Present(const std::optional<gfx::Rect>& update_rect,
+   gfx::Size surface_size =
+       gfx::Size(sk_surface_->width(), sk_surface_->height());
+ 
++  if (capabilities_.damage_area_from_skia_output_device) {
++    damage_history_.push_back(update_rect.value_or(gfx::Rect(surface_size)));
++    if (damage_history_.size() > kDamageHistory) {
++      damage_history_.pop_front();
++    }
++  }
++
+   auto data = std::move(frame.data);
+   if (supports_async_swap_) {
+     auto callback = base::BindOnce(
+@@ -294,14 +310,43 @@ void SkiaOutputDeviceGL::DoFinishSwapBuffersAsync(
+     OutputSurfaceFrame frame,
+     gfx::SwapCompletionResult result) {
+   DCHECK(result.release_fence.is_null());
+-  FinishSwapBuffers(std::move(result), size, std::move(frame));
++  auto damage = BackBufferDamage(size, result);
++  FinishSwapBuffers(std::move(result), size, std::move(frame), damage);
+ }
+ 
+ void SkiaOutputDeviceGL::DoFinishSwapBuffers(const gfx::Size& size,
+                                              OutputSurfaceFrame frame,
+                                              gfx::SwapCompletionResult result) {
+   DCHECK(result.release_fence.is_null());
+-  FinishSwapBuffers(std::move(result), size, std::move(frame));
++  auto damage = BackBufferDamage(size, result);
++  FinishSwapBuffers(std::move(result), size, std::move(frame), damage);
++}
++
++std::optional<gfx::Rect> SkiaOutputDeviceGL::BackBufferDamage(
++    const gfx::Size& size,
++    const gfx::SwapCompletionResult& result) {
++  if (!capabilities_.damage_area_from_skia_output_device) {
++    return std::nullopt;
++  }
++  gfx::Rect whole(size);
++  if (result.swap_result != gfx::SwapResult::SWAP_ACK) {
++    damage_history_.clear();
++    return whole;
++  }
++
++  // A back buffer last presented |age| presents ago lacks what each present
++  // since then changed. Its age is unknown (zero) when it was never presented
++  // or the swapchain was made again.
++  const int age = gl_surface_->GetBufferAge();
++  if (age <= 0 || static_cast<size_t>(age) > damage_history_.size()) {
++    return whole;
++  }
++  gfx::Rect damage;
++  for (size_t index = damage_history_.size() - (age - 1);
++       index < damage_history_.size(); ++index) {
++    damage.Union(damage_history_[index]);
++  }
++  return damage;
+ }
+ 
+ SkSurface* SkiaOutputDeviceGL::BeginPaint(
+diff --git a/components/viz/service/display_embedder/skia_output_device_gl.h b/components/viz/service/display_embedder/skia_output_device_gl.h
+index 3859789d76..c07c2dfe74 100644
+--- a/components/viz/service/display_embedder/skia_output_device_gl.h
++++ b/components/viz/service/display_embedder/skia_output_device_gl.h
+@@ -6,13 +6,16 @@
+ #define COMPONENTS_VIZ_SERVICE_DISPLAY_EMBEDDER_SKIA_OUTPUT_DEVICE_GL_H_
+ 
+ #include <memory>
++#include <optional>
+ #include <vector>
+ 
++#include "base/containers/circular_deque.h"
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+ #include "components/viz/service/display_embedder/skia_output_device.h"
+ #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
++#include "ui/gfx/geometry/rect.h"
+ 
+ namespace gl {
+ class GLSurface;
+@@ -66,6 +69,13 @@ class SkiaOutputDeviceGL final : public SkiaOutputDevice {
+ 
+   void CreateSkSurface();
+ 
++  // Where the back buffer about to be drawn differs from the frame last
++  // presented, worked out from its age and |damage_history_|: all of it after
++  // a failed swap or where its age is unknown. Nothing unless the device
++  // reports damage (damage_area_from_skia_output_device).
++  std::optional<gfx::Rect> BackBufferDamage(const gfx::Size& size,
++                                            const gfx::SwapCompletionResult& result);
++
+   const raw_ptr<gpu::SharedContextState> context_state_;
+   scoped_refptr<gl::GLSurface> gl_surface_;
+   const bool supports_async_swap_;
+@@ -77,6 +87,11 @@ class SkiaOutputDeviceGL final : public SkiaOutputDevice {
+   std::unique_ptr<MultiSurfaceSwapBuffersTracker>
+       multisurface_swapbuffers_tracker_;
+ 
++  // With a surface that says how old its back buffer is: what each of the
++  // most recent presents changed, newest last.
++  static constexpr size_t kDamageHistory = 8;
++  base::circular_deque<gfx::Rect> damage_history_;
++
+   base::WeakPtrFactory<SkiaOutputDeviceGL> weak_ptr_factory_{this};
+ };
+ 
+diff --git a/ui/gl/gl_surface.cc b/ui/gl/gl_surface.cc
+index 3be11207e1..4ecd4804ff 100644
+--- a/ui/gl/gl_surface.cc
++++ b/ui/gl/gl_surface.cc
+@@ -49,6 +49,14 @@ bool GLSurface::SupportsPostSubBuffer() {
+   return false;
+ }
+ 
++bool GLSurface::SupportsBufferAge() {
++  return false;
++}
++
++int GLSurface::GetBufferAge() {
++  return 0;
++}
++
+ bool GLSurface::SupportsAsyncSwap() {
+   return false;
+ }
+diff --git a/ui/gl/gl_surface.h b/ui/gl/gl_surface.h
+index e468f4248d..8d54c2f1ae 100644
+--- a/ui/gl/gl_surface.h
++++ b/ui/gl/gl_surface.h
+@@ -101,6 +101,16 @@ class GL_EXPORT GLSurface : public base::RefCounted<GLSurface> {
+   // Returns whether or not the surface supports PostSubBuffer.
+   virtual bool SupportsPostSubBuffer();
+ 
++  // Returns whether GetBufferAge() says how old the back buffer's contents
++  // are, as EGL_EXT_buffer_age does.
++  virtual bool SupportsBufferAge();
++
++  // Returns how many presents ago the back buffer about to be drawn was the
++  // one presented, so that its contents lack what every present since then
++  // changed, or zero when its contents are unknown. Only meaningful where
++  // SupportsBufferAge().
++  virtual int GetBufferAge();
++
+   // Returns whether SwapBuffersAsync() is supported.
+   virtual bool SupportsAsyncSwap();
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index d52daea296..0d997fdb18 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -215,6 +215,49 @@ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+     return config_;
+   }
+ 
++  // Viz draws only what changed since the back buffer was last shown, which
++  // it learns from the buffer's age (SkiaOutputDeviceGL), and the swap passes
++  // on what changed since the last frame. ANGLE gives Vulkan that as
++  // VK_KHR_incremental_present's regions, and the OS's window surface gives
++  // it to the compositor as the commit's damage, so the compositor redraws
++  // only that much of the window.
++  bool SupportsPostSubBuffer() override { return SupportsBufferAge(); }
++
++  gfx::SwapResult PostSubBuffer(int x,
++                                int y,
++                                int width,
++                                int height,
++                                PresentationCallback callback,
++                                gfx::FrameData data) override {
++    // ANGLE's Vulkan backend does not implement eglPostSubBufferNV, so the
++    // rectangle is passed as damage, which EGL also measures from the bottom
++    // left.
++    if (GetOrigin() == gfx::SurfaceOrigin::kTopLeft) {
++      y = GetSize().height() - y - height;
++    }
++    return SwapBuffersWithDamage({x, y, width, height}, std::move(callback),
++                                 std::move(data));
++  }
++
++  bool SupportsBufferAge() override {
++    return display_->ext->b_EGL_KHR_swap_buffers_with_damage &&
++           gl::GLSurface::ExtensionsContain(
++               eglQueryString(display_->GetDisplay(), EGL_EXTENSIONS),
++               "EGL_EXT_buffer_age");
++  }
++
++  // Asking also has ANGLE keep the back buffer's contents rather than
++  // discard them as it acquires the image.
++  int GetBufferAge() override {
++    EGLint age = 0;
++    if (!eglQuerySurface(display_->GetDisplay(),
++                         static_cast<EGLSurface>(GetHandle()),
++                         EGL_BUFFER_AGE_EXT, &age)) {
++      return 0;
++    }
++    return age;
++  }
++
+  private:
+   ~DesktopOSGLSurface() override {
+     // Before the channel closes.

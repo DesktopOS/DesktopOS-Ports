@@ -266,7 +266,13 @@ Linux where it is a Unix:
   `VK_DESKTOP_window_surface` ([windows](../../DesktopOS/ports/mesa/README.md#windows)), which
   the OS offers where the compositor composes on the AMD GPU. An opaque window draws with an EGL
   config without alpha, and a translucent one, such as a menu with rounded corners, with one that
-  has alpha, which ANGLE presents premultiplied for the compositor to blend. The browser tells the
+  has alpha, which ANGLE presents premultiplied for the compositor to blend. Viz draws only what
+  changed since the back buffer was last shown and presents what changed since the last frame
+  (`0084`): the surface swaps with `eglSwapBuffersWithDamageKHR`, which ANGLE turns into
+  `VK_KHR_incremental_present`'s regions and the OS's window surface into the commit's damage,
+  so the compositor redraws only that much of the window; and the surface reports its back
+  buffer's age (`EGL_EXT_buffer_age`), from which `SkiaOutputDeviceGL` works out what the buffer
+  lacks. The browser tells the
   GPU process when a window closes, so a GPU surface still waiting for its channel stops waiting
   and draws nowhere: Viz takes a surface that cannot be made to mean the GPU cannot composite.
   Tooltips Viz composites in software, as on every platform, and so a window the compositor never
@@ -332,7 +338,9 @@ Linux where it is a Unix:
   upstream passes as BT.601 to match ChromeOS's display overlays. ANGLE imports P010 through
   [its `0004`](patches/src/third_party/angle). Nothing makes the compositor's reads of a frame wait
   for its decode, as the fences on a dma-buf do on Linux, so the decoder waits for each frame
-  (`vaSyncSurface`) before it goes out.
+  (`vaSyncSurface`) before it goes out. It waits after submitting the next picture while more input
+  is queued (`0083`), so the video engine goes from one decode to the next without waiting for the
+  processor.
   Where the display cannot be made, as under QEMU and UTM and on aarch64, which has no VA-API
   driver, FFmpeg decodes in software. Encoding through VA-API is off by default, behind
   `AcceleratedVideoEncoder`, as on Linux.
@@ -645,7 +653,7 @@ than the SDK's release has.
 - **Video decoding on the GPU.** An HEVC clip has stayed on its first frame in some launches, with
   no VA error. The cause is not known; a video follows its audio clock, so losing the audio stream
   would look the same. Each frame is waited for on the processor before it goes out, which holds
-  the decoder's thread while the engine decodes. A frame made elsewhere cannot be given to the
+  the decoder's thread, and Chromium's lock on VA-API with it, while the engine decodes. A frame made elsewhere cannot be given to the
   decoder or its image processor: Chromium sizes a dma-buf with `lseek`, which a libgpu descriptor
   refuses. So VA-API cannot convert a format the compositor cannot import; the frames it decodes
   into, NV12 and P010, both import. Below 360 lines Chromium chooses software unless given

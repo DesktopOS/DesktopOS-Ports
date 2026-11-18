@@ -1,0 +1,243 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 18 Nov 2026 12:08:02 -0500
+Subject: [PATCH 83/84] Wait for each decode after submitting the next on
+ DesktopOS
+
+DesktopOS has no fence on a frame's buffer that makes its readers wait
+for the decode, so VaapiVideoDecoder waits for each frame on the
+processor before it goes out. It waited in SurfaceReady, before
+submitting the next picture, so the video engine sat idle from finishing
+one frame until the decoder thread woke, handed it out, parsed the next
+and submitted it: about 1 ms a frame, 6% of the engine's time while
+decoding 4K VP9 at 60 frames a second on the laptop.
+
+Frames SurfaceReady is given now wait in a queue, and go out, oldest
+first and each once its decode has finished, after the decode task has
+submitted every picture of its buffer. While more input is queued the
+newest stays until the next picture has been submitted, so the engine
+moves from one decode to the next on its own; with none queued, every
+frame goes out at once, so real-time streams wait no longer than before.
+Everything stays on the decoder's sequence, so libva and Mesa see the
+same calls from the same thread as before. A configuration change, a
+flush and running out of surfaces hand out every frame first; a reset,
+an error and destruction drop them.
+---
+ media/gpu/vaapi/vaapi_video_decoder.cc | 78 +++++++++++++++++++++++---
+ media/gpu/vaapi/vaapi_video_decoder.h  | 21 +++++++
+ 2 files changed, 90 insertions(+), 9 deletions(-)
+
+diff --git a/media/gpu/vaapi/vaapi_video_decoder.cc b/media/gpu/vaapi/vaapi_video_decoder.cc
+index 14ec278203..beef907b0c 100644
+--- a/media/gpu/vaapi/vaapi_video_decoder.cc
++++ b/media/gpu/vaapi/vaapi_video_decoder.cc
+@@ -144,6 +144,10 @@ VaapiVideoDecoder::~VaapiVideoDecoder() {
+   VLOGF(2);
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  pending_outputs_.clear();
++#endif
++
+   // Abort all currently scheduled decode tasks.
+   ClearDecodeTaskQueue(DecoderStatus::Codes::kAborted);
+ 
+@@ -231,6 +235,9 @@ void VaapiVideoDecoder::Initialize(const VideoDecoderConfig& config,
+   // output buffers (and there should be no output buffers to begin with if the
+   // decoder was previously uninitialized).
+   DCHECK(output_frames_.empty());
++#if BUILDFLAG(IS_DESKTOPOS)
++  DCHECK(pending_outputs_.empty());
++#endif
+ 
+   if (config.is_encrypted()) {
+ #if !BUILDFLAG(IS_CHROMEOS)
+@@ -412,6 +419,14 @@ void VaapiVideoDecoder::HandleDecodeTask() {
+       std::move(current_decode_task_->decode_done_cb_)
+           .Run(DecoderStatus::Codes::kOk);
+       current_decode_task_ = std::nullopt;
++#if BUILDFLAG(IS_DESKTOPOS)
++      // Every picture of the buffer has been submitted, so the frames before
++      // the newest can go out; the newest waits for the next picture while
++      // more input is queued, and goes out now if none is.
++      if (!OutputPendingFrames(decode_task_queue_.empty() ? 0 : 1)) {
++        return;
++      }
++#endif
+       if (!decode_task_queue_.empty()) {
+         ScheduleNextDecodeTask();
+       } else {
+@@ -424,12 +439,25 @@ void VaapiVideoDecoder::HandleDecodeTask() {
+       // After the pipeline flushes all frames, ApplyResolutionChange() will be
+       // called and we can start changing resolution.
+       DCHECK(client_);
++#if BUILDFLAG(IS_DESKTOPOS)
++      // The pipeline may change resolution at once, which destroys the
++      // surfaces, so every frame goes out first.
++      if (!OutputPendingFrames(0)) {
++        return;
++      }
++#endif
+       SetState(State::kChangingResolution);
+       client_->PrepareChangeResolution();
+       break;
+     case AcceleratedVideoDecoder::kRanOutOfSurfaces:
+       // No more surfaces to decode into available, wait until client returns
+       // video frames to the frame pool.
++#if BUILDFLAG(IS_DESKTOPOS)
++      // Which it can only do with the frames it has been given.
++      if (!OutputPendingFrames(0)) {
++        return;
++      }
++#endif
+       SetState(State::kWaitingForOutput);
+       break;
+     case AcceleratedVideoDecoder::kDecodeError:
+@@ -439,6 +467,11 @@ void VaapiVideoDecoder::HandleDecodeTask() {
+     case AcceleratedVideoDecoder::kTryAgain:
+       DVLOG(1) << "Decoder going into the waiting for protected state";
+       DCHECK_NE(encryption_scheme_, EncryptionScheme::kUnencrypted);
++#if BUILDFLAG(IS_DESKTOPOS)
++      if (!OutputPendingFrames(0)) {
++        return;
++      }
++#endif
+       SetState(State::kWaitingForProtected);
+       // If we have lost our protected HW session, it should be recoverable, so
+       // indicate that we have lost our decoder state so it can be reloaded.
+@@ -626,18 +659,29 @@ void VaapiVideoDecoder::SurfaceReady(
+   frame->set_hdr_metadata(hdr_metadata);
+ 
+ #if BUILDFLAG(IS_DESKTOPOS)
+-  // Nothing on DesktopOS makes a reader of the frame's buffer wait for the
+-  // decode to finish, as the fences the kernel keeps on a dma-buf do on Linux,
+-  // so the frame is waited for here, on the processor, before it goes out.
+-  if (!vaapi_wrapper_->SyncSurface(va_surface_id)) {
+-    SetState({DecoderStatus::Codes::kFailed,
+-              "failed to wait for the decoded surface"});
+-    return;
+-  }
++  // The frame goes out once its decode has finished; see |pending_outputs_|.
++  pending_outputs_.emplace_back(va_surface_id, std::move(frame));
++#else
++  output_cb_.Run(std::move(frame));
+ #endif
++}
+ 
+-  output_cb_.Run(std::move(frame));
++#if BUILDFLAG(IS_DESKTOPOS)
++bool VaapiVideoDecoder::OutputPendingFrames(size_t keep) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  while (pending_outputs_.size() > keep) {
++    auto [va_surface_id, frame] = std::move(pending_outputs_.front());
++    pending_outputs_.pop_front();
++    if (!vaapi_wrapper_->SyncSurface(va_surface_id)) {
++      SetState({DecoderStatus::Codes::kFailed,
++                "failed to wait for the decoded surface"});
++      return false;
++    }
++    output_cb_.Run(std::move(frame));
++  }
++  return true;
+ }
++#endif
+ 
+ void VaapiVideoDecoder::
+     set_ignore_resolution_changes_to_smaller_vp9_for_testing(bool value) {
+@@ -678,6 +722,9 @@ void VaapiVideoDecoder::ApplyResolutionChangeWithScreenSizes(
+          state_ == State::kWaitingForInput || state_ == State::kResetting ||
+          state_ == State::kError);
+   DCHECK(output_frames_.empty());
++#if BUILDFLAG(IS_DESKTOPOS)
++  DCHECK(pending_outputs_.empty());
++#endif
+   VLOGF(2);
+   // If we are not in the state for changing resolution, then skip doing it. For
+   // all the other states, those can occur because something happened after the
+@@ -1061,6 +1108,11 @@ void VaapiVideoDecoder::Flush() {
+     SetState({DecoderStatus::Codes::kFailed, "Failed to flush the decoder"});
+     return;
+   }
++#if BUILDFLAG(IS_DESKTOPOS)
++  if (!OutputPendingFrames(0)) {
++    return;
++  }
++#endif
+ 
+   // Put the decoder in an idle state, ready to resume. This will release all
+   // VASurfaces currently held, so |output_frames_| should be empty after reset.
+@@ -1080,6 +1132,11 @@ void VaapiVideoDecoder::Reset(base::OnceClosure reset_cb) {
+   DVLOGF(2);
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Frames decoded before a reset are not wanted.
++  pending_outputs_.clear();
++#endif
++
+   // If we encountered an error, skip reset and notify client.
+   if (state_ == State::kError) {
+     std::move(reset_cb).Run();
+@@ -1211,6 +1268,9 @@ void VaapiVideoDecoder::SetState(DecoderStatus::Or<State> state_or_error) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+   if (!state_or_error.has_value()) {
+     state_ = State::kError;
++#if BUILDFLAG(IS_DESKTOPOS)
++    pending_outputs_.clear();
++#endif
+     auto error = std::move(state_or_error).error();
+     if (current_decode_task_ || !decode_task_queue_.empty()) {
+       ClearDecodeTaskQueue(error);
+diff --git a/media/gpu/vaapi/vaapi_video_decoder.h b/media/gpu/vaapi/vaapi_video_decoder.h
+index af24707ede..417af3ae1f 100644
+--- a/media/gpu/vaapi/vaapi_video_decoder.h
++++ b/media/gpu/vaapi/vaapi_video_decoder.h
+@@ -13,6 +13,7 @@
+ #include <optional>
+ #include <utility>
+ 
++#include "base/containers/circular_deque.h"
+ #include "base/containers/flat_map.h"
+ #include "base/containers/lru_cache.h"
+ #include "base/containers/queue.h"
+@@ -22,6 +23,7 @@
+ #include "base/sequence_checker.h"
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
++#include "build/build_config.h"
+ #include "media/base/callback_registry.h"
+ #include "media/base/cdm_context.h"
+ #include "media/base/status.h"
+@@ -139,6 +141,13 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
+   // decoder, or encountering an error.
+   void ClearDecodeTaskQueue(DecoderStatus status);
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Hands out the frames waiting in |pending_outputs_|, oldest first, each once
++  // its decode has finished, which it waits for on the processor, until |keep|
++  // are left. False, with the decoder failed, if a wait fails.
++  bool OutputPendingFrames(size_t keep);
++#endif
++
+   // Releases the local reference to the FrameResource associated with the
+   // specified |surface_id| on the decoder thread. This is called when
+   // |decoder_| has outputted the FrameResource and stopped using it as a
+@@ -247,6 +256,18 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
+   std::map<VASurfaceID, scoped_refptr<FrameResource>> output_frames_
+       GUARDED_BY_CONTEXT(sequence_checker_);
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Frames SurfaceReady() was given, with their surfaces, oldest first, whose
++  // decodes may still be running. Nothing on DesktopOS makes a reader of a
++  // frame's buffer wait for its decode, as the fences the kernel keeps on a
++  // dma-buf do on Linux, so each is waited for before it goes out. The newest
++  // waits until the next picture has been submitted, while more input is
++  // queued, so the video engine goes from one decode to the next without
++  // waiting for the processor.
++  base::circular_deque<std::pair<VASurfaceID, scoped_refptr<FrameResource>>>
++      pending_outputs_ GUARDED_BY_CONTEXT(sequence_checker_);
++#endif
++
+   // ScopedVASurfaces are created by importing resources from a
+   // DmabufVideoFramePool into libva via CreateSurface(). The following map
+   // keeps those ScopedVASurfaces for reuse according to the expectations of

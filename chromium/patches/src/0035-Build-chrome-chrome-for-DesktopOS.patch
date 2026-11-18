@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Tue, 27 Oct 2026 13:47:10 -0400
-Subject: [PATCH 35/82] Build //chrome:chrome for DesktopOS
+Subject: [PATCH 35/84] Build //chrome:chrome for DesktopOS
 
 DesktopOS joins //chrome's lists of desktop platforms where it shares
 Linux's behavior: the browser window, the tab strip, profiles, sign-in,
