@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 18 Nov 2026 10:22:45 -0500
+Subject: [PATCH 82/82] Keep frame pointers on DesktopOS
+
+DesktopOS's sampling profiler and crash reporter unwind by walking frame
+records, which the SDK's flags keep in every function of the OS and of
+the ports that use them. Chromium's build passed -fomit-frame-pointer for
+an operating system it did not list, so samples taken in Chromium named
+only the function running, not its callers. DesktopOS now gets frame
+pointers as Linux and the Apple platforms do.
+---
+ build/config/compiler/compiler.gni | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/build/config/compiler/compiler.gni b/build/config/compiler/compiler.gni
+index 3f47311b40..5202bcd119 100644
+--- a/build/config/compiler/compiler.gni
++++ b/build/config/compiler/compiler.gni
+@@ -298,6 +298,10 @@ if (is_chromeos || (enable_cast_receiver && is_linux)) {
+   enable_frame_pointers = current_cpu != "arm"
+ } else if (is_apple || is_linux) {
+   enable_frame_pointers = true
++} else if (is_desktopos) {
++  # DesktopOS's sampling profiler and crash reporter walk frame records, as the SDK's flags keep
++  # them in every function (DesktopOS's library/trace.md#frame-records).
++  enable_frame_pointers = true
+ } else if (is_win) {
+   # 64-bit Windows ABI doesn't support frame pointers.
+   # NOTE: This setting is actually not used in the BUILD.gn for Windows,

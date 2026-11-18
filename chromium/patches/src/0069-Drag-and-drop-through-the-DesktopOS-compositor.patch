@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 11 Nov 2026 09:09:18 -0500
-Subject: [PATCH 69/81] Drag and drop through the DesktopOS compositor
+Subject: [PATCH 69/82] Drag and drop through the DesktopOS compositor
 
 The DesktopOS platform window is Views' WmDragHandler. A drag a page or the
 browser starts goes to the compositor from the window holding the press,

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 12 Nov 2026 09:09:46 -0500
-Subject: [PATCH 73/81] Time presented frames with fences on ANGLE's Vulkan
+Subject: [PATCH 73/82] Time presented frames with fences on ANGLE's Vulkan
  backend
 
 GLSurfacePresentationHelper timed each swap with a GPU timer query

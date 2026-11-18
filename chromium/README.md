@@ -54,7 +54,9 @@ The other locales are built but not staged; together they are 118 MB. The browse
 American English.
 
 Both architectures build optimized (`is_debug` false), with enough symbols for stack traces
-(`symbol_level` 1), and keep CHECKs and their messages. They differ in DCHECKs
+(`symbol_level` 1) and frame pointers in every function, as Linux builds have, so DesktopOS's
+[sampling profiler](../../DesktopOS/library/trace.md#sampling) and crash reporter can walk
+Chromium's stacks (`0082`), and keep CHECKs and their messages. They differ in DCHECKs
 (`dcheck_always_on` in [port.py](port.py)). The aarch64 build, which is the one tested under QEMU,
 has them, as Chromium's builds do by default but for official ones; with them come V8's debug mode,
 which verifies Blink's heap and puts checks in the code V8 compiles, ANGLE's assertions and
