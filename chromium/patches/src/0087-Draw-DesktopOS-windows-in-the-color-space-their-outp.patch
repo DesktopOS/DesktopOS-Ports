@@ -1,0 +1,292 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 19 Nov 2026 05:36:26 -0500
+Subject: [PATCH 87/87] Draw DesktopOS windows in the color space their output
+ composes in
+
+Each window's configuration gives the primaries of the space its output
+composes in, with sRGB's curve (Configuration::colorPrimaries), which
+the Ozone window gives Aura as the window's display color spaces, so Viz
+draws the window in it, and the screen's one display as its color
+spaces, so pages are rasterized in it and CSS's color-gamut reports it.
+
+A window Viz composites on the GPU then presents its pixels as they are:
+its EGL surface names no color space (specify_color_space_, which
+NativeViewGLSurfaceEGL gains), so ANGLE's swapchain is in
+VK_COLOR_SPACE_PASS_THROUGH_EXT, which the OS's window surface takes to
+mean the window's output's space. Where Viz composites in software,
+pages are rasterized and composited in sRGB whatever the display says,
+and its frames are committed as sRGB, which the compositor converts.
+---
+ ui/gl/gl_surface_egl.cc                       |  2 +-
+ ui/gl/gl_surface_egl.h                        |  5 ++
+ .../platform/desktopos/desktopos_screen.cc    | 20 ++++---
+ .../platform/desktopos/desktopos_screen.h     | 15 ++++--
+ .../desktopos/desktopos_surface_factory.cc    | 10 +++-
+ .../platform/desktopos/desktopos_window.cc    | 52 ++++++++++++++++++-
+ .../platform/desktopos/desktopos_window.h     |  4 ++
+ 7 files changed, 94 insertions(+), 14 deletions(-)
+
+diff --git a/ui/gl/gl_surface_egl.cc b/ui/gl/gl_surface_egl.cc
+index 6f03a4ecb4..0215384d97 100644
+--- a/ui/gl/gl_surface_egl.cc
++++ b/ui/gl/gl_surface_egl.cc
+@@ -405,7 +405,7 @@ bool NativeViewGLSurfaceEGL::Initialize(GLSurfaceFormat format) {
+   // Note that COLORSPACE_LINEAR refers to the sRGB color space, but
+   // without opting into sRGB blending. It is equivalent to
+   // COLORSPACE_SRGB with Disable(FRAMEBUFFER_SRGB).
+-  if (display_->ext->b_EGL_KHR_gl_colorspace
++  if (display_->ext->b_EGL_KHR_gl_colorspace && specify_color_space_
+ #if BUILDFLAG(IS_ANDROID)
+       // These attributes upset video encoder and cause an internal error
+       && !video_encoder_input_
+diff --git a/ui/gl/gl_surface_egl.h b/ui/gl/gl_surface_egl.h
+index 6b32843fe3..882ccda63a 100644
+--- a/ui/gl/gl_surface_egl.h
++++ b/ui/gl/gl_surface_egl.h
+@@ -136,6 +136,11 @@ class GL_EXPORT NativeViewGLSurfaceEGL : public GLSurfaceEGL,
+   EGLNativeWindowType window_ = 0;
+   gfx::Size size_ = gfx::Size(1, 1);
+   bool enable_fixed_size_angle_ = true;
++  // Whether the window surface says its pixels are sRGB, as
++  // EGL_GL_COLORSPACE_LINEAR_KHR, where EGL offers EGL_KHR_gl_colorspace.
++  // Naming none, a surface of ANGLE's Vulkan backend presents in
++  // VK_COLOR_SPACE_PASS_THROUGH_EXT where the window system offers it.
++  bool specify_color_space_ = true;
+ 
+   GLSurfacePresentationHelper* presentation_helper() const {
+     return presentation_helper_.get();
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.cc b/ui/ozone/platform/desktopos/desktopos_screen.cc
+index 5b98100106..c2250fab98 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.cc
++++ b/ui/ozone/platform/desktopos/desktopos_screen.cc
+@@ -5,6 +5,7 @@
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+ 
+ #include "ui/display/display.h"
++#include "ui/gfx/display_color_spaces.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/rect.h"
+ 
+@@ -21,18 +22,22 @@ constexpr float kInitialScale = 2.0f;
+ 
+ DesktopOSScreen* g_screen = nullptr;
+ 
+-display::Display MakeDisplay(const gfx::Size& size, float scale) {
++display::Display MakeDisplay(const gfx::Size& size,
++                             float scale,
++                             const gfx::ColorSpace& color_space) {
+   display::Display display(kDisplayId, gfx::Rect(size));
+   display.set_device_scale_factor(scale);
+   display.set_work_area(gfx::Rect(size));
++  display.SetColorSpaces(gfx::DisplayColorSpaces(color_space));
+   return display;
+ }
+ 
+ }  // namespace
+ 
+ DesktopOSScreen::DesktopOSScreen() {
+-  display_list_.AddDisplay(MakeDisplay(kInitialSize, kInitialScale),
+-                           display::DisplayList::Type::PRIMARY);
++  display_list_.AddDisplay(
++      MakeDisplay(kInitialSize, kInitialScale, gfx::ColorSpace::CreateSRGB()),
++      display::DisplayList::Type::PRIMARY);
+   g_screen = this;
+ }
+ 
+@@ -45,11 +50,14 @@ DesktopOSScreen* DesktopOSScreen::Get() {
+   return g_screen;
+ }
+ 
+-void DesktopOSScreen::OnWindowConfigured(const gfx::Size& size, float scale) {
+-  const display::Display display = MakeDisplay(size, scale);
++void DesktopOSScreen::OnWindowConfigured(const gfx::Size& size,
++                                         float scale,
++                                         const gfx::ColorSpace& color_space) {
++  const display::Display display = MakeDisplay(size, scale, color_space);
+   const display::Display& current = *display_list_.GetPrimaryDisplayIterator();
+   if (display.bounds() != current.bounds() ||
+-      display.device_scale_factor() != current.device_scale_factor()) {
++      display.device_scale_factor() != current.device_scale_factor() ||
++      display.GetColorSpaces() != current.GetColorSpaces()) {
+     display_list_.UpdateDisplay(display);
+   }
+ }
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.h b/ui/ozone/platform/desktopos/desktopos_screen.h
+index eae846421c..e1d9e1e078 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.h
++++ b/ui/ozone/platform/desktopos/desktopos_screen.h
+@@ -8,6 +8,7 @@
+ #include <vector>
+ 
+ #include "ui/display/display_list.h"
++#include "ui/gfx/color_space.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/size.h"
+ #include "ui/ozone/public/platform_screen.h"
+@@ -15,9 +16,11 @@
+ namespace ui {
+ 
+ // The one display, as DesktopOS windows see it. The window protocol tells a
+-// window its own size and scale, not the output's, so the display takes the
+-// scale of the last window configured and its size, which for a fullscreen
+-// window is the whole output's.
++// window its own size, scale and color space, not the output's, so the display
++// takes the scale and color space of the last window configured and its size,
++// which for a fullscreen window is the whole output's. The color space is what
++// pages are rasterized in and what CSS's color-gamut reports; each window draws
++// in its own output's (DesktopOSWindow).
+ class DesktopOSScreen : public PlatformScreen {
+  public:
+   DesktopOSScreen();
+@@ -31,8 +34,10 @@ class DesktopOSScreen : public PlatformScreen {
+   static DesktopOSScreen* Get();
+ 
+   // A window was configured at `size` logical units and `scale` pixels per
+-  // unit.
+-  void OnWindowConfigured(const gfx::Size& size, float scale);
++  // unit, on an output that composes in `color_space`.
++  void OnWindowConfigured(const gfx::Size& size,
++                          float scale,
++                          const gfx::ColorSpace& color_space);
+   // The pointer moved over a window, to `point` in DIPs.
+   void SetCursorScreenPoint(const gfx::Point& point);
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index 0d997fdb18..6a5f8ebadb 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -195,6 +195,12 @@ EGLConfig WindowConfig(EGLDisplay display, bool translucent) {
+ // A window Viz composites on the GPU: ANGLE's DesktopOS window surface, which
+ // presents through VK_DESKTOP_window_surface on a channel to the window of its
+ // own. The channel stays open, and unused, until the EGL surface is destroyed.
++//
++// Viz draws the window in the color space its output composes in, which the
++// window's configuration gives (DesktopOSWindow). The surface names no color
++// space, so ANGLE's swapchain is in VK_COLOR_SPACE_PASS_THROUGH_EXT, which the
++// OS's window surface takes to mean that space, and the compositor shows the
++// window's pixels as they are rather than converting them from sRGB.
+ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+  public:
+   DesktopOSGLSurface(gl::GLDisplayEGL* display,
+@@ -202,7 +208,9 @@ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+                      bool translucent)
+       : NativeViewGLSurfaceEGL(display, NativeWindowOf(channel), nullptr),
+         channel_(std::move(channel)),
+-        translucent_(translucent) {}
++        translucent_(translucent) {
++    specify_color_space_ = false;
++  }
+ 
+   DesktopOSGLSurface(const DesktopOSGLSurface&) = delete;
+   DesktopOSGLSurface& operator=(const DesktopOSGLSurface&) = delete;
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index ce503e8b00..ead6a1379b 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -23,6 +23,7 @@
+ #include "base/task/sequenced_task_runner.h"
+ #include "base/time/time.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
++#include "third_party/skia/include/core/SkColorSpace.h"
+ #include "ui/base/cursor/cursor.h"
+ #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+@@ -35,6 +36,7 @@
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/dom/dom_key.h"
+ #include "ui/events/keycodes/keyboard_code_conversion.h"
++#include "ui/gfx/display_color_spaces.h"
+ #include "ui/gfx/geometry/point_conversions.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/image/image_skia.h"
+@@ -50,6 +52,37 @@ namespace ui {
+ 
+ namespace {
+ 
++// The color space an output composes in, from its primaries, with sRGB's curve
++// (Configuration::colorPrimaries), named where it is a standard space's.
++gfx::ColorSpace ColorSpaceOf(const desktop::display::color::Primaries& from) {
++  namespace color = desktop::display::color;
++  if (from == color::kSrgb) {
++    return gfx::ColorSpace::CreateSRGB();
++  }
++  if (from == color::kDisplayP3) {
++    return gfx::ColorSpace::CreateDisplayP3D65();
++  }
++  if (from == color::kAdobeRgb) {
++    return gfx::ColorSpace(gfx::ColorSpace::PrimaryID::ADOBE_RGB,
++                           gfx::ColorSpace::TransferID::SRGB);
++  }
++  if (from == color::kBt2020) {
++    return gfx::ColorSpace(gfx::ColorSpace::PrimaryID::BT2020,
++                           gfx::ColorSpace::TransferID::SRGB);
++  }
++  const SkColorSpacePrimaries primaries = {
++      static_cast<float>(from.red.x),   static_cast<float>(from.red.y),
++      static_cast<float>(from.green.x), static_cast<float>(from.green.y),
++      static_cast<float>(from.blue.x),  static_cast<float>(from.blue.y),
++      static_cast<float>(from.white.x), static_cast<float>(from.white.y)};
++  skcms_Matrix3x3 to_xyz_d50;
++  if (!primaries.toXYZD50(&to_xyz_d50)) {
++    return gfx::ColorSpace::CreateSRGB();
++  }
++  return gfx::ColorSpace::CreateCustom(to_xyz_d50,
++                                       gfx::ColorSpace::TransferID::SRGB);
++}
++
+ // drivers/keyboard.capnp's KeyAction and pointer.capnp's ButtonAction.
+ constexpr uint8_t kRelease = 0;
+ constexpr uint8_t kPress = 1;
+@@ -663,11 +696,28 @@ void DesktopOSWindow::OnConfigured(
+   configured_ = true;
+   scale_ = static_cast<float>(configuration.scale) /
+            static_cast<float>(desktop::window::kUnitScale);
++  // Viz draws the window in the color space its output composes in, which its
++  // GPU surface presents as it is (DesktopOSGLSurface). Viz composites in
++  // software in sRGB, whatever it is told, and its frames are committed as
++  // sRGB.
++  const gfx::ColorSpace color_space =
++      ColorSpaceOf(configuration.colorPrimaries);
++  if (color_space_ != color_space) {
++    color_space_ = color_space;
++    auto weak = weak_factory_.GetWeakPtr();
++    delegate_->OnDisplayColorSpacesChanged(
++        base::MakeRefCounted<gfx::DisplayColorSpacesRef>(
++            gfx::DisplayColorSpaces(color_space)));
++    if (!weak || closed_) {
++      return;
++    }
++  }
+   if (kind_ == Kind::kTiled) {
+     // The display's scale first, which Aura reads to take the bounds to DIPs.
+     if (auto* screen = DesktopOSScreen::Get()) {
+       screen->OnWindowConfigured(
+-          gfx::Size(configuration.width, configuration.height), scale_);
++          gfx::Size(configuration.width, configuration.height), scale_,
++          color_space);
+     }
+     bounds_ =
+         gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 944e2a25c3..116029acaf 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -16,6 +16,7 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/gfx/color_space.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -225,6 +226,9 @@ class DesktopOSWindow : public PlatformWindow,
+   gfx::Point origin_;
+   // Pixels per logical unit.
+   float scale_ = 1.0f;
++  // The color space the window's output composes in, as Chromium was last
++  // told it, once a configuration has said.
++  std::optional<gfx::ColorSpace> color_space_;
+   bool configured_ = false;
+   bool visible_ = false;
+   // Whether Chromium was told the window is active, and whether it has the

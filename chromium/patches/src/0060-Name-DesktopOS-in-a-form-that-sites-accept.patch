@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 11:05:43 -0500
-Subject: [PATCH 60/86] Name DesktopOS in a form that sites accept
+Subject: [PATCH 60/87] Name DesktopOS in a form that sites accept
 
 Google Search answers a User-Agent whose platform is a bare "(DesktopOS)"
 with a simplified results page. "X11; DesktopOS x86_64" gets the full page.

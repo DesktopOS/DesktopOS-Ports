@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sun, 25 Oct 2026 09:06:38 -0400
-Subject: [PATCH 29/86] Open DesktopOS menus, popups and tooltips as anchored
+Subject: [PATCH 29/87] Open DesktopOS menus, popups and tooltips as anchored
  popups
 
 A platform window that is not a top-level window, such as a menu, a

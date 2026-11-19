@@ -283,6 +283,18 @@ Linux where it is a Unix:
   the channel the browser gave, redrawing what a reused buffer lacks from its age and a history of
   damage. One frame is in flight at a time, acknowledged once the compositor has it. A frame for a
   window no channel reaches yet, or whose channel has ended, waits for the next one.
+- **Colors.** A window's configuration gives the color space its output composes in
+  ([window colors](../../DesktopOS/services/windows.md#window-colors)), which the Ozone window
+  gives Aura as the window's display color spaces, so Viz draws the window in it, and which the
+  screen's display takes from the last window configured, as it takes the scale, for pages to be
+  rasterized in and CSS's `color-gamut` to report (`0087`). A window Viz composites on the GPU
+  presents those pixels as they are: its EGL surface names no color space, so ANGLE's swapchain is
+  in `VK_COLOR_SPACE_PASS_THROUGH_EXT`, which the OS's window surface takes to mean the output's
+  space. Composited in software, pages are rasterized and composited in sRGB whatever the display
+  says, as on every platform, and the compositor converts the frames. A window moved to an output
+  that composes in another space draws in the new one from its next configuration; a frame Viz drew
+  before then is shown in the wrong colors. No window composited on the GPU has yet run on an
+  output composing in a space other than sRGB, which needs the laptop.
 - **The GPU.** GL is ANGLE, linked into Chromium, on its Vulkan backend over the system's Vulkan
   loader and driver (the [Mesa port](../../DesktopOS/ports/mesa/README.md): RADV on the laptop's
   AMD GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares
