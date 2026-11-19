@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 18 Nov 2026 20:38:46 -0500
-Subject: [PATCH 86/87] Bring a DesktopOS window forward when the browser
+Subject: [PATCH 86/88] Bring a DesktopOS window forward when the browser
  activates it
 
 The browser activates the window a page from another program opens in.

@@ -586,8 +586,12 @@ Linux where it is a Unix:
   nothing to act on, as the launcher's Chromium row sends, opens a new window, and a page opened in a
   window the browser has brings that window forward
   ([activation](../../DesktopOS/services/windows.md#activation)), which the compositor allows just
-  after an opening and refuses otherwise. An opening arriving as the browser shuts down is dropped. A browser that is not the installed bundle claims nothing
-  and runs on its own.
+  after an opening and refuses otherwise. An opening arriving as the browser shuts down is dropped.
+  A browser that is not the installed bundle claims nothing and runs on its own, as does one that
+  could not reach the Open service, so whichever way a browser runs, it also holds an exclusive lock
+  on `SingletonLock` in the profile. A second browser on the same profile, which the roster cannot
+  stop when it runs outside it, finds the lock held and ends with `PROFILE_IN_USE`, saying why in the
+  log but showing nothing.
 
 `//chrome` chooses desktop behavior through lists of platforms that name Windows, macOS and Linux;
 DesktopOS joins those lists where it shares the behavior, such as the browser window, the tab

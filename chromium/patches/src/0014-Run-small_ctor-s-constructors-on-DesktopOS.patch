@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 23 Oct 2026 13:02:33 -0400
-Subject: [PATCH 14/87] Run small_ctor's constructors on DesktopOS
+Subject: [PATCH 14/88] Run small_ctor's constructors on DesktopOS
 
 small_ctor places a constructor in .init_array only for the systems it
 names, so on DesktopOS the #[gtest] registrations never ran and the

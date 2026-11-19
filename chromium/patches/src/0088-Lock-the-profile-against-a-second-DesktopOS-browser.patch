@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 19 Nov 2026 09:49:49 -0500
+Subject: [PATCH 88/88] Lock the profile against a second DesktopOS browser
+
+DesktopOS's roster of single instances cannot stop a browser that runs
+outside it: one not installed in /User/Apps, which is no application's
+instance, or one that could not reach the Open service. A browser that
+runs, as the instance or on its own, so holds an exclusive lock on the
+profile directory's SingletonLock, and one that finds it held ends with
+PROFILE_IN_USE, giving up the instance's openings if it held them so
+the next opening starts a browser rather than reaching this one. Links
+of the singleton's names that a profile used on Linux may hold are
+removed first.
+---
+ chrome/browser/process_singleton.h            |  9 +++
+ chrome/browser/process_singleton_desktopos.cc | 80 +++++++++++++++++--
+ 2 files changed, 84 insertions(+), 5 deletions(-)
+
+diff --git a/chrome/browser/process_singleton.h b/chrome/browser/process_singleton.h
+index be9419c176..2152e2c539 100644
+--- a/chrome/browser/process_singleton.h
++++ b/chrome/browser/process_singleton.h
+@@ -23,6 +23,8 @@
+ 
+ #if BUILDFLAG(IS_DESKTOPOS)
+ #include <memory>
++
++#include "base/files/scoped_file.h"
+ #endif
+ 
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
+@@ -216,6 +218,13 @@ class ProcessSingleton {
+   // process_singleton_desktopos.cc.
+   class DesktopOSWatcher;
+   std::unique_ptr<DesktopOSWatcher> watcher_;
++
++  // Locks the profile directory against another browser, which the roster
++  // cannot stop when it runs outside it, and ends this one if another holds
++  // it: PROFILE_IN_USE then, PROCESS_NONE otherwise.
++  NotifyResult LockOrEnd();
++  base::FilePath user_data_dir_;
++  base::ScopedFD lock_;
+ #elif BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
+   // Return true if the given pid is one of our child processes.
+   // Assumes that the current pid is the root of all pids of the current
+diff --git a/chrome/browser/process_singleton_desktopos.cc b/chrome/browser/process_singleton_desktopos.cc
+index baa096729f..5b0f51464a 100644
+--- a/chrome/browser/process_singleton_desktopos.cc
++++ b/chrome/browser/process_singleton_desktopos.cc
+@@ -11,6 +11,19 @@
+ // hands what it was asked to do to the one running and ends, as a second
+ // launch does on other platforms. Each later opening reaches the browser's
+ // main thread as the command line of a second launch.
++//
++// The roster cannot stop a browser that runs outside it: one not installed in
++// /User/Apps, which is no application's instance, or one that could not reach
++// the Open service. A browser that runs, as the instance or on its own, so
++// also holds an exclusive lock on the profile directory's SingletonLock, and
++// ends with PROFILE_IN_USE if another browser holds it.
++
++#include <fcntl.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <unistd.h>
++
++#include <cerrno>
+ 
+ #include "chrome/browser/process_singleton.h"
+ 
+@@ -26,11 +39,14 @@
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
+ #include "base/files/file_util.h"
++#include "base/files/scoped_file.h"
+ #include "base/functional/bind.h"
+ #include "base/logging.h"
+ #include "base/memory/scoped_refptr.h"
++#include "base/posix/eintr_wrapper.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/threading/platform_thread.h"
++#include "chrome/common/chrome_constants.h"
+ 
+ namespace {
+ 
+@@ -77,6 +93,45 @@ base::CommandLine CommandLineFor(const desktop::open::Opening& opening) {
+   return base::CommandLine(argv);
+ }
+ 
++// Locks the profile directory against another browser for as long as this
++// one runs, the system dropping the lock when it ends: `busy` when another
++// holds it. Linux's links of the singleton's names, which a profile used there
++// may hold, are removed first. An invalid descriptor without `busy` is a lock
++// that could not be taken, which leaves the profile as unguarded as it was.
++base::ScopedFD LockProfile(const base::FilePath& user_data_dir, bool& busy) {
++  busy = false;
++  if (!base::CreateDirectory(user_data_dir)) {
++    PLOG(WARNING) << "The profile directory could not be made";
++    return base::ScopedFD();
++  }
++  for (const auto* name :
++       {chrome::kSingletonLockFilename, chrome::kSingletonSocketFilename,
++        chrome::kSingletonCookieFilename}) {
++    base::FilePath linked = user_data_dir.Append(name);
++    struct stat information = {};
++    if (lstat(linked.value().c_str(), &information) == 0 &&
++        S_ISLNK(information.st_mode)) {
++      unlink(linked.value().c_str());
++    }
++  }
++  base::FilePath path = user_data_dir.Append(chrome::kSingletonLockFilename);
++  base::ScopedFD lock(
++      HANDLE_EINTR(open(path.value().c_str(), O_RDWR | O_CREAT | O_CLOEXEC,
++                        0600)));
++  if (!lock.is_valid()) {
++    PLOG(WARNING) << "The profile could not be locked";
++    return lock;
++  }
++  if (HANDLE_EINTR(flock(lock.get(), LOCK_EX | LOCK_NB)) != 0) {
++    busy = (errno == EWOULDBLOCK) || (errno == EAGAIN);
++    if (!busy) {
++      PLOG(WARNING) << "The profile could not be locked";
++    }
++    return base::ScopedFD();
++  }
++  return lock;
++}
++
+ }  // namespace
+ 
+ // Reads the browser's openings on a thread of its own, which runs an executor
+@@ -180,7 +235,8 @@ class ProcessSingleton::DesktopOSWatcher {
+ ProcessSingleton::ProcessSingleton(
+     const base::FilePath& user_data_dir,
+     const NotificationCallback& notification_callback)
+-    : notification_callback_(notification_callback) {}
++    : notification_callback_(notification_callback),
++      user_data_dir_(user_data_dir) {}
+ 
+ ProcessSingleton::~ProcessSingleton() {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+@@ -206,7 +262,7 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessOrCreate() {
+       }
+     }
+     watcher_ = std::make_unique<DesktopOSWatcher>(std::move(started));
+-    return PROCESS_NONE;
++    return LockOrEnd();
+   }
+ 
+   auto claim = desktop::open::claimInstance(OpeningFor(*command_line));
+@@ -215,7 +271,7 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessOrCreate() {
+       return PROCESS_NOTIFIED;
+     }
+     watcher_ = std::make_unique<DesktopOSWatcher>(std::move(claim.openings));
+-    return PROCESS_NONE;
++    return LockOrEnd();
+   }
+ 
+   // A browser that is not the installed bundle, such as one run from where it
+@@ -224,7 +280,21 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessOrCreate() {
+     LOG(WARNING) << "The browser runs without claiming its instance (error "
+                  << static_cast<int>(claim.status) << ").";
+   }
+-  return PROCESS_NONE;
++  return LockOrEnd();
++}
++
++ProcessSingleton::NotifyResult ProcessSingleton::LockOrEnd() {
++  bool busy = false;
++  lock_ = LockProfile(user_data_dir_, busy);
++  if (!busy) {
++    return PROCESS_NONE;
++  }
++  // Giving up the instance's openings, if it holds them, has the Open service
++  // start another browser for the next rather than reach this one.
++  LOG(ERROR) << "Another browser is using the profile in "
++             << user_data_dir_.value() << ", so this one ends.";
++  watcher_.reset();
++  return PROFILE_IN_USE;
+ }
+ 
+ bool ProcessSingleton::Create() {
+@@ -234,7 +304,7 @@ bool ProcessSingleton::Create() {
+     return false;
+   }
+   watcher_ = std::make_unique<DesktopOSWatcher>(std::move(claim.openings));
+-  return true;
++  return LockOrEnd() == PROCESS_NONE;
+ }
+ 
+ void ProcessSingleton::StartWatching() {
