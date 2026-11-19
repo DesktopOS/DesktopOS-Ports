@@ -410,6 +410,12 @@ Linux where it is a Unix:
   Chromium shows no prompt, and opens nothing, for a scheme nothing installed opens. A file or
   folder is given to the program to write where the browser may write it, and to read otherwise.
   When nothing installed opens a file, the browser logs so and shows nothing.
+- **Web pages other programs open** come to the browser: the manifest declares the `http` and
+  `https` schemes, so a web address the Open service opens, such as a Terminal's link or text
+  plumbed with Super+O, opens in a new tab, in the running browser through the
+  [process singleton](#how-it-is-ported) or in one the service starts with the address
+  ([intents](../../DesktopOS/services/open.md#intents)). A person who chose another application
+  for a scheme in `system.opening` keeps that choice.
 - **Crash reports** are the OS's [crash reporter](../../DesktopOS/services/crashreporter.md)'s.
   Chromium installs no handler of its own that prints a stack trace and raises the signal again, so
   the reporter captures each crashed process as it faulted: it logs every thread's frames, and writes
@@ -740,12 +746,9 @@ These come before the rest:
 ### 2. Desktop integration
 
 The clipboard, file dialogs, opening files and links in other programs and crash reports go
-through the OS's services ([how it is ported](#how-it-is-ported)). Opening web pages for other
-programs is port work alone: the URL of an [intent](../../DesktopOS/services/open.md#intents)
-the browser is opened with joins its command line, and a later one reaches the running
-browser through the process singleton, so the browser has only to declare `http` and `https`. The
-rest of what the browser goes without ([limitations](#limitations)) needs the OS first, then the
-Ozone platform:
+through the OS's services, and other programs' web pages open in the browser
+([how it is ported](#how-it-is-ported)). The rest of what the browser goes without
+([limitations](#limitations)) needs the OS first, then the Ozone platform:
 
 - a clipboard that holds more than 32 KiB, for copied images, and tells a program when another
   writes;

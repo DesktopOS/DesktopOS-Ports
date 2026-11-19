@@ -1099,20 +1099,29 @@ class Port:
         self.stage(self.split(tests[0]), libraries=sorted(set(libraries)), files=files)
 
     def application(self) -> dict | None:
-        """The recipe's APPLICATION, the manifest's launcher entries and how many instances run, checked for
-        what the OS's parser would leave the bundle unlisted over and for icons the port's icons.json does not
-        hold. Every recipe declares it, as None for a program the launcher should not list, so a port is not
-        left out by omission."""
+        """The recipe's APPLICATION, the manifest's launcher entries, how many instances run and what it opens,
+        checked for what the OS's parser would leave the bundle unlisted over and for icons the port's icons.json
+        does not hold. Every recipe declares it, as None for a program the launcher should not list, so a port is
+        not left out by omission."""
         if not hasattr(self.recipe, "APPLICATION"):
             fail(f"{self.name}/port.py declares no APPLICATION; see README.md#launcher-entries")
         application = self.recipe.APPLICATION
         if application is None:
             return None
         launch = application.get("launch") if isinstance(application, dict) else None
-        if not set(application) <= {"launch", "instances"} or not isinstance(launch, list) or not launch:
-            fail(f"{self.name}: APPLICATION is {{'launch': [entries]}}, and may say 'instances'")
+        if not set(application) <= {"launch", "instances", "opens"} or not isinstance(launch, list) or not launch:
+            fail(f"{self.name}: APPLICATION is {{'launch': [entries]}}, and may say 'instances' and 'opens'")
         if application.get("instances", "multiple") not in ("single", "multiple"):
             fail(f"{self.name}: APPLICATION's 'instances' is 'single' or 'multiple'")
+        opens = application.get("opens", {})
+        if (
+            not isinstance(opens, dict)
+            or not set(opens) <= {"types", "schemes", "related"}
+            or not all(
+                isinstance(names, list) and all(isinstance(name, str) for name in names) for names in opens.values()
+            )
+        ):
+            fail(f"{self.name}: APPLICATION's 'opens' names lists of 'types', 'schemes' and 'related' extensions")
         icons = self.directory / "icons.json"
         held = set(json.loads(icons.read_text())["icons"]) if icons.is_file() else set()
         names = set()
