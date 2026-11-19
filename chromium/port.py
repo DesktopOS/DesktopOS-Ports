@@ -64,8 +64,11 @@ USES = [
 # sees as the person chooses it.
 FILES = {"/Home/Downloads": "write"}
 
+# One browser runs at a time, which the OS's Open service gives each later opening, as a second launch's command line
+# reaches the running browser on other platforms; opened again with nothing to act on, it opens a new window.
 APPLICATION = {
     "launch": [{"name": "Chromium", "keywords": ["browser", "web", "chrome"], "icon": "chromium"}],
+    "instances": "single",
 }
 
 # What the program reads from its own directory: its resource packs, ICU's data and V8's snapshot. Of the locales,

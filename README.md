@@ -275,7 +275,10 @@ the bundle's own `Icons.icons`. A port gives both:
 
 - `APPLICATION` in `port.py` is that section, such as
   `{"launch": [{"name": "Doom", "keywords": ["game"], "icon": "doom"}]}`. Every recipe
-  declares it; one whose program the launcher should not list declares `None`. Staging
+  declares it; one whose program the launcher should not list declares `None`. It may
+  also say `"instances": "single"`, for a program that runs once, whose running instance
+  the OS's Open service gives each later opening
+  ([open.md](../DesktopOS/services/open.md#single-instances)). Staging
   fails when it is missing, malformed, or names an icon `icons.json` does not hold. The
   OS's parser is stricter (lengths, counts, control characters), and a bundle it rejects
   still runs but is not listed, with the reason in the log.

@@ -1,0 +1,382 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 18 Nov 2026 20:32:46 -0500
+Subject: [PATCH 85/86] Keep the browser single through DesktopOS's Open
+ service
+
+DesktopOS keeps a roster of running single-instance applications in
+its Open service. The browser declares one, and
+process_singleton_desktopos.cc stands in for the POSIX singleton's
+socket in /tmp and links in the profile, which a browser opened with a
+private /tmp and one run with the shared /tmp could not both reach.
+
+Opened by the Open service, the browser takes the channel its openings
+arrive on as a startup handle, and the URL and files of the first join
+its command line. Started any other way, it claims the instance, or
+gives its switches, URLs and files to the running browser and ends with
+PROCESS_NOTIFIED. A thread of its own reads later openings and posts
+each to the main thread as a second launch's command line. The POSIX
+singleton and its unit test are no longer built for DesktopOS.
+---
+ chrome/browser/BUILD.gn                       |  10 +-
+ chrome/browser/process_singleton.h            |  18 +-
+ chrome/browser/process_singleton_desktopos.cc | 251 ++++++++++++++++++
+ 3 files changed, 273 insertions(+), 6 deletions(-)
+ create mode 100644 chrome/browser/process_singleton_desktopos.cc
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index ffd09443b7..415eb30571 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1744,6 +1744,7 @@ source_set("core") {
+       "icon_loader_desktopos.cc",
+       "memory_details_desktopos.cc",
+       "platform_util_desktopos.cc",
++      "process_singleton_desktopos.cc",
+       "shell_integration_desktopos.cc",
+     ]
+     deps += [
+@@ -1752,7 +1753,8 @@ source_set("core") {
+     ]
+ 
+     # The Open service's library, which opens files, folders and URLs in other
+-    # programs, and the OS libraries under it, from the SDK.
++    # programs and keeps the browser its application's single instance, and
++    # the OS libraries under it, from the SDK.
+     libs = [
+       "open",
+       "base-cpp",
+@@ -2758,7 +2760,9 @@ source_set("browser") {
+       }
+     }
+ 
+-    if (!is_win) {
++    # DesktopOS keeps the browser single through the OS's Open service
++    # (process_singleton_desktopos.cc).
++    if (!is_win && !is_desktopos) {
+       deps += [ ":process_singleton_posix" ]
+     }
+   }
+@@ -4275,7 +4279,7 @@ source_set("core_unit_tests") {
+     }
+   }
+ 
+-  if (is_posix && !is_android) {
++  if (is_posix && !is_android && !is_desktopos) {
+     sources += [ "process_singleton_posix_unittest.cc" ]
+   }
+ 
+diff --git a/chrome/browser/process_singleton.h b/chrome/browser/process_singleton.h
+index 6f081c26ca..be9419c176 100644
+--- a/chrome/browser/process_singleton.h
++++ b/chrome/browser/process_singleton.h
+@@ -21,6 +21,10 @@
+ #include "base/memory/scoped_refptr.h"
+ #include "base/process/process.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include <memory>
++#endif
++
+ #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
+ #include "base/files/scoped_temp_dir.h"
+ #endif
+@@ -43,7 +47,9 @@ class CommandLine;
+ //
+ // Implementation notes:
+ // - the Windows implementation uses an invisible global message window;
+-// - the Linux implementation uses a Unix domain socket in the user data dir.
++// - the Linux implementation uses a Unix domain socket in the user data dir;
++// - the DesktopOS implementation uses the roster of single instances the OS's
++//   Open service keeps.
+ 
+ class ProcessSingleton {
+  public:
+@@ -135,7 +141,7 @@ class ProcessSingleton {
+   // Clear any lock state during shutdown.
+   void Cleanup();
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   static void DisablePromptForTesting();
+   static void SkipIsChromeProcessCheckForTesting(bool skip);
+   static void SetUserOptedUnlockInUseProfileForTesting(bool set_unlock);
+@@ -166,7 +172,7 @@ class ProcessSingleton {
+   // On Windows, Create() has to be called before this.
+   NotifyResult NotifyOtherProcess();
+ 
+-#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
++#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_DESKTOPOS)
+   // Exposed for testing.  We use a timeout on Linux, and in tests we want
+   // this timeout to be short.
+   NotifyResult NotifyOtherProcessWithTimeout(
+@@ -204,6 +210,12 @@ class ProcessSingleton {
+ 
+   base::FilePath user_data_dir_;
+   ShouldKillRemoteProcessCallback should_kill_remote_process_callback_;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // Reads the openings the OS's Open service gives the browser as its
++  // application's single instance, once watching starts. See
++  // process_singleton_desktopos.cc.
++  class DesktopOSWatcher;
++  std::unique_ptr<DesktopOSWatcher> watcher_;
+ #elif BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID)
+   // Return true if the given pid is one of our child processes.
+   // Assumes that the current pid is the root of all pids of the current
+diff --git a/chrome/browser/process_singleton_desktopos.cc b/chrome/browser/process_singleton_desktopos.cc
+new file mode 100644
+index 0000000000..baa096729f
+--- /dev/null
++++ b/chrome/browser/process_singleton_desktopos.cc
+@@ -0,0 +1,251 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// On DesktopOS the browser is its application's single instance, which the
++// OS's Open service keeps the roster of (the OS checkout's
++// services/open.md#single-instances), in place of Linux's socket in /tmp and
++// links in the profile. Opened by the Open service, the browser is started
++// only when none is running, and given the channel its later openings arrive
++// on. Started any other way, as from a shell, it claims the instance, or
++// hands what it was asked to do to the one running and ends, as a second
++// launch does on other platforms. Each later opening reaches the browser's
++// main thread as the command line of a second launch.
++
++#include "chrome/browser/process_singleton.h"
++
++#include <base/channel.h>
++#include <base/executor.h>
++#include <base/process.h>
++#include <open/instance.h>
++
++#include <string>
++#include <thread>
++#include <utility>
++
++#include "base/command_line.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/threading/platform_thread.h"
++
++namespace {
++
++using desktop::SystemCallError;
++
++// What this launch asks of the browser, as an opening: an argument naming a
++// file or folder it sees becomes a file of the intent, by its absolute path,
++// which the Open service gives the running browser to read; switches and
++// anything else, such as URLs, are passed as they are.
++desktop::open::Opening OpeningFor(const base::CommandLine& command_line) {
++  desktop::open::Opening opening;
++  base::FilePath current;
++  base::GetCurrentDirectory(&current);
++  const auto& argv = command_line.argv();
++  for (size_t index = 1; index < argv.size(); ++index) {
++    const std::string& argument = argv[index];
++    if (!argument.empty() && argument.front() != '-' &&
++        opening.intent.files.size() < desktop::open::Intent::kMaximumFiles) {
++      base::FilePath path(argument);
++      base::FilePath absolute = base::MakeAbsoluteFilePath(
++          path.IsAbsolute() ? path : current.Append(path));
++      if (!absolute.empty()) {
++        opening.intent.files.push_back({.path = absolute.value()});
++        continue;
++      }
++    }
++    opening.arguments.push_back(argument);
++  }
++  return opening;
++}
++
++// The command line of a second launch that an opening stands for: the
++// program, the opening's arguments, then its URL and files.
++base::CommandLine CommandLineFor(const desktop::open::Opening& opening) {
++  base::CommandLine::StringVector argv = {
++      base::CommandLine::ForCurrentProcess()->GetProgram().value()};
++  argv.insert(argv.end(), opening.arguments.begin(), opening.arguments.end());
++  if (!opening.intent.url.empty()) {
++    argv.push_back(opening.intent.url);
++  }
++  for (const auto& file : opening.intent.files) {
++    argv.push_back(file.path);
++  }
++  return base::CommandLine(argv);
++}
++
++}  // namespace
++
++// Reads the browser's openings on a thread of its own, which runs an executor
++// for the wait, and posts each to the main thread as a second launch's command
++// line. Files are given by absolute path, so the directory given with it is
++// the root.
++class ProcessSingleton::DesktopOSWatcher {
++ public:
++  explicit DesktopOSWatcher(desktop::base::Channel openings)
++      : openings_(std::move(openings)) {}
++
++  DesktopOSWatcher(const DesktopOSWatcher&) = delete;
++  DesktopOSWatcher& operator=(const DesktopOSWatcher&) = delete;
++
++  ~DesktopOSWatcher() { Stop(); }
++
++  void Start(NotificationCallback callback,
++             scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
++    CHECK(executor_.valid());
++    executor_.spawn(Follow(this, std::move(callback), std::move(task_runner)));
++    thread_ = std::thread([this] {
++      base::PlatformThread::SetName("DesktopOSOpenings");
++      executor_.run();
++    });
++  }
++
++  // Closes the openings, so the Open service starts another browser for the
++  // next, and ends the thread.
++  void Stop() {
++    if (!thread_.joinable()) {
++      return;
++    }
++    executor_.post([this] {
++      stopped_ = true;
++      openings_ = desktop::base::Channel();
++      executor_.stop();
++    });
++    thread_.join();
++    executor_.drain();
++  }
++
++ private:
++  static desktop::base::Task Follow(
++      DesktopOSWatcher* watcher,
++      NotificationCallback callback,
++      scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
++    while (!watcher->stopped_) {
++      auto status = SystemCallError::kSuccess;
++      while (auto opening =
++                 desktop::open::readOpening(watcher->openings_, status)) {
++        task_runner->PostTask(
++            FROM_HERE,
++            base::BindOnce(
++                [](NotificationCallback callback,
++                   base::CommandLine command_line) {
++                  // False while the browser shuts down, when the opening is
++                  // lost, as one is that reaches an instance as it ends.
++                  if (!callback.Run(std::move(command_line),
++                                    base::FilePath("/"))) {
++                    LOG(WARNING) << "An opening reached the browser as it "
++                                    "shut down, and was dropped.";
++                  }
++                },
++                callback, CommandLineFor(*opening)));
++      }
++      if (watcher->stopped_) {
++        co_return;
++      }
++      if (status == SystemCallError::kNotReady) {
++        if (co_await desktop::base::Awaitable(watcher->executor_,
++                                              watcher->openings_.handle()) !=
++            SystemCallError::kSuccess) {
++          co_return;
++        }
++        continue;
++      }
++      if (status != SystemCallError::kPeerClosed) {
++        LOG(ERROR) << "The browser's openings could not be read (error "
++                   << static_cast<int>(status) << ").";
++        co_return;
++      }
++      // The Open service started again: the browser claims its instance
++      // again, without handing anything over.
++      auto claim = desktop::open::claimInstance({}, /*rejoin=*/true);
++      if (claim.status != SystemCallError::kSuccess || claim.delivered) {
++        LOG(WARNING) << "The browser could not claim its instance again after "
++                        "the Open service started again (error "
++                     << static_cast<int>(claim.status) << ").";
++        co_return;
++      }
++      watcher->openings_ = std::move(claim.openings);
++    }
++  }
++
++  desktop::base::Executor executor_;
++  desktop::base::Channel openings_;
++  bool stopped_ = false;
++  std::thread thread_;
++};
++
++ProcessSingleton::ProcessSingleton(
++    const base::FilePath& user_data_dir,
++    const NotificationCallback& notification_callback)
++    : notification_callback_(notification_callback) {}
++
++ProcessSingleton::~ProcessSingleton() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++}
++
++ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessOrCreate() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto* command_line = base::CommandLine::ForCurrentProcess();
++
++  // Opened by the Open service, which starts the browser only while none
++  // runs: the URL and files of the opening it was started with are the rest
++  // of its command line.
++  desktop::base::Channel started(desktop::ChannelHandle(static_cast<uint64_t>(
++      desktop::base::takeStartupHandle(desktop::base::kIntentStartupHandle))));
++  if (started.valid()) {
++    auto status = SystemCallError::kSuccess;
++    if (auto opening = desktop::open::readOpening(started, status)) {
++      if (!opening->intent.url.empty()) {
++        command_line->AppendArg(opening->intent.url);
++      }
++      for (const auto& file : opening->intent.files) {
++        command_line->AppendArgPath(base::FilePath(file.path));
++      }
++    }
++    watcher_ = std::make_unique<DesktopOSWatcher>(std::move(started));
++    return PROCESS_NONE;
++  }
++
++  auto claim = desktop::open::claimInstance(OpeningFor(*command_line));
++  if (claim.status == SystemCallError::kSuccess) {
++    if (claim.delivered) {
++      return PROCESS_NOTIFIED;
++    }
++    watcher_ = std::make_unique<DesktopOSWatcher>(std::move(claim.openings));
++    return PROCESS_NONE;
++  }
++
++  // A browser that is not the installed bundle, such as one run from where it
++  // was built, is no application's instance, and runs on its own.
++  if (claim.status != SystemCallError::kInvalid) {
++    LOG(WARNING) << "The browser runs without claiming its instance (error "
++                 << static_cast<int>(claim.status) << ").";
++  }
++  return PROCESS_NONE;
++}
++
++bool ProcessSingleton::Create() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  auto claim = desktop::open::claimInstance({}, /*rejoin=*/true);
++  if (claim.status != SystemCallError::kSuccess || claim.delivered) {
++    return false;
++  }
++  watcher_ = std::make_unique<DesktopOSWatcher>(std::move(claim.openings));
++  return true;
++}
++
++void ProcessSingleton::StartWatching() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  if (watcher_) {
++    watcher_->Start(notification_callback_,
++                    base::SingleThreadTaskRunner::GetCurrentDefault());
++  }
++}
++
++void ProcessSingleton::Cleanup() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  watcher_.reset();
++}

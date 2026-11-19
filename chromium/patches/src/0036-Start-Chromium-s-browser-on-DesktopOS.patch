@@ -1,12 +1,10 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Tue, 27 Oct 2026 13:47:58 -0400
-Subject: [PATCH 36/84] Start Chromium's browser on DesktopOS
+Subject: [PATCH 36/86] Start Chromium's browser on DesktopOS
 
 What running //chrome:chrome in the OS found:
 
-- The process singleton's socket directory cannot be checked for mode
-  700: DesktopOS has no owners or permission bits.
 - Viz runs in the browser process with the GPU off, since only that
   process reaches the compositor's windows.
 - The enterprise shortcuts and enterprise sign-in prefs are registered,
@@ -20,11 +18,10 @@ What running //chrome:chrome in the OS found:
  chrome/browser/global_features.cc                  | 13 ++++++++++---
  chrome/browser/global_features.h                   |  8 ++++++--
  chrome/browser/prefs/browser_prefs.cc              | 12 +++++++++---
- chrome/browser/process_singleton_posix.cc          |  3 +++
  chrome/browser/ui/views/chrome_views_delegate.h    |  4 +++-
  .../ui/views/chrome_views_delegate_desktopos.cc    |  6 ++++++
  .../frame/browser_frame_view_factory_views.cc      |  3 ++-
- 8 files changed, 53 insertions(+), 10 deletions(-)
+ 7 files changed, 50 insertions(+), 10 deletions(-)
 
 diff --git a/chrome/app/chrome_main_delegate.cc b/chrome/app/chrome_main_delegate.cc
 index 0a6518f4da..b33e8c63f6 100644
@@ -156,25 +153,6 @@ index 35b02686a1..9ecbdc9811 100644
    enterprise_signin::RegisterProfilePrefs(registry);
  #endif
  
-diff --git a/chrome/browser/process_singleton_posix.cc b/chrome/browser/process_singleton_posix.cc
-index 9a83a1d2d2..9b474be2d7 100644
---- a/chrome/browser/process_singleton_posix.cc
-+++ b/chrome/browser/process_singleton_posix.cc
-@@ -1047,11 +1047,14 @@ bool ProcessSingleton::Create() {
-     return false;
-   }
- 
-+#if !BUILDFLAG(IS_DESKTOPOS)
-   // Check that the directory was created with the correct permissions.
-+  // DesktopOS has no owners or permission bits to check.
-   int dir_mode = 0;
-   CHECK(base::GetPosixFilePermissions(socket_dir_.GetPath(), &dir_mode) &&
-         dir_mode == base::FILE_PERMISSION_USER_MASK)
-       << "Temp directory mode is not 700: " << std::oct << dir_mode;
-+#endif  // !BUILDFLAG(IS_DESKTOPOS)
- 
-   // Try to create the socket before creating the symlink, as SetupSocket may
-   // fail on a CHECK if the |socket_target_path| is too long, and this avoids
 diff --git a/chrome/browser/ui/views/chrome_views_delegate.h b/chrome/browser/ui/views/chrome_views_delegate.h
 index c695c48d0c..6d22f6793c 100644
 --- a/chrome/browser/ui/views/chrome_views_delegate.h

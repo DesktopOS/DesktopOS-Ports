@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 18 Nov 2026 20:38:46 -0500
+Subject: [PATCH 86/86] Bring a DesktopOS window forward when the browser
+ activates it
+
+The browser activates the window a page from another program opens in.
+DesktopOS's compositor now lets a program bring one of its windows
+forward just after a person opened it again, through the Open service,
+and refuses it otherwise, so the Ozone window asks it to
+(Window.activate) rather than doing nothing.
+---
+ ui/ozone/platform/desktopos/desktopos_connection.cc | 13 +++++++++++++
+ ui/ozone/platform/desktopos/desktopos_connection.h  |  4 ++++
+ ui/ozone/platform/desktopos/desktopos_window.cc     |  7 ++++++-
+ 3 files changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 5a069780ba..938c5bdca5 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -277,6 +277,19 @@ void DesktopOSWindowConnection::SetTitle(std::string title) {
+       }(this, std::move(title)));
+ }
+ 
++void DesktopOSWindowConnection::Activate() {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self) -> desktop::base::Task {
++        // A refusal is the usual answer, outside an opening.
++        (void)co_await self->window_.activate();
++        --self->running_;
++      }(this));
++}
++
+ void DesktopOSWindowConnection::SetFullscreen(
+     bool fullscreen,
+     base::OnceCallback<void(std::optional<bool>)> done) {
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index d20fb079a5..bd34e15bb1 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -145,6 +145,10 @@ class DesktopOSWindowConnection {
+   // whether it is fullscreen afterwards, or nothing if the compositor refused.
+   void SetFullscreen(bool fullscreen,
+                      base::OnceCallback<void(std::optional<bool>)> done);
++  // Asks to bring the window forward with focus, which the compositor allows
++  // only just after a person has opened the browser again (the OS checkout's
++  // services/windows.md, Activation), and otherwise refuses.
++  void Activate();
+   // A cursor by name in the Cursors icon set; empty is the arrow.
+   void SetCursor(std::string name);
+   // A cursor picture: premultiplied 0xAARRGGBB pixels, rows packed.
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 7aed386757..ce503e8b00 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -1508,7 +1508,12 @@ void DesktopOSWindow::SetState(PlatformWindowState state) {
+   delegate_->OnWindowStateChanged(previous, state_);
+ }
+ 
+-void DesktopOSWindow::Activate() {}
++// Brings the window forward, as the browser does with the window an opening's
++// page is shown in; the compositor allows it only then.
++void DesktopOSWindow::Activate() {
++  WithConnection(
++      [](DesktopOSWindowConnection& connection) { connection.Activate(); });
++}
+ 
+ void DesktopOSWindow::Deactivate() {}
+ 

@@ -554,9 +554,22 @@ Linux where it is a Unix:
   the store.
 - **Notifications** are shown by the browser's own message center: DesktopOS has no notification
   service for a program to post to.
-- **The process singleton** is Linux's, a local socket in `/tmp` and links in the profile, without
-  its check that the socket's directory is the user's alone: DesktopOS has no owners or permission
-  bits ([the C library](../../DesktopOS/library/README.md)).
+- **The process singleton** is the OS's: the browser declares a
+  [single instance](../../DesktopOS/services/open.md#single-instances), and its own
+  `process_singleton_desktopos.cc` stands in for Linux's socket in `/tmp` and links in the profile:
+  a browser opened from the launcher sees a private `/tmp` and one run from a Terminal the shared
+  one, so no socket there reaches both. Opened by the Open service, the browser is started only when
+  none runs, and the URL and files of the opening it was started with join its command line. Run
+  any other way, it claims the instance as it starts, before the browser's threads exist, or hands
+  what it was asked to the running browser and ends with `PROCESS_NOTIFIED`: its switches and URLs
+  as the opening's arguments, and arguments naming files it sees as the opening's files, which the
+  Open service gives the running browser to read. A thread of its own reads the running browser's
+  later openings and posts each to the main thread as a second launch's command line, so one with
+  nothing to act on, as the launcher's Chromium row sends, opens a new window, and a page opened in a
+  window the browser has brings that window forward
+  ([activation](../../DesktopOS/services/windows.md#activation)), which the compositor allows just
+  after an opening and refuses otherwise. An opening arriving as the browser shuts down is dropped. A browser that is not the installed bundle claims nothing
+  and runs on its own.
 
 `//chrome` chooses desktop behavior through lists of platforms that name Windows, macOS and Linux;
 DesktopOS joins those lists where it shares the behavior, such as the browser window, the tab
@@ -727,12 +740,12 @@ These come before the rest:
 ### 2. Desktop integration
 
 The clipboard, file dialogs, opening files and links in other programs and crash reports go
-through the OS's services ([how it is ported](#how-it-is-ported)). Taking an intent is
-port work alone: the browser would declare `http` and `https` and take the URL it is opened with
-([intents](../../DesktopOS/services/open.md#intents)), and a later one would reach the running
-browser through the process singleton, so other programs open web pages in it. The rest of what
-the browser goes without ([limitations](#limitations)) needs the OS
-first, then the Ozone platform:
+through the OS's services ([how it is ported](#how-it-is-ported)). Opening web pages for other
+programs is port work alone: the URL of an [intent](../../DesktopOS/services/open.md#intents)
+the browser is opened with joins its command line, and a later one reaches the running
+browser through the process singleton, so the browser has only to declare `http` and `https`. The
+rest of what the browser goes without ([limitations](#limitations)) needs the OS first, then the
+Ozone platform:
 
 - a clipboard that holds more than 32 KiB, for copied images, and tells a program when another
   writes;
