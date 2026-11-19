@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 14:10:12 -0500
-Subject: [PATCH 62/88] Give DesktopOS the extension features that Linux has
+Subject: [PATCH 62/89] Give DesktopOS the extension features that Linux has
 
 Feature::GetCurrentPlatform() had no case for DesktopOS and answered
 UNSPECIFIED_PLATFORM, so every extension API feature limited to a list

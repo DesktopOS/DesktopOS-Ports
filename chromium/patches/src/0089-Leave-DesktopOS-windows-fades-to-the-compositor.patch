@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 19 Nov 2026 11:43:01 -0500
+Subject: [PATCH 89/89] Leave DesktopOS windows' fades to the compositor
+
+Aura's VisibilityController faded each translucent widget's content in
+and out over 150 ms, menus among them, while the DesktopOS compositor
+fades every menu and window over 120 ms itself and casts its shadow. The
+two fades multiplied, and the compositor's shadow showed through the
+half-drawn menu as a gray box darker than the menu or what was beneath
+it. How smooth the result was also depended on Viz presenting every
+frame of its own fade on time.
+
+DesktopWindowTreeHostPlatform no longer has DesktopNativeWidgetAura
+make a VisibilityController on DesktopOS, so a widget is shown and
+hidden at once and the compositor alone animates it.
+---
+ .../desktop_aura/desktop_window_tree_host_platform.cc      | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index af0e76432c..9bd59abf0b 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -928,7 +928,14 @@ bool DesktopWindowTreeHostPlatform::ShouldUseDesktopNativeCursorManager()
+ }
+ 
+ bool DesktopWindowTreeHostPlatform::ShouldCreateVisibilityController() const {
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The DesktopOS compositor fades menus and windows in and out itself, and
++  // casts their shadows. Fading a translucent window's content here as well
++  // would square the fade and show the shadow through the half-drawn window.
++  return false;
++#else
+   return true;
++#endif
+ }
+ 
+ void DesktopWindowTreeHostPlatform::UpdateWindowShapeIfNeeded(

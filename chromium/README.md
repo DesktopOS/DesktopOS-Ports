@@ -251,7 +251,10 @@ Linux where it is a Unix:
   its submenu open reaches the menu, which closes the submenu itself. A menu's first window holds
   Chromium's capture for the whole menu, so a popup's motion, buttons and scrolling go to the popup
   of its chain that has capture, as a pointer grab sends them on other platforms. A window Chromium
-  asks to be translucent, such as a menu with rounded corners, is.
+  asks to be translucent, such as a menu with rounded corners, is. The compositor fades windows and
+  popups in and out ([GPU desktop effects](../../DesktopOS/services/windows.md#gpu-desktop-effects)),
+  so Aura makes no visibility controller of its own on DesktopOS (`0089`), which elsewhere fades a
+  translucent widget's content, menus among them, as it is shown and hidden.
 - **Extension features.** Chromium's own pages reach the browser through private extension APIs,
   several of which are limited to a list of platforms. DesktopOS counts as Linux for those lists.
 - **Drawing** is by Viz in the GPU process. The browser process opens every compositor window and

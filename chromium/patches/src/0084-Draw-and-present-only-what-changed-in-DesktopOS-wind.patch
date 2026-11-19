@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 18 Nov 2026 12:14:51 -0500
-Subject: [PATCH 84/88] Draw and present only what changed in DesktopOS windows
+Subject: [PATCH 84/89] Draw and present only what changed in DesktopOS windows
  on the GPU
 
 Viz composited each DesktopOS window drawn on the GPU in full every

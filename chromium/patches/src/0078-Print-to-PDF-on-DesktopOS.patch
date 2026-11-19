@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 12 Nov 2026 12:44:52 -0500
-Subject: [PATCH 78/88] Print to PDF on DesktopOS
+Subject: [PATCH 78/89] Print to PDF on DesktopOS
 
 DesktopOS has no printers and no system print dialog, so print preview
 offers Save as PDF alone, and its Manage button does nothing. The print
