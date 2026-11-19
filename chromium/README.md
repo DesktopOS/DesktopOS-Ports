@@ -431,6 +431,12 @@ Linux where it is a Unix:
   [process singleton](#how-it-is-ported) or in one the service starts with the address
   ([intents](../../DesktopOS/services/open.md#intents)). A person who chose another application
   for a scheme in `system.opening` keeps that choice.
+- **Files other programs open** come to the browser the same way, each in a new tab: the manifest
+  declares web pages, PDFs, pictures, and the sound and video formats the browser plays (MP4 and
+  QuickTime, WebM, Ogg, MP3, AAC, FLAC and WAVE), each format by name where the browser shows only
+  some of its family, since a file it cannot show it would download. A system program declaring the
+  same type comes before the browser ([choosing an application](../../DesktopOS/services/open.md#choosing-an-application)),
+  and so does whatever a person chose for it.
 - **Crash reports** are the OS's [crash reporter](../../DesktopOS/services/crashreporter.md)'s.
   Chromium installs no handler of its own that prints a stack trace and raises the signal again, so
   the reporter captures each crashed process as it faulted: it logs every thread's frames, and writes

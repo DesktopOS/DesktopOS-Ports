@@ -66,11 +66,30 @@ FILES = {"/Home/Downloads": "write"}
 
 # One browser runs at a time, which the OS's Open service gives each later opening, as a second launch's command line
 # reaches the running browser on other platforms; opened again with nothing to act on, it opens a new window. Web
-# addresses other programs open, such as a Terminal's links, open in it.
+# addresses other programs open, such as a Terminal's links, open in it, and so do the files it shows itself: web
+# pages, PDFs, pictures, and the sound and video its media pipeline plays. Each type is named rather than its family
+# where the browser shows only some of the family, since a file it cannot show it would download.
 APPLICATION = {
     "launch": [{"name": "Chromium", "keywords": ["browser", "web", "chrome"], "icon": "chromium"}],
     "instances": "single",
-    "opens": {"schemes": ["http", "https"]},
+    "opens": {
+        "schemes": ["http", "https"],
+        "types": [
+            "text/html",
+            "application/pdf",
+            "image/*",
+            "audio/mpeg",
+            "audio/mp4",
+            "audio/aac",
+            "audio/ogg",
+            "audio/flac",
+            "audio/wav",
+            "audio/webm",
+            "video/mp4",
+            "video/quicktime",
+            "video/webm",
+        ],
+    },
 }
 
 # What the program reads from its own directory: its resource packs, ICU's data and V8's snapshot. Of the locales,
