@@ -66,9 +66,10 @@ FILES = {"/Home/Downloads": "write"}
 
 # One browser runs at a time, which the OS's Open service gives each later opening, as a second launch's command line
 # reaches the running browser on other platforms; opened again with nothing to act on, it opens a new window. Web
-# addresses other programs open, such as a Terminal's links, open in it, and so do the files it shows itself: web
-# pages, PDFs, pictures, and the sound and video its media pipeline plays. Each type is named rather than its family
-# where the browser shows only some of the family, since a file it cannot show it would download.
+# addresses other programs open, such as a Terminal's links, open in it, and so do web pages. It declares the other
+# files it shows itself too, PDFs, pictures, and the sound and video its media pipeline plays, so a person can open
+# them in it, though the OS's Viewer, which declares most of them, comes first. Each type is named rather than its
+# family where the browser shows only some of the family, since a file it cannot show it would download.
 APPLICATION = {
     "launch": [{"name": "Chromium", "keywords": ["browser", "web", "chrome"], "icon": "chromium"}],
     "instances": "single",
