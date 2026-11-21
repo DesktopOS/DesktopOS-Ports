@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 12 Nov 2026 10:47:08 -0500
-Subject: [PATCH 76/90] List no USB devices on DesktopOS
+Subject: [PATCH 76/91] List no USB devices on DesktopOS
 
 DesktopOS had no USB service, so UsbService::Create returned null, the
 device manager dropped every connection to it, and the browser's

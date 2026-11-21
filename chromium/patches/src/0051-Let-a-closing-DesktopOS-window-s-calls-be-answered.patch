@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 12:47:22 -0500
-Subject: [PATCH 51/90] Let a closing DesktopOS window's calls be answered
+Subject: [PATCH 51/91] Let a closing DesktopOS window's calls be answered
 
 The executor runs every ready coroutine before it waits on its port for
 answers, so a closing window that only yielded while its calls ended

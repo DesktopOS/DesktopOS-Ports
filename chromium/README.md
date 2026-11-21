@@ -214,15 +214,16 @@ handle.
 Above base and Mojo, the content layer and `//chrome` follow Fuchsia where DesktopOS is like it and
 Linux where it is a Unix:
 
-- **Windows.** The Ozone platform opens a compositor window for each platform window. One thread
-  per process runs the OS's coroutine executor, which owns those windows; Chromium's threads post
-  work to it, and it posts configuration, input and closing back to the UI thread. A top-level
-  window opens tiled. The window's logical size and scale give its bounds in pixels, and the
-  screen is the window's, since the window protocol cannot be asked about the output. Views runs
-  over desktop Aura and `DesktopWindowTreeHostPlatform`, as on Fuchsia. A browser window is an
-  ordinary window of the Ozone platform, in a frame the compositor draws with the title, the
-  icon and the buttons. The browser draws the tab strip and toolbar inside it, with no caption
-  buttons or frame edge of its own, and has no system menu. Fullscreen is the compositor's
+- **Windows.** The Ozone platform opens a compositor window for each platform window. One thread per
+  process runs the OS's coroutine executor, which owns those windows; Chromium's threads post work
+  to it, and it posts configuration, input and closing back to the UI thread. A top-level window
+  opens tiled the first time Chromium shows it, and stays on the screen if Chromium hides it, since
+  the compositor has no hidden tiled windows. The window's logical size and scale give its bounds in
+  pixels, and the screen is the window's, since the window protocol cannot be asked about the
+  output. Views runs over desktop Aura and `DesktopWindowTreeHostPlatform`, as on Fuchsia. A browser
+  window is an ordinary window of the Ozone platform, in a frame the compositor draws with the
+  title, the icon and the buttons. The browser draws the tab strip and toolbar inside it, with no
+  caption buttons or frame edge of its own, and has no system menu. Fullscreen is the compositor's
   ([fullscreen](../../DesktopOS/services/windows.md#layout-and-decorations)): Chromium's request
   changes the platform window's state at once, as Views expects, and asks the compositor, whose
   answer and then configuration decide from there. The browser's window host follows a change the
@@ -231,8 +232,8 @@ Linux where it is a Unix:
   the browser's last window closed fullscreen, is in the browser's fullscreen. A window the
   compositor takes off screen, as a tab of a stack behind another or in a hidden workspace
   ([input](../../DesktopOS/services/windows.md#input)), reports itself occluded until it is shown,
-  so its pages are hidden as a background tab's are and stop drawing; Aura applies a window's
-  hidden state to its pages only on ChromeOS.
+  so its pages are hidden as a background tab's are and stop drawing; Aura applies a window's hidden
+  state to its pages only on ChromeOS.
 - **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the window
   that owns it: the tiled window, or for a submenu, or a menu or tooltip of a bubble, the popup it
   belongs to ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups)). It is open
@@ -404,6 +405,22 @@ Linux where it is a Unix:
   which is all a page sees of a drag over it anyway. The drop reads the items, and a patch to
   `WebContentsViewAura` has the page dropped on given those in place of what entering prepared from
   the stand-ins.
+- **Dragging tabs** out of the strip is a drag through the compositor that carries a window
+  ([carrying a window](../../DesktopOS/services/windows.md#carrying-a-window)), Chromium's way of
+  dragging tabs where a window cannot move itself, as on Wayland without a window drag protocol: the
+  platform window says it cannot (`IsClientControlledWindowMovementSupported`). Dragged out of the
+  strip, the tabs move to a new browser window, not yet shown, and the drag starts from the window
+  holding the press, with the tab's picture for its icon when Chromium has drawn it by then. The
+  screen's window at a point is the browser window the pointer or the drag is over
+  (`DesktopOSScreen`), so over another browser window's tab strip, which takes the drag, the tabs
+  join that strip and follow the pointer along it, and dragged off it they go back into a new
+  window. While no window takes the drag, the compositor shows where a window would go, and released
+  there, the window holding the tabs goes there as it is shown: the new window opens there, or one
+  whose every tab was dragged moves there. A window whose every tab is dragged stays where it was
+  during the drag (`0091`), as one dragged by its caption does, where Chromium elsewhere hides it.
+  Released on a tab strip, the tabs stay in it. Released where no window can go, such as over the
+  panel, or ended by Escape, which the compositor keeps from the browser during a drag, the drag
+  ends with nothing done, which `0091` has the tab drag take as canceled: the tabs go back.
 - **File dialogs** are the OS's own, which its Open service draws in a dialog of the browser's
   window, the powerbox ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)), asked for through a
   `DesktopOSExtension` of the window's platform window. The file the person chooses is added to what
@@ -674,20 +691,19 @@ than the SDK's release has.
 - **Drag and drop** shares at most 32 KiB, in at most 8 formats, with other programs, as the
   clipboard does: an image dragged out of a page carries its link and not its pixels. A file
   dropped from another program is added to nothing the browser sees, so one outside what it may
-  read, such as a file from Files dropped on a page's upload, is named but cannot be read. Dragging
-  a tab out of the strip is not a drag of data and does not tear it off. The drag image is the one
-  the drag starts with; Chromium changing it during the drag changes nothing.
+  read, such as a file from Files dropped on a page's upload, is named but cannot be read. The drag
+  image is the one the drag starts with; Chromium changing it during the drag changes nothing, so a
+  tab dragged out of the strip before Chromium has drawn its picture has no icon.
 - **The clipboard** shares at most 32 KiB, in at most 8 formats, with other programs: a larger copy,
   such as most images, pastes only within the browser ([clipboard](#how-it-is-ported)). Chromium
   hears that another program changed it only when a browser window next takes the focus.
-- **File dialogs** choose one file and no folder: a page's folder upload and the settings page's
-  downloads folder are canceled at once. The browser is given only the file chosen, so what writes
-  beside it fails: a link saved outside the downloads folder ("Save link as…"), which Chromium
-  writes as a `.crdownload` file beside it first, fails as "Insufficient permissions". A page saved
-  complete there writes its HTML; its folder of resources beside it was not tried and is expected
-  to fail the same way. Tokens the Open service gives for a chosen file are not kept, so the file
-  is the browser's only until it ends: the next run's downloads list shows a page saved that way as
-  "Deleted", and a page's file handle does not last to the next run.
+- **File dialogs** choose one file or one folder. Of where a chosen file is, the browser is given
+  only the file, so what writes beside it fails: a link saved outside the downloads folder ("Save link as…"), which
+  Chromium writes as a `.crdownload` file beside it first, fails as "Insufficient permissions". A
+  page saved complete there writes its HTML; its folder of resources beside it was not tried and is
+  expected to fail the same way. Tokens the Open service gives for a chosen file are not kept, so
+  the file is the browser's only until it ends: the next run's downloads list shows a page saved
+  that way as "Deleted", and a page's file handle does not last to the next run.
 - **Popups.** A window has one menu, list or bubble open at a time, and one tooltip besides, so a
   second bubble of the browser window closes the first. Chromium places menus within the window,
   which it takes for the screen, and the compositor holds them within the screen, so a menu taller

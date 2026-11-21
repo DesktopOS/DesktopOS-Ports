@@ -1,0 +1,766 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 21 Nov 2026 18:32:25 -0500
+Subject: [PATCH 91/91] Drag tabs out into DesktopOS windows or into others
+
+A DesktopOS window cannot move itself, so its platform window says so,
+and Chromium drags tabs out of the strip as a drag through the
+compositor, as on Wayland without a window drag protocol. The drag
+carries a window: where nothing takes it the compositor shows where a
+window would go, and released there leaves a placement, which the
+window Chromium shows as the drag ends opens at or is moved to.
+
+A tiled window opens its compositor window when it is first shown, so
+the browser holding torn-off tabs is not on the screen before then.
+The screen's window at a point is the one the pointer or a drag is over.
+
+On DesktopOS the tab drag keeps a window whose every tab is dragged on
+the screen rather than hiding it, keeps the window the drag started from
+until it ends even when it empties, as for touch, and takes a carried
+drag ending with nothing done, as Escape ends it, as canceled. Pages do
+not take a tab drag.
+---
+ .../tabs/dragging/tab_drag_controller.cc      | 41 +++++++-
+ .../views/tabs/dragging/tab_drag_controller.h |  3 +
+ .../web_contents/web_contents_view_aura.cc    | 22 ++++-
+ .../desktopos/desktopos_connection.cc         | 41 ++++++--
+ .../platform/desktopos/desktopos_connection.h | 19 +++-
+ .../platform/desktopos/desktopos_screen.cc    | 22 ++++-
+ .../platform/desktopos/desktopos_screen.h     | 18 ++++
+ .../platform/desktopos/desktopos_window.cc    | 95 +++++++++++++++----
+ .../platform/desktopos/desktopos_window.h     | 31 ++++--
+ 9 files changed, 249 insertions(+), 43 deletions(-)
+
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+index 8966c0a6e1..87999421c4 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.cc
+@@ -24,6 +24,7 @@
+ #include "base/pickle.h"
+ #include "base/run_loop.h"
+ #include "base/scoped_observation.h"
++#include "base/task/sequenced_task_runner.h"
+ #include "base/trace_event/trace_event.h"
+ #include "build/build_config.h"
+ #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+@@ -642,9 +643,14 @@ bool TabDragController::OnBrowserTabStripEmptyDuringDrag(
+   // sequence to the native window (`source_context_`) the gesture started on,
+   // so destroying that window mid-gesture strands the drag. Temporary browsers
+   // created mid-drag when detaching a subset of tabs (or unrelated browsers)
+-  // do not own the initial touch sequence and can close immediately.
+-  if (g_tab_drag_controller->event_source() !=
++  // do not own the initial touch sequence and can close immediately. On
++  // DesktopOS a mouse drag needs it too: the compositor's drag belongs to the
++  // window it started from, and ends when that window closes.
++  if (
++#if !BUILDFLAG(IS_DESKTOPOS)
++      g_tab_drag_controller->event_source() !=
+           ui::mojom::DragEventSource::kTouch ||
++#endif  // !BUILDFLAG(IS_DESKTOPOS)
+       !g_tab_drag_controller->source_context_ ||
+       browser->GetTabStripModel() !=
+           g_tab_drag_controller->source_context_->GetTabStripModel()) {
+@@ -1323,12 +1329,17 @@ TabDragController::Liveness TabDragController::StartSystemDnDSessionIfNecessary(
+   if (attached_context_ == source_context_ &&
+       drag_data_.num_dragging_tabs() ==
+           source_context_->GetTabStripModel()->count()) {
++#if !BUILDFLAG(IS_DESKTOPOS)
+     // When dragging all of a window's tabs, we just hide that window instead of
+     // creating a new hidden one. On some platforms (e.g. Wayland) the drag and
+     // drop session must be started before hiding the window, so defer until the
+     // drag has started.
+     drag_started_callback_ = base::BindOnce(
+         &TabDragController::HideAttachedContext, weak_factory_.GetWeakPtr());
++#endif  // !BUILDFLAG(IS_DESKTOPOS)
++    // On DesktopOS the window stays where it is until the drop moves it, as
++    // one dragged by its caption does there; the compositor has no hidden
++    // windows.
+   }
+ 
+   auto data_provider = ui::OSExchangeDataProviderFactory::CreateProvider();
+@@ -3313,6 +3324,32 @@ void TabDragController::OnDragStarted() {
+ void TabDragController::OnDragDropClientDestroying() {
+   drag_drop_client_observation_.Reset();
+ }
++
++#if BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS's compositor ends a drag that carries a window with nothing done
++// where the window had nowhere to go: Escape, which it keeps from the browser
++// during a drag, or a release where no window can go. The tabs go back, as
++// Escape puts them back elsewhere. A drop on a tab strip, or a release where
++// the compositor places the window, is a move.
++void TabDragController::OnDropCompleted(
++    ui::mojom::DragOperation drag_operation) {
++  if (drag_operation != ui::mojom::DragOperation::kNone ||
++      !system_drag_and_drop_session_running_) {
++    return;
++  }
++  system_drag_and_drop_session_running_ = false;
++  // A drag that ends while the tabs are being moved, as when the window it
++  // started from closes, is canceled once they have been.
++  if (is_mutating_) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&TabDragController::EndDrag,
++                                  weak_factory_.GetWeakPtr(),
++                                  EndDragReason::kCancel));
++    return;
++  }
++  EndDrag(EndDragReason::kCancel);
++}
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ #endif  // defined(USE_AURA)
+ 
+ void TabDragController::UpdateDragTarget(TabDragTarget* new_target,
+diff --git a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
+index a08a5a5b76..41272ab159 100644
+--- a/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
++++ b/chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h
+@@ -584,6 +584,9 @@ class TabDragController : public views::WidgetObserver,
+   // aura::client::DragDropClientObserver:
+   void OnDragStarted() override;
+   void OnDragDropClientDestroying() override;
++#if BUILDFLAG(IS_DESKTOPOS)
++  void OnDropCompleted(ui::mojom::DragOperation drag_operation) override;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ #endif  // defined(USE_AURA)
+ 
+   // Updates the current drag target, and fires relevant handler events.
+diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
+index bfceb9962b..0ea1b5b524 100644
+--- a/content/browser/web_contents/web_contents_view_aura.cc
++++ b/content/browser/web_contents/web_contents_view_aura.cc
+@@ -71,6 +71,8 @@
+ #include "ui/aura/window_observer.h"
+ #include "ui/aura/window_tree_host_observer.h"
+ #include "ui/base/clipboard/clipboard.h"
++#include "ui/base/clipboard/clipboard_constants.h"
++#include "ui/base/clipboard/clipboard_format_type.h"
+ #include "ui/base/clipboard/custom_data_helper.h"
+ #include "ui/base/clipboard/file_info.h"
+ #include "ui/base/data_transfer_policy/data_transfer_endpoint.h"
+@@ -124,6 +126,20 @@ using ::ui::mojom::DragOperation;
+ WebContentsViewAura::RenderWidgetHostViewCreateFunction
+     g_create_render_widget_host_view = nullptr;
+ 
++// Whether a drag is of tabs dragged out of a browser's strip, which a page
++// does not take. On DesktopOS such a drag passes over pages, as it goes
++// through the compositor (chrome's TabDragController and the OS checkout's
++// services/windows.md, Carrying a window), and one a page took would be
++// dropped on it rather than placing the window that carries the tabs.
++bool IsTabDrag(const ui::OSExchangeData& data) {
++#if BUILDFLAG(IS_DESKTOPOS)
++  return data.HasCustomFormat(
++      ui::ClipboardFormatType::CustomPlatformType(ui::kMimeTypeWindowDrag));
++#else
++  return false;
++#endif
++}
++
+ RenderWidgetHostViewAura* ToRenderWidgetHostViewAura(
+     RenderWidgetHostView* view) {
+   if (RenderViewHostFactory::has_factory() &&
+@@ -1561,7 +1577,7 @@ void WebContentsViewAura::DragEnteredCallback(
+ }
+ 
+ void WebContentsViewAura::OnDragEntered(const ui::DropTargetEvent& event) {
+-  if (web_contents_->ShouldIgnoreInputEvents()) {
++  if (web_contents_->ShouldIgnoreInputEvents() || IsTabDrag(event.data())) {
+     return;
+   }
+ 
+@@ -1652,7 +1668,7 @@ void WebContentsViewAura::DragUpdatedCallback(
+ 
+ aura::client::DragUpdateInfo WebContentsViewAura::OnDragUpdated(
+     const ui::DropTargetEvent& event) {
+-  if (web_contents_->ShouldIgnoreInputEvents()) {
++  if (web_contents_->ShouldIgnoreInputEvents() || IsTabDrag(event.data())) {
+     return aura::client::DragUpdateInfo();
+   }
+   aura::client::DragUpdateInfo drag_info;
+@@ -1895,7 +1911,7 @@ void WebContentsViewAura::GotModifiedDropDataFromDelegate(
+ 
+ aura::client::DragDropDelegate::DropCallback
+ WebContentsViewAura::GetDropCallback(const ui::DropTargetEvent& event) {
+-  if (web_contents_->ShouldIgnoreInputEvents())
++  if (web_contents_->ShouldIgnoreInputEvents() || IsTabDrag(event.data()))
+     return base::DoNothing();
+   base::ScopedClosureRunner drag_exit(base::BindOnce(
+       &WebContentsViewAura::CompleteDragExit, weak_ptr_factory_.GetWeakPtr()));
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 938c5bdca5..32708698b5 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -150,12 +150,16 @@ void DesktopOSWindowConnection::Open(
+     uint32_t serial,
+     std::optional<PopupRequest> popup,
+     bool translucent,
++    std::string title,
++    uint32_t placement,
+     scoped_refptr<base::SequencedTaskRunner> ui_runner,
+     base::WeakPtr<DesktopOSWindow> window) {
+   auto& connection = DesktopOSConnection::Get();
+   CHECK(!connection.Find(widget));
+-  auto* self = new DesktopOSWindowConnection(
+-      widget, serial, std::move(popup), std::move(ui_runner), window);
++  auto* self =
++      new DesktopOSWindowConnection(widget, serial, std::move(popup), placement,
++                                    std::move(ui_runner), window);
++  self->title_ = std::move(title);
+   self->window_.setTranslucent(translucent);
+   connection.windows_[widget] = self;
+   connection.executor().spawn(self->Start());
+@@ -165,6 +169,7 @@ DesktopOSWindowConnection::DesktopOSWindowConnection(
+     gfx::AcceleratedWidget widget,
+     uint32_t serial,
+     std::optional<PopupRequest> popup,
++    uint32_t placement,
+     scoped_refptr<base::SequencedTaskRunner> ui_runner,
+     base::WeakPtr<DesktopOSWindow> window)
+     : widget_(widget),
+@@ -172,7 +177,8 @@ DesktopOSWindowConnection::DesktopOSWindowConnection(
+       popup_(std::move(popup)),
+       ui_runner_(std::move(ui_runner)),
+       ui_window_(std::move(window)),
+-      window_(DesktopOSConnection::Get().executor()) {}
++      window_(DesktopOSConnection::Get().executor()),
++      placement_(placement) {}
+ 
+ DesktopOSWindowConnection::~DesktopOSWindowConnection() = default;
+ 
+@@ -290,6 +296,21 @@ void DesktopOSWindowConnection::Activate() {
+       }(this));
+ }
+ 
++void DesktopOSWindowConnection::Place(uint32_t placement) {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         uint32_t placement) -> desktop::base::Task {
++        // Refused only for a place that lapsed, which leaves the window where
++        // it is.
++        (void)co_await self->window_.place(placement);
++        --self->running_;
++      }(this, placement));
++}
++
+ void DesktopOSWindowConnection::SetFullscreen(
+     bool fullscreen,
+     base::OnceCallback<void(std::optional<bool>)> done) {
+@@ -349,6 +370,7 @@ void DesktopOSWindowConnection::Drag(
+     std::vector<desktop::window::ClipboardItem> items,
+     uint8_t actions,
+     DragIcon icon,
++    bool carries,
+     base::OnceCallback<void(bool)> done) {
+   if (stopping_ || !open_) {
+     std::move(done).Run(false);
+@@ -365,7 +387,8 @@ void DesktopOSWindowConnection::Drag(
+   DesktopOSConnection::Get().executor().spawn(
+       [](DesktopOSWindowConnection* self,
+          std::vector<desktop::window::ClipboardItem> items, uint8_t actions,
+-         DragIcon icon, std::shared_ptr<desktop::window::Window> drawn,
++         DragIcon icon, bool carries,
++         std::shared_ptr<desktop::window::Window> drawn,
+          base::OnceCallback<void(bool)> done) -> desktop::base::Task {
+         desktop::window::DragIcon size;
+         if (drawn) {
+@@ -373,7 +396,7 @@ void DesktopOSWindowConnection::Drag(
+                   icon.hotspot_y};
+         }
+         const bool started = co_await self->window_.drag(
+-            std::move(items), actions, size, drawn.get());
++            std::move(items), {}, actions, size, drawn.get(), carries);
+         std::move(done).Run(started && !self->stopping_);
+         // The icon is drawn once, and again at another size or scale, until
+         // EndDrag stops it.
+@@ -421,8 +444,8 @@ void DesktopOSWindowConnection::Drag(
+           drawn->close();
+         }
+         --self->running_;
+-      }(this, std::move(items), actions, std::move(icon), std::move(drawn),
+-                                              std::move(done)));
++      }(this, std::move(items), actions, std::move(icon), carries,
++                                              std::move(drawn), std::move(done)));
+ }
+ 
+ void DesktopOSWindowConnection::EndDrag() {
+@@ -671,7 +694,9 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+   ++running_;
+   bool opened = false;
+   if (!popup_) {
+-    opened = co_await window_.open(title_.c_str());
++    opened = co_await window_.open(title_.c_str(), desktop::window::Role::kTiled,
++                                   desktop::window::Presentation::kNormal,
++                                   placement_);
+   } else if (DesktopOSWindowConnection* owner =
+                  DesktopOSConnection::Get().Find(popup_->owner)) {
+     // The owner finishes closing only once the call has returned.
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index bd34e15bb1..f5ebca1d9b 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -114,13 +114,17 @@ class DesktopOSWindowConnection {
+         desktop::window::PopupPlacement::kBelow;
+   };
+ 
+-  // Opens a tiled window, or with `popup` an anchored popup, translucent or
+-  // opaque. Its configuration, input and closing reach `window` on
++  // Opens a tiled window titled `title`, or with `popup` an anchored popup,
++  // translucent or opaque. A tiled window with a `placement` opens where a
++  // drag that carried a window left it (the OS checkout's services/windows.md,
++  // Carrying a window). Its configuration, input and closing reach `window` on
+   // `ui_runner`.
+   static void Open(gfx::AcceleratedWidget widget,
+                    uint32_t serial,
+                    std::optional<PopupRequest> popup,
+                    bool translucent,
++                   std::string title,
++                   uint32_t placement,
+                    scoped_refptr<base::SequencedTaskRunner> ui_runner,
+                    base::WeakPtr<DesktopOSWindow> window);
+ 
+@@ -149,6 +153,9 @@ class DesktopOSWindowConnection {
+   // only just after a person has opened the browser again (the OS checkout's
+   // services/windows.md, Activation), and otherwise refuses.
+   void Activate();
++  // Moves the tiled window where a drag that carried a window left
++  // `placement`.
++  void Place(uint32_t placement);
+   // A cursor by name in the Cursors icon set; empty is the arrow.
+   void SetCursor(std::string name);
+   // A cursor picture: premultiplied 0xAARRGGBB pixels, rows packed.
+@@ -191,14 +198,15 @@ class DesktopOSWindowConnection {
+   // Drag and drop through this window (the OS checkout's services/windows.md,
+   // Drag and drop). Drag starts dragging `items` out of the window, which
+   // holds the press that began it, offering `actions` (window/drag.h), and
+-  // draws `icon` under the pointer until EndDrag; `done` runs here with
+-  // whether the compositor started it. AcceptDrag answers a drag over the
++  // carrying a window if `carries`, and draws `icon` under the pointer until
++  // EndDrag; `done` runs here with whether the compositor started it. AcceptDrag answers a drag over the
+   // window, and Dropped reads what one dropped on it holds, running `done`
+   // here with the items, or nothing if they could not be read. CancelDrag
+   // ends a drag the window started without a drop.
+   void Drag(std::vector<desktop::window::ClipboardItem> items,
+             uint8_t actions,
+             DragIcon icon,
++            bool carries,
+             base::OnceCallback<void(bool)> done);
+   void EndDrag();
+   void AcceptDrag(uint8_t action);
+@@ -223,6 +231,7 @@ class DesktopOSWindowConnection {
+   DesktopOSWindowConnection(gfx::AcceleratedWidget widget,
+                             uint32_t serial,
+                             std::optional<PopupRequest> popup,
++                            uint32_t placement,
+                             scoped_refptr<base::SequencedTaskRunner> ui_runner,
+                             base::WeakPtr<DesktopOSWindow> window);
+   ~DesktopOSWindowConnection();
+@@ -266,6 +275,8 @@ class DesktopOSWindowConnection {
+ 
+   desktop::window::Window window_;
+   std::string title_;
++  // Where a tiled window opens, if a drag that carried a window left a place.
++  const uint32_t placement_;
+   bool open_ = false;
+   // Whether opening has been answered, and the popups of this window waiting
+   // for it to be (OpenAnswered).
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.cc b/ui/ozone/platform/desktopos/desktopos_screen.cc
+index c2250fab98..61c9d91373 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.cc
++++ b/ui/ozone/platform/desktopos/desktopos_screen.cc
+@@ -85,9 +85,29 @@ gfx::Point DesktopOSScreen::GetCursorScreenPoint() const {
+   return cursor_;
+ }
+ 
++void DesktopOSScreen::SetWindowUnderCursor(gfx::AcceleratedWidget widget,
++                                           const gfx::Rect& bounds) {
++  under_ = widget;
++  under_bounds_ = bounds;
++}
++
++void DesktopOSScreen::LeftWindow(gfx::AcceleratedWidget widget) {
++  if (under_ == widget) {
++    under_ = gfx::kNullAcceleratedWidget;
++  }
++}
++
+ gfx::AcceleratedWidget DesktopOSScreen::GetAcceleratedWidgetAtScreenPoint(
+     const gfx::Point& point) const {
+-  return gfx::kNullAcceleratedWidget;
++  return under_bounds_.Contains(point) ? under_ : gfx::kNullAcceleratedWidget;
++}
++
++gfx::AcceleratedWidget DesktopOSScreen::GetLocalProcessWidgetAtPoint(
++    const gfx::Point& point,
++    const std::set<gfx::AcceleratedWidget>& ignore) const {
++  const gfx::AcceleratedWidget widget =
++      GetAcceleratedWidgetAtScreenPoint(point);
++  return ignore.contains(widget) ? gfx::kNullAcceleratedWidget : widget;
+ }
+ 
+ display::Display DesktopOSScreen::GetDisplayNearestPoint(
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.h b/ui/ozone/platform/desktopos/desktopos_screen.h
+index e1d9e1e078..55d91a7540 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.h
++++ b/ui/ozone/platform/desktopos/desktopos_screen.h
+@@ -5,12 +5,15 @@
+ #ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SCREEN_H_
+ #define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_SCREEN_H_
+ 
++#include <set>
+ #include <vector>
+ 
+ #include "ui/display/display_list.h"
+ #include "ui/gfx/color_space.h"
+ #include "ui/gfx/geometry/point.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
++#include "ui/gfx/native_ui_types.h"
+ #include "ui/ozone/public/platform_screen.h"
+ 
+ namespace ui {
+@@ -21,6 +24,11 @@ namespace ui {
+ // which for a fullscreen window is the whole output's. The color space is what
+ // pages are rasterized in and what CSS's color-gamut reports; each window draws
+ // in its own output's (DesktopOSWindow).
++//
++// Each top-level window is at the screen's origin, since a window is not told
++// where it is. So the window at a point is the one the pointer, or a drag, is
++// over, if the point is in it, as on Wayland: a tab dragged out of its strip
++// finds the browser window it is over that way.
+ class DesktopOSScreen : public PlatformScreen {
+  public:
+   DesktopOSScreen();
+@@ -40,6 +48,11 @@ class DesktopOSScreen : public PlatformScreen {
+                           const gfx::ColorSpace& color_space);
+   // The pointer moved over a window, to `point` in DIPs.
+   void SetCursorScreenPoint(const gfx::Point& point);
++  // The pointer, or a drag, is over the top-level window `widget`, whose
++  // bounds are `bounds` in DIPs; or it left `widget`.
++  void SetWindowUnderCursor(gfx::AcceleratedWidget widget,
++                            const gfx::Rect& bounds);
++  void LeftWindow(gfx::AcceleratedWidget widget);
+ 
+   // PlatformScreen:
+   const std::vector<display::Display>& GetAllDisplays() const override;
+@@ -49,6 +62,9 @@ class DesktopOSScreen : public PlatformScreen {
+   gfx::Point GetCursorScreenPoint() const override;
+   gfx::AcceleratedWidget GetAcceleratedWidgetAtScreenPoint(
+       const gfx::Point& point) const override;
++  gfx::AcceleratedWidget GetLocalProcessWidgetAtPoint(
++      const gfx::Point& point,
++      const std::set<gfx::AcceleratedWidget>& ignore) const override;
+   display::Display GetDisplayNearestPoint(
+       const gfx::Point& point) const override;
+   display::Display GetDisplayMatching(
+@@ -59,6 +75,8 @@ class DesktopOSScreen : public PlatformScreen {
+  private:
+   display::DisplayList display_list_;
+   gfx::Point cursor_;
++  gfx::AcceleratedWidget under_ = gfx::kNullAcceleratedWidget;
++  gfx::Rect under_bounds_;
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index ead6a1379b..7302cb004f 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -24,6 +24,8 @@
+ #include "base/time/time.h"
+ #include "third_party/skia/include/core/SkBitmap.h"
+ #include "third_party/skia/include/core/SkColorSpace.h"
++#include "ui/base/clipboard/clipboard_constants.h"
++#include "ui/base/clipboard/clipboard_format_type.h"
+ #include "ui/base/cursor/cursor.h"
+ #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+ #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
+@@ -410,6 +412,15 @@ DesktopOSWindowConnection::DragIcon IconFor(const gfx::ImageSkia& image,
+   return icon;
+ }
+ 
++// Where the last drag that carried a window was released, which the window
++// Chromium shows as the drag ends goes to (DesktopOSWindow::Show), or zero.
++// Chromium shows it before it returns to the message loop, so the place is
++// forgotten on the next task.
++uint32_t& PendingPlacement() {
++  static uint32_t placement = 0;
++  return placement;
++}
++
+ // Every window, by widget, on the UI thread.
+ std::map<gfx::AcceleratedWidget, DesktopOSWindow*>& Windows() {
+   static base::NoDestructor<std::map<gfx::AcceleratedWidget, DesktopOSWindow*>>
+@@ -457,9 +468,6 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+   if (kind_ == Kind::kTiled || kind_ == Kind::kPopup) {
+     SetWmDragHandler(this, this);
+   }
+-  if (kind_ == Kind::kTiled) {
+-    OpenConnection();
+-  }
+ }
+ 
+ DesktopOSWindow::~DesktopOSWindow() {
+@@ -469,6 +477,7 @@ DesktopOSWindow::~DesktopOSWindow() {
+   if (g_capture == this) {
+     g_capture = nullptr;
+   }
++  NoteLeft();
+   Windows().erase(widget_);
+ }
+ 
+@@ -481,7 +490,7 @@ void DesktopOSWindow::WithConnection(
+   });
+ }
+ 
+-void DesktopOSWindow::OpenConnection() {
++void DesktopOSWindow::OpenConnection(uint32_t placement) {
+   if (open_ || kind_ == Kind::kHidden) {
+     return;
+   }
+@@ -497,10 +506,11 @@ void DesktopOSWindow::OpenConnection() {
+   open_ = true;
+   DesktopOSConnection::Get().Post(
+       [widget = widget_, serial = ++serial_, popup, translucent = translucent_,
++       title = title_, placement,
+        runner = base::SequencedTaskRunner::GetCurrentDefault(),
+        window = weak_factory_.GetWeakPtr()] {
+         DesktopOSWindowConnection::Open(widget, serial, popup, translucent,
+-                                        runner, window);
++                                        title, placement, runner, window);
+       });
+ }
+ 
+@@ -837,6 +847,7 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         break;
+       case desktop::window::Input::kDragLeave:
+         drag_answer_ = desktop::window::kDragNone;
++        NoteLeft();
+         if (WmDropHandler* handler = GetWmDropHandler(*this)) {
+           handler->OnDragLeave();
+         }
+@@ -845,7 +856,7 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         OnDrop();
+         break;
+       case desktop::window::Input::kDragEnded:
+-        OnDragEnded(event.dragAction);
++        OnDragEnded(event.dragAction, event.placement);
+         break;
+       case desktop::window::Input::kClose:
+         delegate_->OnCloseRequest();
+@@ -950,13 +961,9 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+   const base::TimeTicks now = base::TimeTicks::Now();
+   if (event.kind != desktop::window::Input::kLeave) {
+     pointer_ = ToPixels(event.x, event.y);
+-    // In DIPs, which are the owner's logical units.
+-    if (auto* screen = DesktopOSScreen::Get()) {
+-      screen->SetCursorScreenPoint(
+-          kind_ == Kind::kTiled
+-              ? gfx::Point(event.x, event.y)
+-              : gfx::Point(origin_.x() + event.x, origin_.y() + event.y));
+-    }
++    NoteUnderCursor(event.x, event.y);
++  } else {
++    NoteLeft();
+   }
+ 
+   switch (event.kind) {
+@@ -1048,6 +1055,8 @@ bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
+   }
+   OutgoingDrag() = data.provider().Clone();
+   drag_finished_ = std::move(drag_finished_callback);
++  drag_carries_ = data.HasCustomFormat(
++      ClipboardFormatType::CustomPlatformType(kMimeTypeWindowDrag));
+   auto items = std::make_shared<std::vector<desktop::window::ClipboardItem>>(
+       DragItems(data));
+   auto icon = std::make_shared<DesktopOSWindowConnection::DragIcon>(
+@@ -1059,14 +1068,14 @@ bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
+                                         weak_factory_.GetWeakPtr(),
+                                         std::move(drag_started_callback))));
+   DesktopOSConnection::Get().Post(
+-      [widget = widget_, items, actions, icon, done] {
++      [widget = widget_, items, actions, icon, carries = drag_carries_, done] {
+         DesktopOSWindowConnection* connection =
+             DesktopOSConnection::Get().Find(widget);
+         if (!connection) {
+           std::move(*done).Run(false);
+           return;
+         }
+-        connection->Drag(std::move(*items), actions, std::move(*icon),
++        connection->Drag(std::move(*items), actions, std::move(*icon), carries,
+                          std::move(*done));
+       });
+ 
+@@ -1090,18 +1099,29 @@ void DesktopOSWindow::OnDragStarted(base::OnceClosure started, bool taken) {
+   std::move(started).Run();
+ }
+ 
+-void DesktopOSWindow::OnDragEnded(uint8_t action) {
++void DesktopOSWindow::OnDragEnded(uint8_t action, uint32_t placement) {
+   if (!drag_finished_) {
+     return;
+   }
+   OutgoingDrag().reset();
+   WithConnection(
+       [](DesktopOSWindowConnection& connection) { connection.EndDrag(); });
++  // A carried window released where the compositor left it a place has moved
++  // there, once Chromium shows it; released nowhere, as Escape ends it, it has
++  // gone nowhere, which the tab drag takes as canceled (0091).
++  mojom::DragOperation operation = OperationForAction(action);
++  if (drag_carries_ && placement) {
++    operation = mojom::DragOperation::kMove;
++    PendingPlacement() = placement;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce([] { PendingPlacement() = 0; }));
++  }
++  drag_carries_ = false;
+   // Hearing the drag end may destroy this window, so the loop's quit closure
+   // is taken first.
+   base::OnceClosure quit = std::move(drag_quit_);
+   auto alive = weak_factory_.GetWeakPtr();
+-  std::move(drag_finished_).Run(OperationForAction(action));
++  std::move(drag_finished_).Run(operation);
+   // The press the drag took has no release of its own.
+   if (alive) {
+     ReleaseButtons();
+@@ -1121,6 +1141,9 @@ void DesktopOSWindow::UpdateDragImage(const gfx::ImageSkia& image,
+                                       const gfx::Vector2d& offset) {}
+ 
+ void DesktopOSWindow::OnDragOver(const desktop::window::Event& event) {
++  // Where a drag is, as a pointer would be, since a tab dragged out of its
++  // strip asks which of the browser's windows it is over and where.
++  NoteUnderCursor(event.x, event.y);
+   WmDropHandler* handler = GetWmDropHandler(*this);
+   if (!handler) {
+     return;
+@@ -1330,6 +1353,15 @@ gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
+ void DesktopOSWindow::Show(bool inactive) {
+   visible_ = true;
+   if (kind_ == Kind::kTiled) {
++    // Shown as a drag that carried it ends, it goes where it was dropped.
++    const uint32_t placement = std::exchange(PendingPlacement(), 0);
++    if (!open_ && !closed_) {
++      OpenConnection(placement);
++    } else if (placement) {
++      WithConnection([placement](DesktopOSWindowConnection& connection) {
++        connection.Place(placement);
++      });
++    }
+     return;
+   }
+   if (!open_) {
+@@ -1667,4 +1699,33 @@ void DesktopOSWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
+ 
+ void DesktopOSWindow::SizeConstraintsChanged() {}
+ 
++// The compositor places windows, so a tab dragged out of its strip is a drag
++// that carries a window, which the compositor places where it is dropped,
++// rather than a window Chromium moves with the pointer.
++bool DesktopOSWindow::IsClientControlledWindowMovementSupported() const {
++  return false;
++}
++
++void DesktopOSWindow::NoteUnderCursor(int32_t x, int32_t y) {
++  auto* screen = DesktopOSScreen::Get();
++  if (!screen) {
++    return;
++  }
++  // In DIPs, which are the owner's logical units. The screen is a tiled
++  // window's own, and a popup is placed relative to the tiled window.
++  if (kind_ == Kind::kTiled) {
++    screen->SetCursorScreenPoint(gfx::Point(x, y));
++    screen->SetWindowUnderCursor(widget_, GetBoundsInDIP());
++  } else {
++    screen->SetCursorScreenPoint(
++        gfx::Point(origin_.x() + x, origin_.y() + y));
++  }
++}
++
++void DesktopOSWindow::NoteLeft() {
++  if (auto* screen = DesktopOSScreen::Get(); screen && kind_ == Kind::kTiled) {
++    screen->LeftWindow(widget_);
++  }
++}
++
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 116029acaf..9ebbb6162e 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -34,7 +34,9 @@ class LocatedEvent;
+ 
+ // A Chromium window as a DesktopOS window. A top-level window is tiled: the
+ // compositor places it, sizes it and draws its frame, so its bounds are its
+-// content's size at the origin, and Chromium draws no frame of its own. A
++// content's size at the origin, and Chromium draws no frame of its own. It is
++// on the screen from the first time Chromium shows it, and hiding it leaves it
++// there, since the compositor has no hidden tiled windows. A
+ // menu, popup, bubble or tooltip is an anchored popup of the window it belongs
+ // to, open while it is shown, and a submenu, or a menu or tooltip of a bubble,
+ // is a popup of that popup. Its bounds are relative to the top-level window's
+@@ -47,6 +49,12 @@ class LocatedEvent;
+ // data (DragItems), and one over a window, from Chromium or another program,
+ // goes to the window's drop handler, which sees only the kinds of another
+ // program's data until it is dropped (OfferedData).
++//
++// A tab dragged out of its strip is such a drag, which Chromium makes since a
++// window here cannot move itself (IsClientControlledWindowMovementSupported).
++// It carries a window (the OS checkout's services/windows.md, Carrying a
++// window): released where no window takes it, the compositor leaves a place,
++// where the window Chromium then shows goes, opened there or moved there.
+ class DesktopOSWindow : public PlatformWindow,
+                         public DesktopOSExtension,
+                         public WmDragHandler {
+@@ -103,6 +111,7 @@ class DesktopOSWindow : public PlatformWindow,
+   void SetWindowIcons(const gfx::ImageSkia& window_icon,
+                       const gfx::ImageSkia& app_icon) override;
+   void SizeConstraintsChanged() override;
++  bool IsClientControlledWindowMovementSupported() const override;
+ 
+   // WmDragHandler:
+   bool StartDrag(const OSExchangeData& data,
+@@ -139,11 +148,11 @@ class DesktopOSWindow : public PlatformWindow,
+   // The window `widget` names, on the UI thread.
+   static DesktopOSWindow* ForWidget(gfx::AcceleratedWidget widget);
+ 
+-  // Opens the compositor window: at once for a tiled window, and for a popup
+-  // the first time it is shown. A popup is then hidden, shown again and moved
+-  // without closing, so that the GPU surface Viz draws it with lasts as long
+-  // as it does.
+-  void OpenConnection();
++  // Opens the compositor window the first time the window is shown, a tiled
++  // one at `placement` if a drag that carried a window left one. A popup is
++  // then hidden, shown again and moved without closing, so that the GPU
++  // surface Viz draws it with lasts as long as it does.
++  void OpenConnection(uint32_t placement = 0);
+   void CloseConnection();
+   // Where a popup goes for its bounds, which become the bounds requested, or
+   // nothing without an owner.
+@@ -166,9 +175,13 @@ class DesktopOSWindow : public PlatformWindow,
+   void FollowFullscreen(bool fullscreen);
+ 
+   // A drag this window started was taken up by the compositor, or not, and
+-  // ended with `action`.
++  // ended with `action`, and for one that carried a window, at `placement`.
+   void OnDragStarted(base::OnceClosure started, bool taken);
+-  void OnDragEnded(uint8_t action);
++  void OnDragEnded(uint8_t action, uint32_t placement = 0);
++  // Tells the screen this window is under the pointer or a drag, at `x` and
++  // `y` in its logical units, or that it is not.
++  void NoteUnderCursor(int32_t x, int32_t y);
++  void NoteLeft();
+   // A drag over this window: entering or moving, which the drop handler
+   // answers; leaving; and a drop, whose items OnDropped gets.
+   void OnDragOver(const desktop::window::Event& event);
+@@ -274,6 +287,8 @@ class DesktopOSWindow : public PlatformWindow,
+   // loop StartDrag runs, which it quits.
+   DragFinishedCallback drag_finished_;
+   base::OnceClosure drag_quit_;
++  // Whether that drag carries a window, as a tab dragged out of its strip does.
++  bool drag_carries_ = false;
+   // The action last told the compositor for a drag over this window.
+   uint8_t drag_answer_ = 0;
+ 
