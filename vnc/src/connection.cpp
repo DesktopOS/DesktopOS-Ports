@@ -134,19 +134,16 @@ static void received(rfbClient *client, int x, int y, int width, int height) {
             y1 = std::clamp(y + height, y0, client->height);
   if (x1 > x0 && y1 > y0) {
     of(client).updated.push_back(
-        {uint32_t(x0), uint32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0)});
+        {int32_t(x0), int32_t(y0), uint32_t(x1 - x0), uint32_t(y1 - y0)});
   }
 }
 
 static window::Rectangle bounds(const std::vector<window::Rectangle> &rectangles) {
-  uint32_t x0 = UINT32_MAX, y0 = UINT32_MAX, x1 = 0, y1 = 0;
+  window::Rectangle all;
   for (const auto &r : rectangles) {
-    x0 = std::min(x0, r.x);
-    y0 = std::min(y0, r.y);
-    x1 = std::max(x1, r.x + r.width);
-    y1 = std::max(y1, r.y + r.height);
+    all = all.join(r);
   }
-  return {x0, y0, x1 - x0, y1 - y0};
+  return all;
 }
 
 // Copies what this update changed into the window's screen, at the end of each update.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 16:11:19 -0500
-Subject: [PATCH 54/89] Clear translucent DesktopOS windows to transparent
+Subject: [PATCH 54/90] Clear translucent DesktopOS windows to transparent
 
 Views makes a window's compositor clear to transparent only when its
 platform window says its contents should be, which a DesktopOS window

@@ -62,18 +62,15 @@ static window::Rectangle toSurface(const window::Rectangle &r, const Placement &
   const auto y0 = std::clamp<int64_t>(int64_t(std::floor(r.y * sy)) - 1, 0, p.height);
   const auto x1 = std::clamp<int64_t>(int64_t(std::ceil((r.x + r.width) * sx)) + 1, x0, p.width);
   const auto y1 = std::clamp<int64_t>(int64_t(std::ceil((r.y + r.height) * sy)) + 1, y0, p.height);
-  return {uint32_t(x0 + p.x), uint32_t(y0 + p.y), uint32_t(x1 - x0), uint32_t(y1 - y0)};
+  return {int32_t(x0 + p.x), int32_t(y0 + p.y), uint32_t(x1 - x0), uint32_t(y1 - y0)};
 }
 
 static window::Rectangle bounds(const std::vector<window::Rectangle> &rectangles) {
-  uint32_t x0 = UINT32_MAX, y0 = UINT32_MAX, x1 = 0, y1 = 0;
+  window::Rectangle all;
   for (const auto &r : rectangles) {
-    x0 = std::min(x0, r.x);
-    y0 = std::min(y0, r.y);
-    x1 = std::max(x1, r.x + r.width);
-    y1 = std::max(y1, r.y + r.height);
+    all = all.join(r);
   }
-  return {x0, y0, x1 - x0, y1 - y0};
+  return all;
 }
 
 Viewer::Viewer(base::Executor &executor, std::vector<std::string> options, std::string host)
