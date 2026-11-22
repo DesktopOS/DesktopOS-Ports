@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 4 Nov 2026 16:46:22 -0500
-Subject: [PATCH 55/91] Hide pages in DesktopOS windows that are off screen
+Subject: [PATCH 55/93] Hide pages in DesktopOS windows that are off screen
 
 The compositor tells a window when it goes off screen, as a tab of a
 stack behind another or in a hidden workspace, and when it comes back.

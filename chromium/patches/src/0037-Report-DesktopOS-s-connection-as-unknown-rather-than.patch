@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 30 Oct 2026 08:06:07 -0400
-Subject: [PATCH 37/91] Report DesktopOS's connection as unknown rather than
+Subject: [PATCH 37/93] Report DesktopOS's connection as unknown rather than
  none
 
 Nothing on DesktopOS tells Chromium when the network changes, so the

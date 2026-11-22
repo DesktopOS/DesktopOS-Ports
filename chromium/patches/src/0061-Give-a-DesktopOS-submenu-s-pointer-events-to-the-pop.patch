@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 13:48:07 -0500
-Subject: [PATCH 61/91] Give a DesktopOS submenu's pointer events to the popup
+Subject: [PATCH 61/93] Give a DesktopOS submenu's pointer events to the popup
  with capture
 
 A menu's first window holds capture for the whole menu, and Aura keeps

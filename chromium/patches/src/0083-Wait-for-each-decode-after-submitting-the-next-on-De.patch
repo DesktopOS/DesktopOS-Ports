@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 18 Nov 2026 12:08:02 -0500
-Subject: [PATCH 83/91] Wait for each decode after submitting the next on
+Subject: [PATCH 83/93] Wait for each decode after submitting the next on
  DesktopOS
 
 DesktopOS has no fence on a frame's buffer that makes its readers wait

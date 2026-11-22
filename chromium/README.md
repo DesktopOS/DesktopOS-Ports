@@ -497,7 +497,13 @@ Linux where it is a Unix:
   random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
   and shared by all of them rather than copied into each, and a later child process binds nothing.
   The desktopos clang driver links it with `-z now`, as the OS's own images are, so its PLT's slots
-  are read-only once it starts.
+  are read-only once it starts, and `build/config/compiler/BUILD.gn` adds
+  `-z pack-relative-relocs`, which the driver does not, so its million relative relocations are
+  about 200 KB of `DT_RELR` rather than 25 MB of RELA that the Loader read at the first launch
+  after boot.
+- **Preallocated files.** `base::AllocateFileRegion` calls `posix_fallocate`, one `File.allocate`
+  round trip to the volume, where upstream's fallback for a platform without `fallocate` writes a
+  byte per block: a thousand round trips for the browser's 4 MiB metrics file.
 - **Fonts** come from the OS's own font manager ([its Skia port](../../DesktopOS/ports/skia/README.md#text)),
   compiled against Chromium's Skia from the SDK's `share/skia/fonts.cpp`: the person's fonts in
   `/User/Fonts`, then the system's in `/Desktop/Fonts`. Its aliases give Times New Roman, Arial

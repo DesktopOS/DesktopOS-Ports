@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 21 Nov 2026 21:44:22 -0500
+Subject: [PATCH 93/93] Pack DesktopOS's relative relocations
+
+Link with -z pack-relative-relocs, which DesktopOS's Loader reads: chrome's
+1.01 million relative relocations took 24.7 MB as RELA, read from the disk
+at the first launch after boot. The SDK's desktop-cc links with it, but
+this build calls clang directly, whose desktopos driver does not add it.
+---
+ build/config/compiler/BUILD.gn | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/build/config/compiler/BUILD.gn b/build/config/compiler/BUILD.gn
+index 762c8e38a8..44908e8eed 100644
+--- a/build/config/compiler/BUILD.gn
++++ b/build/config/compiler/BUILD.gn
+@@ -1146,6 +1146,13 @@ config("linker") {
+     }
+   }
+ 
++  if (is_desktopos) {
++    # DesktopOS's Loader reads packed relative relocations. The SDK's
++    # desktop-cc links with them, but this build calls clang, whose desktopos
++    # driver does not add them: without them chrome carries 25 MB of RELA.
++    ldflags += [ "-Wl,-z,pack-relative-relocs" ]
++  }
++
+   if (use_lld) {
+     # TODO(thakis): Make the driver pass --color-diagnostics to the linker
+     # if -fcolor-diagnostics is passed to it, and pass -fcolor-diagnostics

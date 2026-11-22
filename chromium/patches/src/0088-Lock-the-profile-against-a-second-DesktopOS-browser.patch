@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 19 Nov 2026 09:49:49 -0500
-Subject: [PATCH 88/91] Lock the profile against a second DesktopOS browser
+Subject: [PATCH 88/93] Lock the profile against a second DesktopOS browser
 
 DesktopOS's roster of single instances cannot stop a browser that runs
 outside it: one not installed in /User/Apps, which is no application's

@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 21 Nov 2026 21:32:55 -0500
+Subject: [PATCH 92/93] Allocate file regions with posix_fallocate on DesktopOS
+
+base::AllocateFileRegion fell back to writing a byte per block, which on
+DesktopOS is a File.allocate round trip to the volume for every 4 KB: the
+browser's persistent histograms file made about a thousand of them on its
+main thread at startup. posix_fallocate is one.
+---
+ base/files/file_util_posix.cc | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/base/files/file_util_posix.cc b/base/files/file_util_posix.cc
+index 3c9b141c66..bef8bca6f1 100644
+--- a/base/files/file_util_posix.cc
++++ b/base/files/file_util_posix.cc
+@@ -1529,6 +1529,18 @@ bool AllocateFileRegion(File* file, int64_t offset, size_t size) {
+     return true;
+   }
+   DPLOG(ERROR) << "F_PREALLOCATE";
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // One File.allocate round trip to the file's volume, where the writes below make one for every
++  // block: a thousand for the browser's 4 MiB metrics file, on its main thread at startup.
++  int error;
++  do {
++    error = posix_fallocate(file->GetPlatformFile(), offset,
++                            static_cast<off_t>(size));
++  } while (error == EINTR);
++  if (!error) {
++    return true;
++  }
++  DLOG(ERROR) << "posix_fallocate: " << error;
+ #endif
+ 
+   // Manually realize the extended file by writing bytes to it at intervals.

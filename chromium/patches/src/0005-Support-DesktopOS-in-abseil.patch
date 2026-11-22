@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 10:52:05 -0400
-Subject: [PATCH 05/91] Support DesktopOS in abseil
+Subject: [PATCH 05/93] Support DesktopOS in abseil
 
 DesktopOS has sched_yield, and its gettid is the kernel's thread ID.
 ---
