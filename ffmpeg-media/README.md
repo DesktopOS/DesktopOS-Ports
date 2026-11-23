@@ -18,7 +18,8 @@ builds:
 
 DesktopOS chooses its own readers and decoders first, so a stream in these containers that it
 decodes itself, such as H.264 or AAC in a transport stream, is decoded by the system, and this
-reads only the container.
+reads only the container. DesktopOS decodes MP3, MP2, PCM and Apple Lossless itself too, wherever
+they are, so this decodes those only for a stream the system's decoder refuses.
 
 ## Building and installing
 
