@@ -1,4 +1,5 @@
 # Git's system configuration in this bundle: credentials come from the key agent, through its
-# helper /Desktop/Apps/git-credential-desktop. See ../../DesktopOS/services/keys.md#passwords.
+# helper git-credential-desktop, which the OS installs in /Desktop/Tools. See
+# ../../DesktopOS/services/keys.md#passwords.
 [credential]
 	helper = desktop

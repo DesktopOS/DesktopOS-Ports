@@ -45,7 +45,7 @@ Two [patches](patches) change Git:
 
 - [Finding the bundle](patches/0001-Find-a-DesktopOS-bundle-s-files-from-the-program-s-p.patch):
   for `host_machine.system() == 'desktopos'`, `meson.build` sets the shell to
-  `/Desktop/Apps/zsh` and defines `NO_FORK` and `NO_POSIX_GOODIES`. `exec-cmd.c` reads the
+  `/bin/zsh`, which leads to the OS's command-line programs, and defines `NO_FORK` and `NO_POSIX_GOODIES`. `exec-cmd.c` reads the
   program's path from `AT_EXECFN`, follows it to the program if it is a symbolic link, as Linux's
   `/proc/self/exe` is followed, and takes the program's own directory as the prefix unless it was
   started from the exec path. Only links to the program itself are followed: the directories on
@@ -107,7 +107,7 @@ SSH remotes sign with the person's keys in the OS's
 [key agent](../../DesktopOS/services/keys.md), which ssh reaches through `SSH_AUTH_SOCK`, and HTTPS
 remotes take their passwords from it: [src/gitconfig](src/gitconfig), installed as the bundle's
 `etc/gitconfig`, which Git reads as its system configuration, sets `credential.helper = desktop`,
-and Git starts `/Desktop/Apps/git-credential-desktop`, which the OS provides. The bundle declares
+and Git starts `git-credential-desktop`, which the OS provides in `/Desktop/Tools`. The bundle declares
 `keys:ssh` and `keys:password`, so ssh and the helper have them as far as whatever started Git
 reaches; under a sandbox profile the person is asked before each key's or password's first use
 there. A bundle cannot be given `keys:manage`, so the helper keeps a password typed at Git's prompt

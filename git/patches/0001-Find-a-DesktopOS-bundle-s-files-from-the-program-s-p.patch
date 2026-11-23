@@ -3,8 +3,8 @@ From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 15 Oct 2026 13:35:53 -0400
 Subject: [PATCH 1/2] Find a DesktopOS bundle's files from the program's path
 
-DesktopOS has no /bin, no fork() and no exec(). Its shell is zsh at
-/Desktop/Apps/zsh. A program learns the path it was started by from
+DesktopOS has no fork() and no exec(). Its shell is zsh at /bin/zsh, which
+leads to wherever the system keeps its command-line programs. A program learns the path it was started by from
 AT_EXECFN, and a bundle's program sits at the top of the bundle, so the
 runtime prefix is the program's directory unless the program was started
 from the exec path. A symbolic link to the program, such as one in a
@@ -12,9 +12,9 @@ directory on PATH, is followed to the program, as /proc/self/exe is on
 Linux, so that Git started through one still finds its exec path.
 ---
  exec-cmd.c            | 67 +++++++++++++++++++++++++++++++++++++++++++
- meson.build           | 30 +++++++++++++++++--
+ meson.build           | 31 ++++++++++++++++++--
  templates/meson.build |  2 +-
- 3 files changed, 96 insertions(+), 3 deletions(-)
+ 3 files changed, 97 insertions(+), 3 deletions(-)
 
 diff --git a/exec-cmd.c b/exec-cmd.c
 index 507e67d528..6460f989f7 100644
@@ -123,17 +123,18 @@ index 507e67d528..6460f989f7 100644
  		git_get_exec_path_bsd_sysctl(buf) &&
  #endif /* HAVE_BSD_KERN_PROC_SYSCTL */
 diff --git a/meson.build b/meson.build
-index 0a95d90d21..5f1ec22679 100644
+index 0a95d90d21..dd32985860 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -264,6 +264,14 @@ wish = find_program('wish', required: get_option('git_gui').enabled() or get_opt
+@@ -264,6 +264,15 @@ wish = find_program('wish', required: get_option('git_gui').enabled() or get_opt
  # Makefile. This lookup can be overridden via `program_path`.
  target_shell = find_program('/bin/sh', 'sh', dirs: program_path, native: false)
  
-+# DesktopOS has no /bin. Its shell is zsh, which run-command.c starts under
-+# the name "sh" so that it emulates one.
++# DesktopOS's shell is zsh, which run-command.c starts under the name "sh" so
++# that it emulates one. /bin leads to wherever the system keeps its
++# command-line programs.
 +if host_machine.system() == 'desktopos'
-+  target_shell_path = '/Desktop/Apps/zsh'
++  target_shell_path = '/bin/zsh'
 +else
 +  target_shell_path = fs.as_posix(target_shell.full_path())
 +endif
@@ -141,7 +142,7 @@ index 0a95d90d21..5f1ec22679 100644
  # Sanity-check that programs required for the build exist.
  foreach tool : ['cat', 'cut', 'grep', 'sort', 'tr', 'uname']
    find_program(tool, dirs: program_path, native: true)
-@@ -819,7 +827,7 @@ libgit_c_args = [
+@@ -819,7 +828,7 @@ libgit_c_args = [
    '-DGIT_LOCALE_PATH="' + get_option('localedir') + '"',
    '-DGIT_MAN_PATH="' + get_option('mandir') + '"',
    '-DPAGER_ENV="' + get_option('pager_environment') + '"',
@@ -150,7 +151,7 @@ index 0a95d90d21..5f1ec22679 100644
  ]
  
  system_attributes = get_option('gitattributes')
-@@ -1351,6 +1359,15 @@ elif host_machine.system() == 'windows'
+@@ -1351,6 +1360,15 @@ elif host_machine.system() == 'windows'
    endif
  endif
  
@@ -166,7 +167,7 @@ index 0a95d90d21..5f1ec22679 100644
  if host_machine.system() == 'linux'
    compat_sources += 'compat/linux/procinfo.c'
  elif host_machine.system() == 'windows'
-@@ -1739,6 +1756,15 @@ if get_option('runtime_prefix')
+@@ -1739,6 +1757,15 @@ if get_option('runtime_prefix')
      libgit_c_args += '-DHAVE_NS_GET_EXECUTABLE_PATH'
    endif
  
@@ -182,7 +183,7 @@ index 0a95d90d21..5f1ec22679 100644
    if host_machine.system() == 'linux'
      libgit_c_args += '-DPROCFS_EXECUTABLE_PATH="/proc/self/exe' + '"'
    elif host_machine.system() == 'openbsd'
-@@ -2316,7 +2342,7 @@ foreach key, value : {
+@@ -2316,7 +2343,7 @@ foreach key, value : {
    'PAGER_ENV': get_option('pager_environment'),
    'PERL_PATH': target_perl.found() ? target_perl.full_path() : '',
    'PYTHON_PATH': target_python.found () ? target_python.full_path() : '',
