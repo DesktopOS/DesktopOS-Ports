@@ -1,0 +1,2 @@
+option('ffmpeg_source', type: 'string', value: '', description: 'the patched copy of FFmpeg')
+option('ffmpeg_build', type: 'string', value: '', description: 'its SDK-built shared libraries, from configure')

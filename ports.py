@@ -107,6 +107,12 @@ def patches(name: str) -> list[Path]:
     return sorted((ROOT / name / "patches").glob("*.patch"))
 
 
+def patch_owner(name: str, module: ModuleType) -> str:
+    """The port whose patches `name` applies: its own, or those of the port its recipe's PATCHES names, for two
+    ports of one upstream that build it differently."""
+    return getattr(module, "PATCHES", name)
+
+
 def sync(source: Path, destination: Path) -> None:
     """Makes `destination` hold what `source` does, rewriting only files whose contents differ, so a build
     of the copy recompiles only what a patch or an upstream update reached. Files keep their modes, so a build's
@@ -147,7 +153,7 @@ def patched(name: str, module: ModuleType) -> Path:
     fresh = copy.with_name(name + ".new")
     shutil.rmtree(fresh, ignore_errors=True)
     shutil.copytree(upstream(name, module), fresh, ignore=shutil.ignore_patterns(".git"), symlinks=True)
-    if found := patches(name):
+    if found := patches(patch_owner(name, module)):
         # The copy is inside this repository, which git apply would otherwise take paths to be relative to.
         environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(fresh.parent))
         run(["git", "apply", *found], cwd=fresh, env=environment)
@@ -649,14 +655,17 @@ class Port:
             return Path(self.sdk.description["tools"]["ar"]["resolved"]).with_name("llvm-nm")
         return self.sdk.path / "bin" / exported.get(name, name)
 
-    def configure(self, arguments: list[str], source: Path | None = None) -> None:
+    def configure(self, arguments: list[str], source: Path | None = None, name: str | None = None) -> Path:
         """Runs the configure script of `source` (upstream's by default) in the port's build directory with
-        `arguments`, which name the compilers and tools themselves (tool() gives the SDK's), then builds with make.
-        For a configure script that builds out of its source tree and takes a cross compiler on its command line,
-        as FFmpeg's does. A new export, new arguments or a changed configure script start the build over: nothing in
-        the build tracks the base libraries the driver adds to every link, or what configure found."""
+        `arguments`, which name the compilers and tools themselves (tool() gives the SDK's), then builds with make,
+        and returns the directory. For a configure script that builds out of its source tree and takes a cross
+        compiler on its command line, as FFmpeg's does. With `name` it builds in a directory of its own beside the
+        port's, as cmake() does, so the port's own code can be built in the port's with meson(). A new export, new
+        arguments or a changed configure script start the build over: nothing in the build tracks the base
+        libraries the driver adds to every link, or what configure found."""
         source = source or self.source
-        marker = self.build / "ports-sdk.json"
+        directory = self.build.with_name(f"{self.name}-{name}") if name else self.build
+        marker = directory / "ports-sdk.json"
         try:
             previous = json.loads(marker.read_text())
         except (OSError, ValueError):
@@ -667,17 +676,18 @@ class Port:
             "arguments": arguments,
             "script": hashlib.sha256((source / "configure").read_bytes()).hexdigest(),
         }
-        if previous != current or not (self.build / "Makefile").is_file():
-            shutil.rmtree(self.build, ignore_errors=True)
-            self.build.mkdir(parents=True)
-            run([source / "configure", *arguments], cwd=self.build)
+        if previous != current or not (directory / "Makefile").is_file():
+            shutil.rmtree(directory, ignore_errors=True)
+            directory.mkdir(parents=True)
+            run([source / "configure", *arguments], cwd=directory)
             # Recorded before building, so a build that stops partway carries on from where it got to.
             marker.write_text(json.dumps(current))
-        self.make()
+        self.make(directory=directory)
+        return directory
 
-    def make(self, targets: list[str] = ()) -> None:
-        """Runs make in the port's build directory, one job per processor."""
-        run([find("make"), "-C", self.build, f"-j{os.cpu_count() or 1}", *targets])
+    def make(self, targets: list[str] = (), directory: Path | None = None) -> None:
+        """Runs make in the port's build directory, or `directory`, one job per processor."""
+        run([find("make"), "-C", directory or self.build, f"-j{os.cpu_count() or 1}", *targets])
 
     def cargo(
         self,
@@ -1007,8 +1017,9 @@ class Port:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
         USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT),
-        FILES, what it sees beyond its own data when the desktop opens it, and its APPLICATION, its
-        launcher entries, and Icons.icons compiled from the port's icons.json. A
+        FILES, what it sees beyond its own data when the desktop opens it, its APPLICATION, its
+        launcher entries, and MEDIA, what it reads and decodes as a media extension, and Icons.icons
+        compiled from the port's icons.json. A
         library whose soname the SDK exports would replace the system's copy in this bundle, so it is
         refused unless `shadows` names it. `files` are copied in with their modes, and `links` are
         symbolic links, each naming a target relative to the link that stays inside the bundle."""
@@ -1029,6 +1040,10 @@ class Port:
             manifest["files"] = files_seen
         if application := self.application():
             manifest["application"] = application
+        if media := dict(getattr(self.recipe, "MEDIA", {})):
+            if set(media) - {"reads", "decodes"}:
+                fail(f"{self.name}: MEDIA names lists of 'reads' and 'decodes'")
+            manifest["media"] = {key: list(names) for key, names in media.items()}
         if len(manifest) > 1:
             (staged / "Manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         if (self.directory / "icons.json").is_file():
@@ -1237,6 +1252,8 @@ def edit(options: argparse.Namespace) -> None:
             continue
         if options.repository:
             fail(f"{name} is a submodule port; --repository names a repository of a gclient checkout")
+        if (owner := patch_owner(name, module)) != name:
+            fail(f"{name} applies {owner}'s patches; edit {owner}")
         tree = work(name)
         if tree.exists():
             fail(f"{tree.relative_to(ROOT)} exists; save it, or delete it to start again")
@@ -1254,6 +1271,8 @@ def save(options: argparse.Namespace) -> None:
         if checkout := checkout_of(name, module):
             gclient_save(checkout[0])
             continue
+        if (owner := patch_owner(name, module)) != name:
+            fail(f"{name} applies {owner}'s patches; save {owner}")
         tree = work(name)
         if not tree.is_dir():
             fail(f"{tree.relative_to(ROOT)} does not exist; `ports.py edit {name}` makes it")

@@ -36,7 +36,8 @@ the build machine by itself; zlib, dav1d (AV1 in software) and VA-API come from 
 POSIX threads. `ffplay` and `libavdevice`, which have nothing to show or capture with here, are
 not built. x86_64's assembly needs the host's `nasm`; aarch64's is assembled by the compiler.
 
-[The patch](patches/0001-Open-a-VA-API-display-on-DesktopOS.patch) adds DesktopOS as a target:
+[The patch](patches/0001-Open-a-VA-API-display-on-DesktopOS.patch), which the
+[ffmpeg-media](../ffmpeg-media/README.md) port applies too, adds DesktopOS as a target:
 `configure` asks for X/Open's interfaces, which mlibc shows only when asked, as for glibc (`M_PI`
 among them), finds the VA-API display in the SDK's `libva-desktop` and links it where libavutil is
 linked. The VA-API device opens the display with `vaGetDisplayDesktop()`, by default or with

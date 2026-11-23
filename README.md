@@ -18,6 +18,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [ffmpeg](ffmpeg/README.md) | `ffmpeg` | [FFmpeg](external/ffmpeg) |
+| [ffmpeg-media](ffmpeg-media/README.md) | `FFmpegMedia` | [FFmpeg](external/ffmpeg), as a media extension |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
@@ -109,7 +110,9 @@ a patch that no longer applies.
 ## Recipes
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, or `GCLIENT`, the solution of a
-[gclient port](#gclient-ports), `BUNDLE`, the bundle's name,
+[gclient port](#gclient-ports), `PATCHES`, another port whose patches it applies to the same
+upstream, for two ports building it differently (optional; `edit` and `save` refuse such a port
+and name the other), `BUNDLE`, the bundle's name,
 `USES`, the services the program opens beyond the OS's baseline, of those
 [a bundle may use](../DesktopOS/library/loader.md#what-a-bundle-may-use) (optional; see
 [declared use](../DesktopOS/library/loader.md#declared-use)), `JIT`, true for a program
@@ -117,7 +120,9 @@ that makes memory executable, as a JIT compiler does (optional; see
 [executable memory](../DesktopOS/library/loader.md#executable-memory)), `FILES`, the folders it
 sees when the desktop opens it, beyond its own data directory, each `"read"` or `"write"`
 (optional; see [opened programs](../DesktopOS/library/loader.md#opened-programs)), `APPLICATION`, its
-[launcher entries](#launcher-entries), `ARCHITECTURES`, the
+[launcher entries](#launcher-entries), `MEDIA`, for a
+[media extension](../DesktopOS/library/media/extensions.md), the `reads` and `decodes` lists of its
+manifest's `media` section (optional), `ARCHITECTURES`, the
 architectures it is built for (optional; every one by default, and `--arch all` and `--all`
 skip the others), and `build(port)`. `port`
 provides:
@@ -126,8 +131,10 @@ provides:
   directory; `port.build`, the build directory; `port.architecture`; and `port.sdk`.
 - `port.meson(options=..., source=...)` configures `source` (the recipe's directory by
   default) with the SDK's cross file and the given `-D` options, then builds it.
-- `port.configure(arguments, source=...)` runs upstream's configure script, or `source`'s, in the
-  build directory with `arguments`, then builds with make (`port.make(targets)`). It is for a
+- `port.configure(arguments, source=..., name=...)` runs upstream's configure script, or `source`'s,
+  in the build directory with `arguments`, then builds with make (`port.make(targets)`), and returns
+  the directory; with `name` it builds in `build/<arch>/<port>-<name>/` instead, so the port's own
+  code can then be built with `port.meson`, as ffmpeg-media's is. It is for a
   script that takes a cross compiler on its command line, as FFmpeg's does; `port.tool(name)` gives
   the SDK's `cc`, `c++`, `ar`, `ranlib`, `strip`, `objcopy` and `pkg-config`, and the toolchain's
   `nm`. A new export, new arguments or a changed script start the build over.
@@ -146,8 +153,8 @@ provides:
   wrappers.
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the bundle: `program`, a
   path in the build directory, named after the bundle, each library in its
-  `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT`, `FILES` and
-  `APPLICATION` when any is given, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
+  `Libraries` under its soname, a `Manifest.json` declaring `USES`, `JIT`, `FILES`, `APPLICATION`
+  and `MEDIA` when any is given, and `Icons.icons` when the port has an `icons.json`. A library whose soname the SDK exports would replace the
   system's copy for the whole process, so staging refuses it unless `shadows` names it.
   `files` maps bundle-relative paths to source files for data, license notices or other
   programs, copied with their modes, and `links` maps bundle-relative paths to symbolic link
