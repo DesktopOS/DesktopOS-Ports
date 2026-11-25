@@ -41,4 +41,9 @@ does not search bundles; for example `ls /Desktop/Tools | /User/Apps/fzf/fzf`.
   fzf draws below the prompt and clears what it drew.
 - `--tmux` and the popups of other terminal multiplexers: there is no multiplexer, and fzf's proxy
   for them needs a named pipe, which DesktopOS does not have.
-- Its shell integration, the key bindings and completion in `shell/`, is not installed.
+- Its shell integration, the key bindings and completion in `shell/`, is not installed as files.
+  `fzf --zsh` prints it, which `eval "$(fzf --zsh)"` or oh-my-zsh's `fzf` plugin loads with
+  `/User/Apps/fzf` in `path`. Ctrl-R, Ctrl-T, Alt-C and `**` path and directory completion work.
+  The completions built on `_fzf_complete`, for `kill`, `ssh`, `telnet`, `export`, `unset` and
+  `unalias`, feed fzf through a named pipe made with `mkfifo`, which DesktopOS does not have, so
+  they fail with `command not found: mkfifo`.
