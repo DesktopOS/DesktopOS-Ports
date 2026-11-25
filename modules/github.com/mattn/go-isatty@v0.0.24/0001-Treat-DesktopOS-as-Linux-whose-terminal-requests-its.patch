@@ -1,0 +1,22 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 25 Nov 2026 12:49:51 -0500
+Subject: [PATCH] Treat DesktopOS as Linux, whose terminal requests its C
+ library serves
+
+---
+ isatty_tiocgwinsz.go | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/isatty_tiocgwinsz.go b/isatty_tiocgwinsz.go
+index 6aecf87..7a9269c 100644
+--- a/isatty_tiocgwinsz.go
++++ b/isatty_tiocgwinsz.go
+@@ -1,5 +1,5 @@
+-//go:build (linux || aix || zos) && !appengine && !tinygo
+-// +build linux aix zos
++//go:build (linux || aix || zos || desktopos) && !appengine && !tinygo
++// +build linux aix zos desktopos
+ // +build !appengine
+ // +build !tinygo
+ 

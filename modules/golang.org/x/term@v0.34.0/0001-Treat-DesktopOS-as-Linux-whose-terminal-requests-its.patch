@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 25 Nov 2026 12:49:52 -0500
+Subject: [PATCH] Treat DesktopOS as Linux, whose terminal requests its C
+ library serves
+
+---
+ term_unix.go        | 2 +-
+ term_unix_other.go  | 2 +-
+ term_unsupported.go | 2 +-
+ 3 files changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/term_unix.go b/term_unix.go
+index 1ad0ddf..71a34af 100644
+--- a/term_unix.go
++++ b/term_unix.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
++//go:build aix || darwin || desktopos || dragonfly || freebsd || linux || netbsd || openbsd || solaris || zos
+ 
+ package term
+ 
+diff --git a/term_unix_other.go b/term_unix_other.go
+index 1b36de7..5cb83b6 100644
+--- a/term_unix_other.go
++++ b/term_unix_other.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build aix || linux || solaris || zos
++//go:build aix || desktopos || linux || solaris || zos
+ 
+ package term
+ 
+diff --git a/term_unsupported.go b/term_unsupported.go
+index 3c409e5..82f0a5d 100644
+--- a/term_unsupported.go
++++ b/term_unsupported.go
+@@ -2,7 +2,7 @@
+ // Use of this source code is governed by a BSD-style
+ // license that can be found in the LICENSE file.
+ 
+-//go:build !aix && !darwin && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !zos && !windows && !solaris && !plan9
++//go:build !aix && !darwin && !desktopos && !dragonfly && !freebsd && !linux && !netbsd && !openbsd && !zos && !windows && !solaris && !plan9
+ 
+ package term
+ 

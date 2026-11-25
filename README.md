@@ -19,6 +19,7 @@ of the OS build it will run on, and an OS change that breaks a port is fixed her
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [ffmpeg](ffmpeg/README.md) | `ffmpeg` | [FFmpeg](external/ffmpeg) |
 | [ffmpeg-media](ffmpeg-media/README.md) | `FFmpegMedia` | [FFmpeg](external/ffmpeg), as a media extension |
+| [fzf](fzf/README.md) | `fzf` | [fzf](external/fzf) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
@@ -37,12 +38,16 @@ external/<upstream>             one submodule per upstream, never modified
 <port>/meson.build              only when upstream's build cannot be used
 <port>/README.md                the port: building, running, how it is ported, what is unresolved
 crates/<name>-<version>/*.patch changes to crates.io crates, for every Rust port that locks them
+modules/<module>@<version>/     changes to Go modules, for every Go port that locks them
 build/source/<port>/            the patched copy of upstream
 build/<arch>/<port>/            the port's build
 build/crates/<port>/            a Rust port's crates, vendored from its Cargo.lock
+build/go/modules/               the Go module cache Go ports vendor through
+build/go/vendor/<port>/         a Go port's modules, vendored from its go.sum
 out/<arch>/<Bundle>/            the staged bundles
 work/<port>/                    an upstream checkout being edited
 work/crates/<name>-<version>/   a crate being edited
+work/modules/<module>@<version>/ a Go module being edited
 build/gclient/<port>/           a gclient port's checkout, patched in place
 build/gclient/depot_tools/      depot_tools at the revision ports.py pins
 ```
@@ -144,6 +149,10 @@ provides:
 - `port.cargo(manifest=..., features=[...], default_features=True)` builds a cargo package,
   upstream's `Cargo.toml` by default, with the SDK's `desktop-cargo` in `build/<arch>/<port>`,
   and returns the directory its release programs are in. See [Rust ports](#rust-ports).
+- `port.go({name: package, ...}, tags=[...], ldflags=[...], cgo=True)` builds each Go program named,
+  from the package path given, upstream's module relative, with the SDK's `desktop-go` in
+  `build/<arch>/<port>`, and returns that directory. See [Go ports](#go-ports).
+  `port.upstream_revision()` is the upstream commit, for a build that records it.
 - `port.gn(targets, args={...})` builds a gclient port's GN targets for DesktopOS and returns the
   build directory. See [gclient ports](#gclient-ports).
 - `port.stage_gn_tests(tests)` stages test programs a GN build linked as the bundle, the first as
@@ -165,7 +174,7 @@ Upstream's build system comes first. A Meson or CMake project configures with th
 cross or toolchain file unchanged, and autotools or a plain Makefile takes
 `CC=desktop-cc`. A recipe writes its own `meson.build` only when upstream's build cannot
 be driven that way, as DoomGeneric's cannot. `ports.py` wraps Meson builds, CMake dependency
-builds, cargo builds and GN builds.
+builds, cargo builds, Go builds and GN builds.
 
 ## Rust ports
 
@@ -198,6 +207,41 @@ A Rust port builds with cargo, through the SDK's `desktop-cargo`
 | [errno-0.3.14](crates/errno-0.3.14) | errno is `__errno_location()` |
 | [rustix-1.1.3](crates/rustix-1.1.3) | ioctl requests are `unsigned long`; no terminal exclusive mode |
 | [uzers-0.12.2](crates/uzers-0.12.2) | The Linux fields of `passwd` and `group` |
+
+## Go ports
+
+A Go port builds with the SDK's `desktop-go` ([sdk.md](../DesktopOS/library/sdk.md#go)), with
+cgo, from the `go.sum` upstream ships, and offline:
+
+- **Vendoring.** `port.go` vendors the modules the port's `go.sum` locks into
+  `build/go/vendor/<port>` with `go mod vendor`, fetching them through the module cache in
+  `build/go/modules` the first time, which is the one step that needs the network. It does so again
+  when `go.mod`, `go.sum`, a module patch or the SDK's `golang.org/x/sys` changes, copies the
+  vendored tree into the source copy's `vendor`, and builds with `-mod=vendor`. A new export starts
+  the port's build over, since Go's build cache does not track the SDK's libraries and headers.
+- **golang.org/x/sys.** Each package of a vendored `golang.org/x/sys` that the SDK's
+  `share/go/x-sys` has is replaced with the SDK's, which has DesktopOS's files, keeping the version
+  `vendor/modules.txt` names. A port that locks a newer release than the SDK carries is refused: the
+  OS's `external/go-sys` moves forward instead
+  ([golang.org/x/sys](../DesktopOS/toolchain/README.md#golangorgxsys)).
+- **Module patches.** `modules/<module>@<version>/*.patch` changes a Go module for every port
+  whose `go.sum` locks that release. Most only add `desktopos` to a list of operating systems. A
+  patch changes only what `go mod vendor` copies, so no tests. To change one, or make one for a
+  release no patch covers yet:
+
+  ```sh
+  ./ports.py module-edit golang.org/x/term@v0.34.0   # work/modules/golang.org/x/term@v0.34.0
+  # edit, then commit in work/modules/golang.org/x/term@v0.34.0
+  ./ports.py module-save golang.org/x/term@v0.34.0   # format-patch them into modules/golang.org/x/term@v0.34.0
+  ```
+
+  `module-edit` copies the release from `build/go/modules`, where vendoring a port that locks it
+  puts it. Delete `work/modules/<module>@<version>` afterwards.
+
+| Module | Change |
+|---|---|
+| [github.com/mattn/go-isatty@v0.0.24](modules/github.com/mattn/go-isatty@v0.0.24) | A terminal is what answers `TIOCGWINSZ`, as on Linux |
+| [golang.org/x/term@v0.34.0](modules/golang.org/x/term@v0.34.0) | Terminal modes through `TCGETS` and `TCSETS`, as on Linux |
 
 ## gclient ports
 

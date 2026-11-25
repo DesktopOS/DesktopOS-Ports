@@ -13,6 +13,11 @@
     ports.py save doom                         work/doom's commits, written back as doom/patches
     ports.py crate-edit rustix-1.1.3           work/crates/rustix-1.1.3: the crate, crates/ as commits
     ports.py crate-save rustix-1.1.3           its commits, written back as crates/rustix-1.1.3
+    ports.py module-edit golang.org/x/term@v0.34.0
+                                               work/modules/golang.org/x/term@v0.34.0: the Go module,
+                                               modules/ as commits
+    ports.py module-save golang.org/x/term@v0.34.0
+                                               its commits, written back as modules/golang.org/x/term@v0.34.0
 
 The SDK is found in ../DesktopOS/out/<arch>/sdk unless --os or --sdk says otherwise. See README.md."""
 
@@ -38,6 +43,10 @@ ROOT = Path(__file__).resolve().parent
 ARCHITECTURES = ("aarch64", "x86_64")
 # Changes to crates.io crates, shared by every Rust port: crates/<name>-<version>/*.patch.
 CRATE_PATCHES = ROOT / "crates"
+# Changes to Go modules, shared by every Go port: modules/<module path>@<version>/*.patch.
+MODULE_PATCHES = ROOT / "modules"
+# The module cache Go ports vendor through, which `go mod vendor` fills from the network.
+GO_MODULES = ROOT / "build" / "go" / "modules"
 
 # Chromium-family upstreams are gclient checkouts rather than submodules: build/gclient/<port>, with
 # depot_tools beside them at a pinned revision, never updating itself.
@@ -536,6 +545,44 @@ def replace_libc(vendored: Path, source: Path) -> None:
     (vendored / ".cargo-checksum.json").write_text(json.dumps({"files": {}, "package": package}))
 
 
+def module_cache_name(module: str) -> str:
+    """A Go module path as the module cache spells it: an upper-case letter as ! and the letter in lower case."""
+    return re.sub(r"[A-Z]", lambda match: "!" + match.group(0).lower(), module)
+
+
+def go_version_key(version: str) -> tuple[int, ...]:
+    """A module version's release, for comparing two: v1.2.3 and any suffix after it, as pseudo-versions have."""
+    match = re.match(r"v(\d+)\.(\d+)\.(\d+)", version)
+    if not match:
+        fail(f"{version} is not a Go module version")
+    return tuple(int(part) for part in match.groups())
+
+
+def vendored_modules(listing: Path) -> dict[str, str]:
+    """The modules a vendor directory's modules.txt names, with their versions."""
+    found = {}
+    for line in listing.read_text().splitlines():
+        if match := re.match(r"# (\S+) (v\S+)", line):
+            found[match.group(1)] = match.group(2)
+    return found
+
+
+def module_patch_directories() -> list[Path]:
+    """modules/<module path>@<version>, one for each module release with patches."""
+    if not MODULE_PATCHES.is_dir():
+        return []
+    return sorted(path for path in MODULE_PATCHES.rglob("*@*") if path.is_dir())
+
+
+def go_environment(**settings: str) -> dict[str, str]:
+    """The environment for the toolchain's go: none of the person's own Go settings, which would reach the build."""
+    environment = {
+        name: value for name, value in os.environ.items() if not name.startswith("GO") and name != "CGO_ENABLED"
+    }
+    environment.update(GOTOOLCHAIN="local", GOENV="off", **settings)
+    return environment
+
+
 class SDK:
     def __init__(self, path: Path) -> None:
         self.path = path.resolve()
@@ -742,6 +789,102 @@ class Port:
         # The vendored crates carry the SDK's libc in place of crates.io's; see vendor().
         run(command, env=dict(os.environ, DESKTOP_CARGO_VENDORED_LIBC="1"))
         return self.build / self.sdk.description["triple"] / "release"
+
+    def go(self, programs: dict[str, str], tags: list[str] = (), ldflags: list[str] = (), cgo: bool = True) -> Path:
+        """Builds Go programs of a module, upstream's, with the SDK's desktop-go, each `programs` names, from the
+        package path it names, and returns the directory they are in. The module's dependencies are vendored from its
+        go.sum into build/go/vendor/<port>, with the SDK's golang.org/x/sys in place of the release it locks and
+        modules/ applied (see vendor_go()), and the build itself is offline. `tags` and `ldflags` are go build's;
+        `cgo` False builds with CGO_ENABLED=0."""
+        vendor = self.vendor_go()
+        sync(vendor, self.source / "vendor")
+
+        marker = self.build / "ports-sdk.json"
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        current = {
+            "sdk": str(self.sdk.path),
+            "fingerprint": self.sdk.fingerprint(),
+            "vendor": vendor.with_name(self.name + ".json").read_text(),
+        }
+        # A new export starts the build over: Go's build cache keys on the compiler, not on the base libraries
+        # every link takes from the SDK or the headers cgo compiled against.
+        if previous != current:
+            shutil.rmtree(self.build, ignore_errors=True)
+        self.build.mkdir(parents=True, exist_ok=True)
+        marker.write_text(json.dumps(current))
+
+        environment = go_environment(
+            GOCACHE=str(self.build / "cache"),
+            GOPATH=str(self.build / "path"),
+            GOPROXY="off",
+            GOFLAGS="-mod=vendor",
+        )
+        if not cgo:
+            environment["CGO_ENABLED"] = "0"
+        command = [self.sdk.path / "bin" / "desktop-go", "build", "-trimpath"]
+        if tags:
+            command += ["-tags", ",".join(tags)]
+        if ldflags:
+            command += ["-ldflags", " ".join(ldflags)]
+        for name, package in programs.items():
+            run([*command, "-o", self.build / name, package], cwd=self.source, env=environment)
+        return self.build
+
+    def vendor_go(self) -> Path:
+        """build/go/vendor/<port>: the modules the port's go.sum locks, vendored by `go mod vendor` through the
+        module cache in build/go/modules, the one step that needs the network. A vendored golang.org/x/sys has each
+        package the SDK's share/go/x-sys has replaced with the SDK's, which has DesktopOS's files, keeping the
+        version modules.txt names, and a port that locks a newer release than the SDK's is refused. Then
+        modules/<module>@<version>/*.patch is applied to each module vendored at that version. Done again when go.mod,
+        go.sum, a module patch or the SDK's golang.org/x/sys changes."""
+        directory = ROOT / "build" / "go" / "vendor" / self.name
+        x_sys = self.sdk.path / "share" / "go" / "x-sys"
+        digest = hashlib.sha256()
+        sums = [self.source / "go.mod", self.source / "go.sum"]
+        for path in sorted([*sums, *MODULE_PATCHES.rglob("*.patch"), *x_sys.rglob("*")]):
+            if path.is_file():
+                digest.update(str(path).encode() + b"\0" + path.read_bytes())
+        marker = directory.with_name(self.name + ".json")
+        if directory.is_dir() and marker.is_file() and marker.read_text() == digest.hexdigest():
+            return directory
+
+        # The toolchain's own go: what is vendored is the same for every system.
+        shutil.rmtree(directory, ignore_errors=True)
+        go = Path(self.sdk.description["go"]["root"]) / "bin" / "go"
+        environment = go_environment(
+            GOMODCACHE=str(GO_MODULES), GOPATH=str(ROOT / "build" / "go" / "path"), GOFLAGS="-modcacherw"
+        )
+        run([go, "mod", "vendor", "-o", directory], cwd=self.source, env=environment)
+        versions = vendored_modules(directory / "modules.txt")
+
+        if locked := versions.get("golang.org/x/sys"):
+            carried = self.sdk.description["go"]["x-sys"]
+            if go_version_key(locked) > go_version_key(carried):
+                fail(
+                    f"{self.name} locks golang.org/x/sys {locked}, newer than the SDK's {carried}; move the OS's "
+                    "external/go-sys forward"
+                )
+            vendored = directory / "golang.org" / "x" / "sys"
+            for package in sorted(path for path in x_sys.iterdir() if path.is_dir()):
+                if (vendored / package.name).is_dir():
+                    shutil.rmtree(vendored / package.name)
+                    shutil.copytree(package, vendored / package.name)
+
+        for patches in module_patch_directories():
+            module, version = str(patches.relative_to(MODULE_PATCHES)).rsplit("@", 1)
+            if versions.get(module) != version:
+                continue
+            environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(directory))
+            run(["git", "apply", *sorted(patches.glob("*.patch"))], cwd=directory / module, env=environment)
+        marker.write_text(digest.hexdigest())
+        return directory
+
+    def upstream_revision(self) -> str:
+        """The upstream commit the port builds, for a build that records it, as fzf's does."""
+        return pinned(upstream(self.name, self.recipe))
 
     def gn(self, targets: list[str], args: dict[str, object] | None = None, labels: list[str] | None = None) -> Path:
         """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/<port>-<arch>, and returns
@@ -1202,7 +1345,7 @@ def build(options: argparse.Namespace) -> list[Port]:
 
 def test(options: argparse.Namespace) -> None:
     for port in build(options):
-        # A cargo or GN port's tests are programs for DesktopOS, which do not run here: building is its check.
+        # A cargo, Go or GN port's tests are programs for DesktopOS, which do not run here: building is its check.
         if (port.build / "meson-info").is_dir():
             run([find("meson"), "test", "-C", port.build, "--print-errorlogs"])
 
@@ -1336,6 +1479,58 @@ def crate_save(options: argparse.Namespace) -> None:
         print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")
 
 
+def pristine_module(release: str) -> Path:
+    """A Go module release, module@version, as the module cache holds it, which vendoring a port that locks it fills."""
+    module, _, version = release.rpartition("@")
+    path = GO_MODULES / f"{module_cache_name(module)}@{version}"
+    if not module or not path.is_dir():
+        fail(f"{release} is not in build/go/modules; build a Go port whose go.sum names it first")
+    return path
+
+
+def module_edit(options: argparse.Namespace) -> None:
+    for release in options.modules:
+        tree = ROOT / "work" / "modules" / release
+        if tree.exists():
+            fail(f"{tree.relative_to(ROOT)} exists; save it, or delete it to start again")
+        shutil.copytree(pristine_module(release), tree, symlinks=True)
+        for parent, _, files in os.walk(tree):
+            for name in files:
+                path = Path(parent) / name
+                path.chmod(path.stat().st_mode | 0o200)
+        environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+        git = ["git", "-C", tree]
+        run([*git, "init", "--quiet", "--initial-branch", "desktopos"], env=environment)
+        run([*git, "add", "--all"], env=environment)
+        run([*git, "commit", "--quiet", "--no-verify", "-m", release], env=environment)
+        run([*git, "tag", "upstream"], env=environment)
+        found = sorted((MODULE_PATCHES / release).glob("*.patch"))
+        if found:
+            run([*git, "am", "--quiet", *found], env=environment)
+        print(f"ports: {tree.relative_to(ROOT)} holds {release} with {len(found)} patch(es) as commits")
+
+
+def module_save(options: argparse.Namespace) -> None:
+    for release in options.modules:
+        tree = ROOT / "work" / "modules" / release
+        if not tree.is_dir():
+            fail(f"{tree.relative_to(ROOT)} does not exist; `ports.py module-edit {release}` makes it")
+        environment = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.parent))
+        status = run(["git", "-C", tree, "status", "--porcelain"], capture_output=True, text=True, env=environment)
+        if status.stdout.strip():
+            fail(f"{tree.relative_to(ROOT)} has uncommitted changes; commit them first")
+        directory = MODULE_PATCHES / release
+        for old in directory.glob("*.patch"):
+            old.unlink()
+        directory.mkdir(parents=True, exist_ok=True)
+        export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", directory, "upstream"]
+        run(["git", "-C", tree, *export], env=environment)
+        count = len(list(directory.glob("*.patch")))
+        if not count:
+            directory.rmdir()
+        print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1381,6 +1576,11 @@ def main() -> int:
         ("crate-save", "write them back"),
     ):
         commands.add_parser(command, help=text).add_argument("crates", nargs="+", metavar="NAME-VERSION")
+    for command, text in (
+        ("module-edit", "check out a Go module release with its patches as commits"),
+        ("module-save", "write them back"),
+    ):
+        commands.add_parser(command, help=text).add_argument("modules", nargs="+", metavar="MODULE@VERSION")
 
     options = parser.parse_args()
     if options.command == "list":
@@ -1396,6 +1596,8 @@ def main() -> int:
             "save": save,
             "crate-edit": crate_edit,
             "crate-save": crate_save,
+            "module-edit": module_edit,
+            "module-save": module_save,
         }
         commands_by_name[options.command](options)
     return 0

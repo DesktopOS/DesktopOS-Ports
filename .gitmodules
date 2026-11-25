@@ -19,3 +19,6 @@
 [submodule "external/ffmpeg"]
 	path = external/ffmpeg
 	url = https://github.com/FFmpeg/FFmpeg.git
+[submodule "external/fzf"]
+	path = external/fzf
+	url = https://github.com/junegunn/fzf.git
