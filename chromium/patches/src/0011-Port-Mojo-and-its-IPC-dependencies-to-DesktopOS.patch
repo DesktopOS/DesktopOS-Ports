@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 22 Oct 2026 13:03:17 -0400
-Subject: [PATCH 11/94] Port Mojo and its IPC dependencies to DesktopOS
+Subject: [PATCH 11/95] Port Mojo and its IPC dependencies to DesktopOS
 
 Mojo's POSIX channel runs over local sockets, which arrive blocking in a
 process that receives them, so the channel sets its socket nonblocking

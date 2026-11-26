@@ -469,6 +469,18 @@ Linux where it is a Unix:
   entry only ever opens the browser, so an app has the browser's permissions and profile and no
   others. Removing an app forgets its entry, as does removing it on the OS's Privacy page, after
   which the browser offers to make it again.
+- **Files and links web apps open**: an app's entry carries the file types and URL schemes its
+  manifest's file handlers and protocol handlers declare, less those the person turned off in the
+  app's settings, as a Mac app shim's `Info.plist` does, so the entry is kept again when they
+  change (`shortcut_sub_manager.cc`) and once more after an update that changes what entries carry
+  (`kCurrentAppShortcutsVersion`). The OS keeps the types it knows and those the extensions name,
+  so a type it does not know is opened by its extensions. It lists the entry beside the
+  applications that open those files and links, after all of them
+  ([what kept entries open](../../DesktopOS/services/open.md#kept-entries)): it opens them where a
+  person chooses the app in the Files window's Open With dialog or on the Default Apps page, or
+  where nothing else does, as for `web+` schemes. The browser is then opened with the entry's
+  arguments and the file or URL, and Chromium's own launch hands them to the app's file handler or
+  protocol handler, asking the person first as it does on Linux.
 - **Crash reports** are the OS's [crash reporter](../../DesktopOS/services/crashreporter.md)'s.
   Chromium installs no handler of its own that prints a stack trace and raises the signal again, so
   the reporter captures each crashed process as it faulted: it logs every thread's frames, and writes
@@ -750,9 +762,10 @@ than the SDK's release has.
   nothing, with no message.
 - **Crash reports.** Chromium's frames are named on the machine only within its exported functions
   ([crash reports](#how-it-is-ported)), and `chrome://crashes` lists none of the OS's reports.
-- **Web apps** get a launcher entry, but neither the file handlers and URL handlers their manifests
-  declare nor a start at login: DesktopOS keeps no handlers for a program's entries, and starts no
-  programs at login. Installing reports success without them. Their shortcut menus are not in the
+- **Web apps** get a launcher entry and open the files and links their manifests declare, but do
+  not start at login: DesktopOS starts no programs at login, and installing reports success without
+  it. A file type the OS's registry does not know, with an extension it does not know either, opens
+  with nothing. Their shortcut menus are not in the
   launcher, and there are no desktop shortcuts. A browser run from outside `/User/Apps` keeps no
   entries, and an app named like a program of the system's, such as Files, gets none.
 - **No status tray.** Background apps and capture indicators have no icon in the shell's bar.
@@ -827,8 +840,7 @@ through the OS's services, and other programs' web pages open in the browser
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
 - a status icon, since a bundle provides no services and only services publish
   [bar items](../../DesktopOS/library/bar/README.md);
-- notifications to the desktop, and file and URL handlers for installed web apps, which
-  [kept entries](../../DesktopOS/services/open.md#kept-entries) would carry.
+- notifications to the desktop.
 
 ### 3. The GPU process and acceleration
 

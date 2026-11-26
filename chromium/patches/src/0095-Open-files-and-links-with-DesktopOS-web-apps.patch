@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Thu, 26 Nov 2026 12:28:12 -0500
+Subject: [PATCH 95/95] Open files and links with DesktopOS web apps
+
+A web app's DesktopOS launcher entry now carries the file types,
+extensions and URL schemes its file handlers and protocol handlers
+declare, less those the person turned off, as a Mac app shim's
+Info.plist does, so the shortcut is updated when they change on
+DesktopOS as on Mac. DesktopOS raises its app shortcuts version so that
+entries kept before are kept again with them. The OS's Open service
+opens a file or URL with the entry, giving the browser the app's
+--profile-directory and --app-id and the file or URL, which the app's
+launch hands to its file or protocol handler.
+---
+ .../os_integration/os_integration_manager.cc  |  4 ++
+ .../os_integration/shortcut_sub_manager.cc    | 12 ++---
+ .../web_app_os_integration_desktopos.cc       | 45 +++++++++++++++++--
+ 3 files changed, 51 insertions(+), 10 deletions(-)
+
+diff --git a/chrome/browser/web_applications/os_integration/os_integration_manager.cc b/chrome/browser/web_applications/os_integration/os_integration_manager.cc
+index ddcf0bc569..8038c73a3a 100644
+--- a/chrome/browser/web_applications/os_integration/os_integration_manager.cc
++++ b/chrome/browser/web_applications/os_integration/os_integration_manager.cc
+@@ -109,6 +109,10 @@ std::string CurrentAppShortcutsOsVersion() {
+ }
+ #if BUILDFLAG(IS_WIN)
+ const int kCurrentAppShortcutsVersion = 1;
++#elif BUILDFLAG(IS_DESKTOPOS)
++// Raised whenever DesktopOS's launcher entries carry something new, so that
++// every app's entry is kept again.
++const int kCurrentAppShortcutsVersion = 1;
+ #else
+ // Non-mac/win platforms do not update shortcuts.
+ const int kCurrentAppShortcutsVersion = 0;
+diff --git a/chrome/browser/web_applications/os_integration/shortcut_sub_manager.cc b/chrome/browser/web_applications/os_integration/shortcut_sub_manager.cc
+index a49bbc394c..ea17750897 100644
+--- a/chrome/browser/web_applications/os_integration/shortcut_sub_manager.cc
++++ b/chrome/browser/web_applications/os_integration/shortcut_sub_manager.cc
+@@ -197,10 +197,10 @@ void ShortcutSubManager::Execute(
+     return;
+   }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_DESKTOPOS)
+   // Protocol handler update detection. Shortcuts need to be updated in this
+-  // case on Linux & Mac because the shortcut itself includes the protocol
+-  // handling metadata.
++  // case on Linux, Mac & DesktopOS because the shortcut itself includes the
++  // protocol handling metadata.
+   if (desired_state.has_protocols_handled() !=
+       current_state.has_protocols_handled()) {
+     std::move(do_update).Run();
+@@ -214,9 +214,9 @@ void ShortcutSubManager::Execute(
+   }
+ #endif
+ 
+-#if BUILDFLAG(IS_MAC)
+-  // Protocol handler update detection. Shortcuts need to be updated in this
+-  // case on Mac because the shortcut itself includes the protocol
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_DESKTOPOS)
++  // File handler update detection. Shortcuts need to be updated in this
++  // case on Mac & DesktopOS because the shortcut itself includes the file
+   // handling metadata.
+   if (desired_state.has_file_handling() != current_state.has_file_handling()) {
+     std::move(do_update).Run();
+diff --git a/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc b/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc
+index 12f9dba06c..f4ab44a420 100644
+--- a/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc
++++ b/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc
+@@ -8,10 +8,17 @@
+ // own and opens the browser with the app's --profile-directory and --app-id,
+ // as a Linux desktop file's Exec line does, and the app's windows name the
+ // entry, so the desktop shows them as the app. An entry only ever opens the
+-// browser, so the app has the browser's permissions and no others. DesktopOS
+-// has no desktop to put icons on, and no programs started at login or file
+-// handlers kept for another program yet, so those hooks report success, as
+-// ChromeOS's run-on-login hook does, so that installing an app does not fail.
++// browser, so the app has the browser's permissions and no others.
++//
++// The entry also carries the file types and URL schemes the app handles, as a
++// Mac app shim's Info.plist does, so the shortcut is kept again when they
++// change (shortcut_sub_manager.cc) and nothing registers file handlers apart
++// from it. The Open service opens a file or URL with the entry where a person
++// chooses it, or nothing else opens it, giving the browser the entry's
++// arguments and the file or URL, which the app's launch then hands its file or
++// protocol handler. DesktopOS has no desktop to put icons on, and starts no
++// programs at login, so those hooks report success, as ChromeOS's run-on-login
++// hook does, so that installing an app does not fail.
+ 
+ #include <open/entries.h>
+ #include <open/intent.h>
+@@ -52,6 +59,12 @@ constexpr size_t kMaximumKeyword = 32;
+ constexpr int kIconSizes[] = {16, 32, 48, 64};
+ static_assert(std::size(kIconSizes) <= desktop::open::kMaximumEntryPictures);
+ 
++// The most types and extensions together, and schemes, an entry opens: what a
++// manifest's `opens` may declare (loader::Opens in the OS checkout's
++// services/loader/manifest.h).
++constexpr size_t kMaximumTypes = 64;
++constexpr size_t kMaximumSchemes = 16;
++
+ // `image` as the OS takes an icon: premultiplied BGRA, `size` pixels square.
+ std::optional<desktop::open::EntryPicture> PictureOf(const gfx::Image& image,
+                                                      int size) {
+@@ -98,6 +111,29 @@ desktop::open::KeptEntry EntryFor(const ShortcutInfo& shortcut_info) {
+       entry.icon.push_back(std::move(*picture));
+     }
+   }
++
++  // What it opens, of the file handlers and protocol handlers the person has
++  // not turned off. The OS keeps the types it knows, and those the extensions
++  // name, so a type it does not know is opened by its extensions.
++  for (const auto& type : shortcut_info.file_handler_mime_types) {
++    if (entry.types.size() >= kMaximumTypes) {
++      break;
++    }
++    entry.types.push_back(type);
++  }
++  for (const auto& extension : shortcut_info.file_handler_extensions) {
++    if (entry.types.size() + entry.extensions.size() >= kMaximumTypes) {
++      break;
++    }
++    entry.extensions.push_back(
++        extension.starts_with('.') ? extension.substr(1) : extension);
++  }
++  for (const auto& scheme : shortcut_info.protocol_handlers) {
++    if (entry.schemes.size() >= kMaximumSchemes) {
++      break;
++    }
++    entry.schemes.push_back(scheme);
++  }
+   return entry;
+ }
+ 
+@@ -129,6 +165,7 @@ bool Keep(const ShortcutInfo& shortcut_info) {
+ 
+ }  // namespace
+ 
++// The launcher entry carries the file handlers, as a Mac app shim does.
+ bool ShouldRegisterFileHandlersWithOs() {
+   return false;
+ }
