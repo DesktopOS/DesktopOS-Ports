@@ -45,7 +45,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, the GPU, its secret, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, launcher entries, the GPU, its secret, jit, Downloads
 Chromium/Icons.icons                     its icon, for the launcher and the window's caption
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
@@ -454,6 +454,21 @@ Linux where it is a Unix:
   some of its family, since a file it cannot show it would download. A system program declaring the
   same type comes before the browser ([choosing an application](../../DesktopOS/services/open.md#choosing-an-application)),
   and so does whatever a person chose for it.
+- **Installed web apps** each get a launcher entry the browser keeps for itself through the OS's
+  Open service ([kept entries](../../DesktopOS/services/open.md#kept-entries)), which the manifest
+  declares (`open:entries`): the shortcut hooks Linux writes desktop files from keep, update and
+  forget it (`web_app_os_integration_desktopos.cc`). Its id is the profile's directory name and
+  the app's id, its name the app's, cut to 64 bytes, with the site's host to be found by, its
+  icon the app's at 16, 32, 48 and 64 pixels, and its arguments `--profile-directory` and
+  `--app-id`, as a desktop file's command line has, so choosing it opens the app in the running
+  browser through the [process singleton](#how-it-is-ported), or starts the browser with them.
+  The app's windows name the entry
+  ([where windows go back to](../../DesktopOS/services/windows.md#where-windows-go-back-to)), as
+  Linux's name the desktop file in their Wayland app id, so the desktop shows them with the app's
+  name and icon, keeps their place apart from the browser's and pins the app to Quick Launch. An
+  entry only ever opens the browser, so an app has the browser's permissions and profile and no
+  others. Removing an app forgets its entry, as does removing it on the OS's Privacy page, after
+  which the browser offers to make it again.
 - **Crash reports** are the OS's [crash reporter](../../DesktopOS/services/crashreporter.md)'s.
   Chromium installs no handler of its own that prints a stack trace and raises the signal again, so
   the reporter captures each crashed process as it faulted: it logs every thread's frames, and writes
@@ -735,9 +750,11 @@ than the SDK's release has.
   nothing, with no message.
 - **Crash reports.** Chromium's frames are named on the machine only within its exported functions
   ([crash reports](#how-it-is-ported)), and `chrome://crashes` lists none of the OS's reports.
-- **Web apps** install into the browser only. DesktopOS has no way for a program to add a launcher
-  entry, a file handler or a program started at login for another, so installing reports success
-  and adds none of them. Desktop shortcuts are not made.
+- **Web apps** get a launcher entry, but neither the file handlers and URL handlers their manifests
+  declare nor a start at login: DesktopOS keeps no handlers for a program's entries, and starts no
+  programs at login. Installing reports success without them. Their shortcut menus are not in the
+  launcher, and there are no desktop shortcuts. A browser run from outside `/User/Apps` keeps no
+  entries, and an app named like a program of the system's, such as Files, gets none.
 - **No status tray.** Background apps and capture indicators have no icon in the shell's bar.
 - **File icons.** Every file in the downloads list has the browser's generic icon.
 - **Device signals.** The enterprise device signals report no serial number, model, MAC addresses,
@@ -810,7 +827,8 @@ through the OS's services, and other programs' web pages open in the browser
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
 - a status icon, since a bundle provides no services and only services publish
   [bar items](../../DesktopOS/library/bar/README.md);
-- notifications to the desktop, and launcher entries and file handlers for installed web apps.
+- notifications to the desktop, and file and URL handlers for installed web apps, which
+  [kept entries](../../DesktopOS/services/open.md#kept-entries) would carry.
 
 ### 3. The GPU process and acceleration
 

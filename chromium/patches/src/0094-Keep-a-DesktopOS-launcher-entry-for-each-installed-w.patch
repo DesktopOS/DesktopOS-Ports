@@ -1,0 +1,485 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 25 Nov 2026 20:53:31 -0500
+Subject: [PATCH 94/94] Keep a DesktopOS launcher entry for each installed web
+ app
+
+An installed web app's shortcut on DesktopOS is a launch entry the browser
+keeps for itself through the OS's Open service: the shortcut hooks that
+write desktop files on Linux keep, update, find and forget it. The entry
+opens the browser with the app's --profile-directory and --app-id, as a
+desktop file's command line does, and carries the app's name, its site's
+host to be found by and its icon at 16, 32, 48 and 64 pixels. Its id is the
+profile's directory name and the app's id.
+
+An app's windows name the entry, through a DesktopOS field of Views' init
+params and Ozone's init properties, as Linux's name the desktop file in
+their Wayland app id, so the desktop shows them with the app's name and
+icon and keeps their place apart from the browser's.
+---
+ chrome/browser/shell_integration.h            |   9 +
+ chrome/browser/shell_integration_desktopos.cc |   6 +
+ .../views/frame/browser_native_widget_aura.cc |  23 +++
+ .../web_app_os_integration_desktopos.cc       | 167 +++++++++++++++++-
+ .../desktopos/desktopos_connection.cc         |   4 +-
+ .../platform/desktopos/desktopos_connection.h |   7 +-
+ .../platform/desktopos/desktopos_window.cc    |   6 +-
+ .../platform/desktopos/desktopos_window.h     |   2 +
+ .../platform_window_init_properties.h         |   7 +
+ .../desktop_window_tree_host_platform.cc      |   3 +
+ ui/views/widget/widget.h                      |   6 +
+ 11 files changed, 226 insertions(+), 14 deletions(-)
+
+diff --git a/chrome/browser/shell_integration.h b/chrome/browser/shell_integration.h
+index cbbed006ba..9be5bcf36d 100644
+--- a/chrome/browser/shell_integration.h
++++ b/chrome/browser/shell_integration.h
+@@ -187,6 +187,15 @@ void AppendProfileArgs(const base::FilePath& profile_path,
+ std::u16string GetAppShortcutsSubdirName();
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++// The id of the launch entry the browser keeps for the web app `app_id` of
++// the profile at `profile_path` (the OS checkout's
++// services/open.md#kept-entries), which the app's windows name too: the
++// profile's directory name, a slash and the app's id.
++std::string GetDesktopOSEntryId(const base::FilePath& profile_path,
++                                const std::string& app_id);
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+     BUILDFLAG(IS_WIN) || BUILDFLAG(IS_DESKTOPOS)
+ // Returns the URL scheme for google-chrome:// URLs.
+diff --git a/chrome/browser/shell_integration_desktopos.cc b/chrome/browser/shell_integration_desktopos.cc
+index 40505573ab..1d6501ed49 100644
+--- a/chrome/browser/shell_integration_desktopos.cc
++++ b/chrome/browser/shell_integration_desktopos.cc
+@@ -6,6 +6,7 @@
+ #include <base/rpc/client.h>
+ #include <open.rpc.h>
+ 
++#include "base/files/file_path.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "build/branding_buildflags.h"
+ #include "chrome/browser/shell_integration.h"
+@@ -18,6 +19,11 @@
+ // can make itself the default.
+ namespace shell_integration {
+ 
++std::string GetDesktopOSEntryId(const base::FilePath& profile_path,
++                                const std::string& app_id) {
++  return profile_path.BaseName().value() + "/" + app_id;
++}
++
+ bool SetAsDefaultBrowser() {
+   return false;
+ }
+diff --git a/chrome/browser/ui/views/frame/browser_native_widget_aura.cc b/chrome/browser/ui/views/frame/browser_native_widget_aura.cc
+index 5faa351fd5..d126c99ccb 100644
+--- a/chrome/browser/ui/views/frame/browser_native_widget_aura.cc
++++ b/chrome/browser/ui/views/frame/browser_native_widget_aura.cc
+@@ -4,8 +4,17 @@
+ 
+ #include "chrome/browser/ui/views/frame/browser_native_widget_aura.h"
+ 
++#include "build/build_config.h"
+ #include "chrome/browser/ui/views/frame/browser_desktop_window_tree_host.h"
+ #include "chrome/browser/ui/views/frame/browser_view.h"
++
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/shell_integration.h"
++#include "chrome/browser/ui/browser_init_state.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/web_applications/web_app_helpers.h"
++#endif
+ #include "ui/aura/client/aura_constants.h"
+ #include "ui/aura/window.h"
+ #include "ui/aura/window_event_dispatcher.h"
+@@ -76,6 +85,20 @@ views::Widget::InitParams BrowserNativeWidgetAura::GetWidgetParams(
+     views::Widget::InitParams::Ownership ownership) {
+   views::Widget::InitParams params(ownership);
+   params.native_widget = this;
++#if BUILDFLAG(IS_DESKTOPOS)
++  // A web app's window names the launch entry the browser keeps for the app,
++  // as Linux's names its desktop file in WM_CLASS and the Wayland app id, so
++  // the desktop shows it as the app rather than the browser.
++  const BrowserWindowInterface& browser = *browser_view()->browser();
++  if ((browser.GetType() == BrowserWindowInterface::Type::TYPE_APP ||
++       browser.GetType() == BrowserWindowInterface::Type::TYPE_APP_POPUP) &&
++      browser.GetProfile()) {
++    params.desktopos_entry = shell_integration::GetDesktopOSEntryId(
++        browser.GetProfile()->GetPath(),
++        web_app::GetAppIdFromApplicationName(
++            BrowserInitState::From(&browser)->create_params().app_name));
++  }
++#endif
+   return params;
+ }
+ 
+diff --git a/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc b/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc
+index b875665fc5..12f9dba06c 100644
+--- a/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc
++++ b/chrome/browser/web_applications/os_integration/web_app_os_integration_desktopos.cc
+@@ -2,23 +2,133 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
+-// DesktopOS has no way yet for a program to add a launcher entry, a file
+-// handler or a program started at login for another program, so a web app is
+-// installed in the browser only. Each hook reports success, as ChromeOS's
+-// run-on-login hook does, so that installing an app does not fail on it.
++// An installed web app's shortcut on DesktopOS is a launch entry the browser
++// keeps for itself through the OS's Open service (the OS checkout's
++// services/open.md#kept-entries): the launcher lists it beside the browser's
++// own and opens the browser with the app's --profile-directory and --app-id,
++// as a Linux desktop file's Exec line does, and the app's windows name the
++// entry, so the desktop shows them as the app. An entry only ever opens the
++// browser, so the app has the browser's permissions and no others. DesktopOS
++// has no desktop to put icons on, and no programs started at login or file
++// handlers kept for another program yet, so those hooks report success, as
++// ChromeOS's run-on-login hook does, so that installing an app does not fail.
++
++#include <open/entries.h>
++#include <open/intent.h>
++
++#include <algorithm>
++#include <iterator>
++#include <optional>
++#include <string>
++#include <vector>
+ 
+ #include "base/files/file_path.h"
+ #include "base/functional/bind.h"
+ #include "base/functional/callback.h"
+ #include "base/location.h"
++#include "base/logging.h"
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
+ #include "base/task/task_runner.h"
++#include "chrome/browser/shell_integration.h"
+ #include "chrome/browser/web_applications/os_integration/web_app_file_handler_registration.h"
+ #include "chrome/browser/web_applications/os_integration/web_app_run_on_os_login.h"
+ #include "chrome/browser/web_applications/os_integration/web_app_shortcut.h"
+ #include "chrome/browser/web_applications/web_app_constants.h"
++#include "chrome/common/chrome_switches.h"
++#include "third_party/skia/include/core/SkBitmap.h"
++#include "ui/gfx/image/image.h"
+ 
+ namespace web_app {
+ 
++namespace {
++
++// What a manifest's launch entry allows a name and a keyword to be.
++constexpr size_t kMaximumName = 64;
++constexpr size_t kMaximumKeyword = 32;
++
++// The sizes the icon is kept at, in pixels: the launcher and the window's
++// caption draw it 16 units square, at the scales the OS uses.
++constexpr int kIconSizes[] = {16, 32, 48, 64};
++static_assert(std::size(kIconSizes) <= desktop::open::kMaximumEntryPictures);
++
++// `image` as the OS takes an icon: premultiplied BGRA, `size` pixels square.
++std::optional<desktop::open::EntryPicture> PictureOf(const gfx::Image& image,
++                                                     int size) {
++  if (image.IsEmpty()) {
++    return std::nullopt;
++  }
++  SkBitmap bitmap = image.AsBitmap();
++  if (bitmap.width() != size || bitmap.height() != size) {
++    return std::nullopt;
++  }
++  desktop::open::EntryPicture picture;
++  picture.width = static_cast<uint32_t>(size);
++  picture.height = static_cast<uint32_t>(size);
++  picture.pixels.resize(static_cast<size_t>(size) * size * 4);
++  auto info = SkImageInfo::Make(size, size, kBGRA_8888_SkColorType,
++                                kPremul_SkAlphaType);
++  if (!bitmap.readPixels(info, picture.pixels.data(), size * 4, 0, 0)) {
++    return std::nullopt;
++  }
++  return picture;
++}
++
++// The entry the browser keeps for the app `shortcut_info` describes.
++desktop::open::KeptEntry EntryFor(const ShortcutInfo& shortcut_info) {
++  desktop::open::KeptEntry entry;
++  entry.id = shell_integration::GetDesktopOSEntryId(shortcut_info.profile_path,
++                                                    shortcut_info.app_id);
++  std::string title = base::UTF16ToUTF8(shortcut_info.title);
++  base::TruncateUTF8ToByteSize(title, kMaximumName, &title);
++  entry.name = title.empty() ? std::string(shortcut_info.url.host()) : title;
++  base::TruncateUTF8ToByteSize(entry.name, kMaximumName, &entry.name);
++  entry.arguments = {
++      std::string("--") + switches::kProfileDirectory + "=" +
++          shortcut_info.profile_path.BaseName().value(),
++      std::string("--") + switches::kAppId + "=" + shortcut_info.app_id};
++  // Its site, so the launcher finds it by where it comes from too.
++  if (const std::string host(shortcut_info.url.host());
++      !host.empty() && host.size() <= kMaximumKeyword) {
++    entry.keywords.push_back(host);
++  }
++  for (int size : kIconSizes) {
++    if (auto picture =
++            PictureOf(shortcut_info.favicon.CreateExact(size, size), size)) {
++      entry.icon.push_back(std::move(*picture));
++    }
++  }
++  return entry;
++}
++
++// Whether the browser keeps an entry for the app `shortcut_info` describes.
++bool Kept(const ShortcutInfo& shortcut_info) {
++  std::vector<desktop::open::KeptEntry> entries;
++  if (desktop::open::keptEntries(entries) !=
++      desktop::SystemCallError::kSuccess) {
++    return false;
++  }
++  auto id = shell_integration::GetDesktopOSEntryId(shortcut_info.profile_path,
++                                                   shortcut_info.app_id);
++  return std::ranges::any_of(entries,
++                             [&](const auto& entry) { return entry.id == id; });
++}
++
++// Keeps the app's entry, replacing the one kept before; false, logged, if
++// the OS would not, as for a name a program of the system's has.
++bool Keep(const ShortcutInfo& shortcut_info) {
++  auto status = desktop::open::keepEntry(EntryFor(shortcut_info));
++  if (status != desktop::SystemCallError::kSuccess) {
++    LOG(ERROR) << "The launcher entry of " << shortcut_info.title
++               << " could not be kept (error " << static_cast<int>(status)
++               << ").";
++    return false;
++  }
++  return true;
++}
++
++}  // namespace
++
+ bool ShouldRegisterFileHandlersWithOs() {
+   return false;
+ }
+@@ -55,19 +165,37 @@ void CreatePlatformShortcuts(const base::FilePath& shortcut_data_path,
+                              ShortcutCreationReason creation_reason,
+                              const ShortcutInfo& shortcut_info,
+                              CreateShortcutsCallback callback) {
+-  std::move(callback).Run(false);
++  // Only the launcher's entry is made: there is no desktop, and a hidden
++  // entry, which Linux makes for an app started at login, has no use.
++  if (creation_locations.applications_menu_location == APP_MENU_LOCATION_NONE ||
++      creation_locations.applications_menu_location ==
++          APP_MENU_LOCATION_HIDDEN) {
++    std::move(callback).Run(true);
++    return;
++  }
++  std::move(callback).Run(Keep(shortcut_info));
+ }
+ 
+ ShortcutLocations GetAppExistingShortCutLocationImpl(
+     const ShortcutInfo& shortcut_info) {
+-  return {};
++  ShortcutLocations locations;
++  if (Kept(shortcut_info)) {
++    locations.applications_menu_location = APP_MENU_LOCATION_SUBDIR_CHROMEAPPS;
++  }
++  return locations;
+ }
+ 
+ void DeletePlatformShortcuts(const base::FilePath& shortcut_data_path,
+                              const ShortcutInfo& shortcut_info,
+                              scoped_refptr<base::TaskRunner> result_runner,
+                              DeleteShortcutsCallback callback) {
+-  result_runner->PostTask(FROM_HERE, base::BindOnce(std::move(callback), true));
++  auto status =
++      desktop::open::forgetEntry(shell_integration::GetDesktopOSEntryId(
++          shortcut_info.profile_path, shortcut_info.app_id));
++  bool deleted = status == desktop::SystemCallError::kSuccess ||
++                 status == desktop::SystemCallError::kNotFound;
++  result_runner->PostTask(FROM_HERE,
++                          base::BindOnce(std::move(callback), deleted));
+ }
+ 
+ void UpdatePlatformShortcuts(
+@@ -76,10 +204,31 @@ void UpdatePlatformShortcuts(
+     std::optional<ShortcutLocations> user_specified_locations,
+     ResultCallback callback,
+     const ShortcutInfo& shortcut_info) {
+-  std::move(callback).Run(Result::kOk);
++  // An entry is kept again with what changed, such as the app's name or icon,
++  // if the browser keeps one or the person asked for one.
++  bool wanted = (user_specified_locations &&
++                 user_specified_locations->applications_menu_location !=
++                     APP_MENU_LOCATION_NONE &&
++                 user_specified_locations->applications_menu_location !=
++                     APP_MENU_LOCATION_HIDDEN) ||
++                Kept(shortcut_info);
++  std::move(callback).Run(!wanted || Keep(shortcut_info) ? Result::kOk
++                                                         : Result::kError);
+ }
+ 
+-void DeleteAllShortcutsForProfile(const base::FilePath& profile_path) {}
++void DeleteAllShortcutsForProfile(const base::FilePath& profile_path) {
++  std::vector<desktop::open::KeptEntry> entries;
++  if (desktop::open::keptEntries(entries) !=
++      desktop::SystemCallError::kSuccess) {
++    return;
++  }
++  auto prefix = shell_integration::GetDesktopOSEntryId(profile_path, "");
++  for (const auto& entry : entries) {
++    if (entry.id.starts_with(prefix)) {
++      desktop::open::forgetEntry(entry.id);
++    }
++  }
++}
+ 
+ }  // namespace internals
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 32708698b5..e8755d098c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -152,6 +152,7 @@ void DesktopOSWindowConnection::Open(
+     bool translucent,
+     std::string title,
+     uint32_t placement,
++    std::string entry,
+     scoped_refptr<base::SequencedTaskRunner> ui_runner,
+     base::WeakPtr<DesktopOSWindow> window) {
+   auto& connection = DesktopOSConnection::Get();
+@@ -160,6 +161,7 @@ void DesktopOSWindowConnection::Open(
+       new DesktopOSWindowConnection(widget, serial, std::move(popup), placement,
+                                     std::move(ui_runner), window);
+   self->title_ = std::move(title);
++  self->entry_ = std::move(entry);
+   self->window_.setTranslucent(translucent);
+   connection.windows_[widget] = self;
+   connection.executor().spawn(self->Start());
+@@ -696,7 +698,7 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+   if (!popup_) {
+     opened = co_await window_.open(title_.c_str(), desktop::window::Role::kTiled,
+                                    desktop::window::Presentation::kNormal,
+-                                   placement_);
++                                   placement_, entry_);
+   } else if (DesktopOSWindowConnection* owner =
+                  DesktopOSConnection::Get().Find(popup_->owner)) {
+     // The owner finishes closing only once the call has returned.
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index f5ebca1d9b..e2451d57a8 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -117,14 +117,16 @@ class DesktopOSWindowConnection {
+   // Opens a tiled window titled `title`, or with `popup` an anchored popup,
+   // translucent or opaque. A tiled window with a `placement` opens where a
+   // drag that carried a window left it (the OS checkout's services/windows.md,
+-  // Carrying a window). Its configuration, input and closing reach `window` on
+-  // `ui_runner`.
++  // Carrying a window), and one with an `entry` is for the launch entry the
++  // browser keeps by that id, as a web app's window is (Where windows go back
++  // to). Its configuration, input and closing reach `window` on `ui_runner`.
+   static void Open(gfx::AcceleratedWidget widget,
+                    uint32_t serial,
+                    std::optional<PopupRequest> popup,
+                    bool translucent,
+                    std::string title,
+                    uint32_t placement,
++                   std::string entry,
+                    scoped_refptr<base::SequencedTaskRunner> ui_runner,
+                    base::WeakPtr<DesktopOSWindow> window);
+ 
+@@ -275,6 +277,7 @@ class DesktopOSWindowConnection {
+ 
+   desktop::window::Window window_;
+   std::string title_;
++  std::string entry_;
+   // Where a tiled window opens, if a drag that carried a window left a place.
+   const uint32_t placement_;
+   bool open_ = false;
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 7302cb004f..1cd3c44c31 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -443,6 +443,7 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+   if (properties.type == PlatformWindowType::kWindow) {
+     kind_ = Kind::kTiled;
+     bounds_ = gfx::Rect(properties.bounds.size());
++    entry_ = properties.desktopos_entry;
+   } else {
+     DesktopOSWindow* owner = ForWidget(properties.parent_widget);
+     if (!owner ||
+@@ -506,11 +507,12 @@ void DesktopOSWindow::OpenConnection(uint32_t placement) {
+   open_ = true;
+   DesktopOSConnection::Get().Post(
+       [widget = widget_, serial = ++serial_, popup, translucent = translucent_,
+-       title = title_, placement,
++       title = title_, placement, entry = entry_,
+        runner = base::SequencedTaskRunner::GetCurrentDefault(),
+        window = weak_factory_.GetWeakPtr()] {
+         DesktopOSWindowConnection::Open(widget, serial, popup, translucent,
+-                                        title, placement, runner, window);
++                                        title, placement, entry, runner,
++                                        window);
+       });
+ }
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 9ebbb6162e..abdfd0f10a 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -267,6 +267,8 @@ class DesktopOSWindow : public PlatformWindow,
+   // Interactive popups of this window that are open.
+   int popups_ = 0;
+   std::string title_;
++  // The launch entry a web app's window is for, from its init properties.
++  std::string entry_;
+ 
+   // Modifier keys and mouse buttons held, as event flags.
+   int modifiers_ = 0;
+diff --git a/ui/platform_window/platform_window_init_properties.h b/ui/platform_window/platform_window_init_properties.h
+index 21a542a563..8baedfbdde 100644
+--- a/ui/platform_window/platform_window_init_properties.h
++++ b/ui/platform_window/platform_window_init_properties.h
+@@ -120,6 +120,13 @@ struct COMPONENT_EXPORT(PLATFORM_WINDOW) PlatformWindowInitProperties {
+ 
+   PlatformWindowShadowType shadow_type = PlatformWindowShadowType::kDefault;
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The id of the launch entry the browser keeps for the web app a top-level
++  // window shows (the OS checkout's services/open.md#kept-entries), which the
++  // window names so that the desktop shows it as the app; empty for others.
++  std::string desktopos_entry;
++#endif
++
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+   bool prefer_dark_theme = false;
+   raw_ptr<gfx::ImageSkia> icon = nullptr;
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index 9bd59abf0b..25fd5a4a80 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -148,6 +148,9 @@ ui::PlatformWindowInitProperties ConvertWidgetInitParamsToInitProperties(
+   properties.workspace = params.workspace;
+   properties.opacity = GetPlatformWindowOpacity(params.opacity);
+   properties.shadow_type = GetPlatformWindowShadowType(params.shadow_type);
++#if BUILDFLAG(IS_DESKTOPOS)
++  properties.desktopos_entry = params.desktopos_entry;
++#endif
+ 
+   if (params.parent && params.parent->GetHost()) {
+     properties.parent_widget = params.parent->GetHost()->GetAcceleratedWidget();
+diff --git a/ui/views/widget/widget.h b/ui/views/widget/widget.h
+index b0896143e1..845cf57240 100644
+--- a/ui/views/widget/widget.h
++++ b/ui/views/widget/widget.h
+@@ -493,6 +493,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
+     bool dont_show_in_taskbar = false;
+ #endif  // BUILDFLAG(IS_WIN)
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++    // Only for root level windows: the id of the launch entry the browser keeps
++    // for the web app the window shows, so the desktop shows it as the app.
++    std::string desktopos_entry;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
++
+ #if BUILDFLAG(IS_LINUX)
+     // Only used by X11, for root level windows. Specifies the res_name and
+     // res_class fields, respectively, of the WM_CLASS window property. Controls
