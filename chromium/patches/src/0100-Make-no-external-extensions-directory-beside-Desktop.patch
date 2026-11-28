@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 28 Nov 2026 17:46:35 -0500
+Subject: [PATCH 100/100] Make no external extensions directory beside
+ DesktopOS's browser
+
+Chromium makes "extensions", the directory it reads external extensions
+from, beside its program as it starts. On DesktopOS that is inside the
+installed bundle, in /User/Apps, which only a browser started from a
+full-access Terminal can write. A directory made there changes the
+bundle, so the next opening from the desktop asked whether to open a
+changed application although nothing in it had changed. The browser now
+reads the directory if it is there and no longer makes it.
+---
+ chrome/common/chrome_paths.cc | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/chrome/common/chrome_paths.cc b/chrome/common/chrome_paths.cc
+index 784c22ccdb..5fe8dc7e57 100644
+--- a/chrome/common/chrome_paths.cc
++++ b/chrome/common/chrome_paths.cc
+@@ -452,7 +452,13 @@ bool PathProvider(int key, base::FilePath* result) {
+       }
+ 
+       cur = cur.Append(FILE_PATH_LITERAL("extensions"));
++#if BUILDFLAG(IS_DESKTOPOS)
++      // The program's directory is its installed bundle, and a directory made
++      // there changes the bundle, which DesktopOS then asks about at its next
++      // opening. Extensions are still read from it if a person makes it.
++#else
+       create_dir = true;
++#endif
+ #endif
+       break;
+ 

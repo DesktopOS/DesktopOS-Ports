@@ -633,7 +633,9 @@ Linux where it is a Unix:
   cache is in the profile. Documents, downloads, music, pictures and videos are folders of those
   names in the home directory, Linux's choices when XDG names none. Of those, the manifest declares
   only the downloads folder, `/Home/Downloads`, which the browser makes if it is not there, so
-  opened from the launcher it sees no other folder of the home directory.
+  opened from the launcher it sees no other folder of the home directory. External extensions are
+  read from `extensions` beside the program, in the bundle, which the browser does not make, since
+  a directory added there would change the bundle (`0100`).
 - **Storage.** The storage service, which keeps local storage, session storage and the other
   per-site stores, runs in a process of its own, as on Linux, and reaches the profile through the
   browser's filesystem interface. LevelDB there syncs no directory: `fsync()` of a directory does
@@ -815,10 +817,6 @@ than the SDK's release has.
   machine's power being cut can come back empty, its LevelDB files gone but for `LOG` and `LOCK`
   ([next steps](#1-what-the-fundamentals-left-open)). It is intermittent, and the cause, in the
   browser's writes or the OS's file system, is not known.
-- **Run from a Terminal**, the browser makes `extensions/`, Chromium's directory of external
-  extensions, beside its program in `/User/Apps/Chromium`, which only a full-access program can
-  write. That changes the bundle, so the next opening from the desktop shows the sheet for a
-  changed application.
 - **Google services.** The build has no Google API keys, so sync, translation, safe browsing's
   lookups and the other services that need them are off, and an infobar says so.
 - **The log.** Expect Chromium's notes about what DesktopOS's Ozone platform and base do not
