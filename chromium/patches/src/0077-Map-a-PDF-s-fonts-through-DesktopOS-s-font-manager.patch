@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 12 Nov 2026 12:44:50 -0500
-Subject: [PATCH 77/96] Map a PDF's fonts through DesktopOS's font manager
+Subject: [PATCH 77/99] Map a PDF's fonts through DesktopOS's font manager
 
 A font a document names but does not embed comes from the font manager
 Blink draws with, the OS's own, as Windows's comes from Skia's: the

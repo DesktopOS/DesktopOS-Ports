@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 2 Nov 2026 20:16:02 -0500
-Subject: [PATCH 47/96] Open DesktopOS submenus as popups of their menus
+Subject: [PATCH 47/99] Open DesktopOS submenus as popups of their menus
 
 A popup of an interactive popup, such as a submenu, or a menu or a
 tooltip of a bubble, is now the compositor's popup of that popup rather

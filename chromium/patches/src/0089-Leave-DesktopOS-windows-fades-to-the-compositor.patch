@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 19 Nov 2026 11:43:01 -0500
-Subject: [PATCH 89/96] Leave DesktopOS windows' fades to the compositor
+Subject: [PATCH 89/99] Leave DesktopOS windows' fades to the compositor
 
 Aura's VisibilityController faded each translucent widget's content in
 and out over 150 ms, menus among them, while the DesktopOS compositor

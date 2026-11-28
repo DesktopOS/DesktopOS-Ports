@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 28 Nov 2026 16:54:25 -0500
+Subject: [PATCH 99/99] Keep cookies DesktopOS's browser cannot decrypt yet,
+ and encrypt old ones again
+
+A cookie that failed to decrypt failed its load, and the cookie store
+then deleted every cookie of its domains, so a browser DesktopOS's key
+agent gave no key deleted every cookie the agent's key had encrypted.
+The crypto delegate now says, through DecryptStringWithFlags, when a
+value's key is only unavailable for now, and the store leaves such a
+cookie unread in the database. That is safe only while nothing can be
+stored in its place, so a delegate says so only while it encrypts
+nothing, which on DesktopOS is whenever a key is unavailable.
+
+The delegate also says when a value decrypted with a key other than the
+one it encrypts with, as cookies stored under Chromium's fixed POSIX key
+were, and the store writes such a cookie's value again under the
+current key as it loads it.
+---
+ net/extras/sqlite/cookie_crypto_delegate.h    | 19 ++++
+ .../sqlite/sqlite_persistent_cookie_store.cc  | 97 +++++++++++++++++--
+ services/network/network_context.cc           | 21 ++++
+ 3 files changed, 129 insertions(+), 8 deletions(-)
+
+diff --git a/net/extras/sqlite/cookie_crypto_delegate.h b/net/extras/sqlite/cookie_crypto_delegate.h
+index 61648f2cea..22f903a85f 100644
+--- a/net/extras/sqlite/cookie_crypto_delegate.h
++++ b/net/extras/sqlite/cookie_crypto_delegate.h
+@@ -41,6 +41,25 @@ class COMPONENT_EXPORT(NET_EXTRAS) CookieCryptoDelegate {
+   // callback from `Init` has run. This method can be called on any sequence.
+   virtual bool DecryptString(const std::string& ciphertext,
+                              std::string* plaintext) = 0;
++
++  // What `DecryptStringWithFlags` found beyond the plaintext.
++  struct DecryptFlags {
++    // The value decrypted, but with a key other than the one `EncryptString`
++    // now uses, so it should be stored encrypted again.
++    bool should_reencrypt = false;
++
++    // The value did not decrypt because its key is unavailable for now and may
++    // be available later, so the cookie should be kept unread. A delegate sets
++    // it only while `EncryptString` fails, so that no cookie can be stored in
++    // the place of one kept.
++    bool temporarily_unavailable = false;
++  };
++
++  // Decrypts as `DecryptString` does, and sets `flags`. The default sets
++  // neither.
++  virtual bool DecryptStringWithFlags(const std::string& ciphertext,
++                                      std::string* plaintext,
++                                      DecryptFlags* flags);
+ };
+ 
+ }  // namespace net
+diff --git a/net/extras/sqlite/sqlite_persistent_cookie_store.cc b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
+index 8bdfeca146..86ca65dbc7 100644
+--- a/net/extras/sqlite/sqlite_persistent_cookie_store.cc
++++ b/net/extras/sqlite/sqlite_persistent_cookie_store.cc
+@@ -172,6 +172,14 @@ void HistogramCookieAge(const net::CanonicalCookie& cookie) {
+ 
+ namespace net {
+ 
++// CookieCryptoDelegate has no file of its own.
++bool CookieCryptoDelegate::DecryptStringWithFlags(const std::string& ciphertext,
++                                                  std::string* plaintext,
++                                                  DecryptFlags* flags) {
++  *flags = DecryptFlags();
++  return DecryptString(ciphertext, plaintext);
++}
++
+ base::TaskPriority GetCookieStoreBackgroundSequencePriority() {
+   return base::TaskPriority::USER_BLOCKING;
+ }
+@@ -385,6 +393,19 @@ class SQLitePersistentCookieStore::Backend
+     bool has_cross_site_ancestor;
+   };
+ 
++  // A cookie whose value the crypto delegate decrypted with a key other than
++  // the one it now encrypts with, and the value encrypted with that one.
++  struct ReencryptedCookie {
++    std::string name;
++    std::string host_key;
++    std::string top_frame_site_key;
++    std::string path;
++    int source_scheme;
++    int source_port;
++    bool has_cross_site_ancestor;
++    std::string encrypted_value;
++  };
++
+   // Steps through all results of |statement|, makes a cookie from each, and
+   // adds the cookie to |cookies|. Returns true if everything loaded
+   // successfully.
+@@ -393,7 +414,8 @@ class SQLitePersistentCookieStore::Backend
+       sql::Statement& statement,
+       absl::flat_hash_set<std::string>& top_frame_site_keys_to_delete,
+       std::vector<NonCanonicalCookieDeleteInfo>&
+-          non_canonical_cookies_to_delete);
++          non_canonical_cookies_to_delete,
++      std::vector<ReencryptedCookie>& cookies_to_reencrypt);
+ 
+   // Batch a cookie addition.
+   void AddCookie(const CanonicalCookie& cc);
+@@ -481,6 +503,9 @@ class SQLitePersistentCookieStore::Backend
+   void DeleteNonCanonicalCookies(
+       const std::vector<NonCanonicalCookieDeleteInfo>& cookies_to_delete);
+ 
++  // Stores each of `cookies`' values encrypted again.
++  void ReencryptCookies(const std::vector<ReencryptedCookie>& cookies);
++
+   // Batch a cookie operation (add or delete)
+   void BatchOperation(PendingOperation::OperationType op,
+                       const CanonicalCookie& cc);
+@@ -928,18 +953,20 @@ bool SQLitePersistentCookieStore::Backend::LoadCookiesForDomains(
+   std::vector<std::unique_ptr<CanonicalCookie>> cookies;
+   absl::flat_hash_set<std::string> top_frame_site_keys_to_delete;
+   std::vector<NonCanonicalCookieDeleteInfo> non_canonical_cookies_to_delete;
++  std::vector<ReencryptedCookie> cookies_to_reencrypt;
+   auto it = domains.begin();
+   bool ok = true;
+   for (; it != domains.end() && ok; ++it) {
+     smt.BindString(0, *it);
+-    ok =
+-        MakeCookiesFromSQLStatement(cookies, smt, top_frame_site_keys_to_delete,
+-                                    non_canonical_cookies_to_delete);
++    ok = MakeCookiesFromSQLStatement(
++        cookies, smt, top_frame_site_keys_to_delete,
++        non_canonical_cookies_to_delete, cookies_to_reencrypt);
+     smt.Reset(true);
+   }
+ 
+   DeleteTopFrameSiteKeys(std::move(top_frame_site_keys_to_delete));
+   DeleteNonCanonicalCookies(std::move(non_canonical_cookies_to_delete));
++  ReencryptCookies(cookies_to_reencrypt);
+ 
+   if (ok) {
+     base::AutoLock locked(lock_);
+@@ -983,6 +1010,38 @@ void SQLitePersistentCookieStore::Backend::DeleteTopFrameSiteKeys(
+   }
+ }
+ 
++void SQLitePersistentCookieStore::Backend::ReencryptCookies(
++    const std::vector<ReencryptedCookie>& cookies) {
++  if (cookies.empty()) {
++    return;
++  }
++
++  sql::Statement update_statement(db()->GetCachedStatement(
++      SQL_FROM_HERE,
++      "UPDATE cookies SET encrypted_value=? WHERE "
++      "name=? AND host_key=? AND top_frame_site_key=? AND path=? AND "
++      "source_scheme=? AND source_port=? AND has_cross_site_ancestor=?"));
++  sql::Transaction transaction(db());
++  if (!update_statement.is_valid() || !transaction.Begin()) {
++    return;
++  }
++
++  // A cookie that fails keeps its old value, which still decrypts.
++  for (const ReencryptedCookie& cookie : cookies) {
++    update_statement.BindBlob(0, cookie.encrypted_value);
++    update_statement.BindString(1, cookie.name);
++    update_statement.BindString(2, cookie.host_key);
++    update_statement.BindString(3, cookie.top_frame_site_key);
++    update_statement.BindString(4, cookie.path);
++    update_statement.BindInt(5, cookie.source_scheme);
++    update_statement.BindInt(6, cookie.source_port);
++    update_statement.BindBool(7, cookie.has_cross_site_ancestor);
++    update_statement.Run();
++    update_statement.Reset(true);
++  }
++  transaction.Commit();
++}
++
+ void SQLitePersistentCookieStore::Backend::DeleteNonCanonicalCookies(
+     const std::vector<NonCanonicalCookieDeleteInfo>& cookies_to_delete) {
+   if (cookies_to_delete.empty()) {
+@@ -1017,8 +1076,8 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+     std::vector<std::unique_ptr<CanonicalCookie>>& cookies,
+     sql::Statement& statement,
+     absl::flat_hash_set<std::string>& top_frame_site_keys_to_delete,
+-    std::vector<NonCanonicalCookieDeleteInfo>&
+-        non_canonical_cookies_to_delete) {
++    std::vector<NonCanonicalCookieDeleteInfo>& non_canonical_cookies_to_delete,
++    std::vector<ReencryptedCookie>& cookies_to_reencrypt) {
+   DCHECK(background_task_runner()->RunsTasksInCurrentSequence());
+   bool ok = true;
+   while (statement.Step()) {
+@@ -1043,10 +1102,18 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+         ok = false;
+         continue;
+       }
+-      bool decrypt_ok = crypto_->DecryptString(encrypted_value, &value);
++      CookieCryptoDelegate::DecryptFlags flags;
++      bool decrypt_ok =
++          crypto_->DecryptStringWithFlags(encrypted_value, &value, &flags);
+       if (!decrypt_ok) {
+         RecordCookieLoadProblem(CookieLoadProblem::kDecryptFailed);
+-        ok = false;
++        // A cookie whose key is unavailable for now stays in the database
++        // unread, for when it is available again, rather than failing the
++        // load, which would delete it with every other cookie of its domains.
++        // Nothing is stored in its place meanwhile, since nothing encrypts.
++        if (!flags.temporarily_unavailable) {
++          ok = false;
++        }
+         continue;
+       }
+       std::string correct_hash = crypto::SHA256HashString(domain);
+@@ -1056,6 +1123,20 @@ bool SQLitePersistentCookieStore::Backend::MakeCookiesFromSQLStatement(
+         ok = false;
+         continue;
+       }
++      std::string reencrypted_value;
++      if (flags.should_reencrypt &&
++          crypto_->EncryptString(value, &reencrypted_value)) {
++        cookies_to_reencrypt.push_back({
++            .name = statement.ColumnString(3),
++            .host_key = domain,
++            .top_frame_site_key = statement.ColumnString(2),
++            .path = statement.ColumnString(5),
++            .source_scheme = statement.ColumnInt(15),
++            .source_port = statement.ColumnInt(16),
++            .has_cross_site_ancestor = statement.ColumnBool(19),
++            .encrypted_value = std::move(reencrypted_value),
++        });
++      }
+       value = value.substr(correct_hash.length());
+     }
+ 
+diff --git a/services/network/network_context.cc b/services/network/network_context.cc
+index 66e2d04505..a47f708fda 100644
+--- a/services/network/network_context.cc
++++ b/services/network/network_context.cc
+@@ -309,6 +309,11 @@ class CookieOSCryptAsyncDelegate : public net::CookieCryptoDelegate {
+                      std::string* ciphertext) override;
+   bool DecryptString(const std::string& ciphertext,
+                      std::string* plaintext) override;
++#if BUILDFLAG(IS_DESKTOPOS)
++  bool DecryptStringWithFlags(const std::string& ciphertext,
++                              std::string* plaintext,
++                              DecryptFlags* flags) override;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ 
+  private:
+   void InitCallback(
+@@ -343,6 +348,22 @@ bool CookieOSCryptAsyncDelegate::DecryptString(const std::string& ciphertext,
+   return instance_->DecryptString(ciphertext, plaintext);
+ }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++// DesktopOS's browser encrypts only with its key agent's key, so a key is
++// temporarily unavailable only while nothing encrypts, as the flag requires.
++bool CookieOSCryptAsyncDelegate::DecryptStringWithFlags(
++    const std::string& ciphertext,
++    std::string* plaintext,
++    DecryptFlags* flags) {
++  os_crypt_async::Encryptor::DecryptFlags encryptor_flags;
++  const bool decrypted =
++      instance_->DecryptString(ciphertext, plaintext, &encryptor_flags);
++  flags->should_reencrypt = encryptor_flags.should_reencrypt;
++  flags->temporarily_unavailable = encryptor_flags.temporarily_unavailable;
++  return decrypted;
++}
++#endif  // BUILDFLAG(IS_DESKTOPOS)
++
+ void CookieOSCryptAsyncDelegate::InitCallback(
+     mojo::Remote<network::mojom::CookieEncryptionProvider> lifetime,
+     scoped_refptr<os_crypt_async::Encryptor> encryptor) {

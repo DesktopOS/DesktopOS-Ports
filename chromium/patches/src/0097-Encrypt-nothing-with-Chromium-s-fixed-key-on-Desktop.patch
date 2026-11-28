@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sat, 28 Nov 2026 16:48:54 -0500
+Subject: [PATCH 97/99] Encrypt nothing with Chromium's fixed key on DesktopOS
+
+PosixKeyProvider's key, which Linux encrypts with when it has no key
+store, is in every copy of Chromium, so data encrypted with it is in
+the clear to any program that can read the profile. DesktopOS's browser
+now only decrypts with it, and encrypts with its key agent's key alone.
+
+A browser the agent gives no key, as one a terminal starts, therefore
+encrypts nothing: the password store reports itself unavailable, as on
+macOS when the keychain is locked, so the browser offers to save no
+password, and cookies are kept only until it ends.
+---
+ chrome/browser/browser_process_impl.cc                    | 6 +++---
+ .../os_crypt/async/browser/desktopos_key_provider.cc      | 3 ++-
+ components/os_crypt/async/browser/posix_key_provider.cc   | 8 ++++++++
+ .../browser/password_store/login_database_async_helper.cc | 5 +++--
+ 4 files changed, 16 insertions(+), 6 deletions(-)
+
+diff --git a/chrome/browser/browser_process_impl.cc b/chrome/browser/browser_process_impl.cc
+index 3d544df243..8a6cfc4a33 100644
+--- a/chrome/browser/browser_process_impl.cc
++++ b/chrome/browser/browser_process_impl.cc
+@@ -1645,9 +1645,9 @@ void BrowserProcessImpl::PreMainMessageLoopRun() {
+ #endif  // BUILDFLAG(IS_LINUX)
+ 
+ #if BUILDFLAG(IS_DESKTOPOS)
+-  // The key DesktopOS's key agent keeps for the browser, which encrypts new
+-  // data. PosixKeyProvider's stays to read what was encrypted before, and to
+-  // encrypt when the agent gives no key.
++  // The key DesktopOS's key agent keeps for the browser, the only one that
++  // encrypts. PosixKeyProvider's stays to read what was encrypted with it, so
++  // a browser the agent gives no key encrypts nothing.
+   providers.emplace_back(
+       /*precedence=*/10u,
+       std::make_unique<os_crypt_async::DesktopOSKeyProvider>());
+diff --git a/components/os_crypt/async/browser/desktopos_key_provider.cc b/components/os_crypt/async/browser/desktopos_key_provider.cc
+index 9031f41aee..fb0cc6c9b3 100644
+--- a/components/os_crypt/async/browser/desktopos_key_provider.cc
++++ b/components/os_crypt/async/browser/desktopos_key_provider.cc
+@@ -52,7 +52,8 @@ base::expected<Encryptor::Key, KeyProvider::KeyError> GetKeyTask() {
+     LOG(WARNING) << "DesktopOS's key agent gave no key for saved passwords "
+                     "and cookies (error "
+                  << static_cast<int>(answered.status())
+-                 << "), so they are encrypted with the fixed POSIX key.";
++                 << "), so the browser saves no passwords and keeps cookies "
++                    "only until it ends.";
+     return base::unexpected(KeyProvider::KeyError::kTemporarilyUnavailable);
+   }
+   auto secret = answered.results().getSecret();
+diff --git a/components/os_crypt/async/browser/posix_key_provider.cc b/components/os_crypt/async/browser/posix_key_provider.cc
+index e1a8c66ce4..2592293ee4 100644
+--- a/components/os_crypt/async/browser/posix_key_provider.cc
++++ b/components/os_crypt/async/browser/posix_key_provider.cc
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <utility>
+ 
++#include "build/build_config.h"
+ #include "components/os_crypt/async/common/algorithm.mojom.h"
+ 
+ namespace os_crypt_async {
+@@ -33,7 +34,14 @@ void PosixKeyProvider::GetKey(KeyCallback callback) {
+ }
+ 
+ bool PosixKeyProvider::UseForEncryption() {
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The key is in every copy of Chromium, so it hides nothing from a program
++  // that can read the profile. DesktopOS's browser reads with it what was
++  // encrypted with it, and encrypts only with its key agent's key.
++  return false;
++#else
+   return true;
++#endif
+ }
+ 
+ }  // namespace os_crypt_async
+diff --git a/components/password_manager/core/browser/password_store/login_database_async_helper.cc b/components/password_manager/core/browser/password_store/login_database_async_helper.cc
+index 919ee98d91..64fd0dfa19 100644
+--- a/components/password_manager/core/browser/password_store/login_database_async_helper.cc
++++ b/components/password_manager/core/browser/password_store/login_database_async_helper.cc
+@@ -92,8 +92,9 @@ bool LoginDatabaseAsyncHelper::Initialize(
+ 
+ // On Windows encryption capability is expected to be available by default.
+ // On MacOS encrpytion is also expected to be available unless the user didn't
+-// unlock the Keychain.
+-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
++// unlock the Keychain. On DesktopOS it is available unless the key agent gave
++// the browser no key.
++#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_DESKTOPOS)
+   // Check that the backend works.
+   if (success && !is_encryption_available_) {
+     success = false;

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 19:15:36 -0500
-Subject: [PATCH 63/96] Start DesktopOS children through the OS's spawn
+Subject: [PATCH 63/99] Start DesktopOS children through the OS's spawn
  operations
 
 posix_spawn cannot ask for a restricted launch, so base::LaunchProcess

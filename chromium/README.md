@@ -643,15 +643,24 @@ Linux where it is a Unix:
   browser: a [secret](../../DesktopOS/services/keys.md#secrets) the agent makes the first time the
   browser asks for it, by the name `safe-storage`, and gives to it alone, which the manifest declares
   (`keys:secret/safe-storage`). Chromium encrypts with it as AES-256-GCM, under the tag `v11`
-  (`DesktopOSKeyProvider`, `0056` in [patches/src](patches/src)). The fixed key of
-  Chromium's POSIX key provider, which Linux falls back to without a key store, stays to read what
-  was encrypted with it, under `v10`; what is written from then on uses the agent's key, and nothing
-  re-encrypts what was there. The agent keeps secrets only for installed applications, so a browser
-  run from outside `/User/Apps` is given none: it encrypts new data with the fixed key, and what the
-  agent's key encrypted is temporarily unavailable to it rather than dropped. The key keeps a
-  profile's passwords and cookies from a program that can read its files but cannot ask the agent as
-  the browser; the agent's store is not encrypted, so it does not keep them from one that can read
-  the store.
+  (`DesktopOSKeyProvider`, `0056` in [patches/src](patches/src)), and with no other key. The fixed
+  key of Chromium's POSIX key provider, which Linux encrypts with when it has no key store, is in
+  every copy of Chromium, so the browser only decrypts with it (`0097`). What is under that key,
+  tagged `v10`, is encrypted again under the agent's: passwords and their notes when the browser
+  opens the password database (`0098`), and each cookie as it is loaded (`0099`). Other stores, such
+  as autofill's cards, keep a value under `v10` until they write it again.
+- **Without the key.** The agent gives a secret only to an installed application opened as itself
+  or started by the Loader, so a browser run from a Terminal or from outside `/User/Apps` has none,
+  and encrypts nothing: its password store reports itself unavailable, so it offers to save no
+  password; it keeps cookies only until it ends; and what the agent's key encrypted stays in the
+  profile unread, for the next browser that has the key. The cookie store would otherwise delete
+  every cookie of a domain one of whose cookies failed to decrypt, so `0099` has it leave a cookie
+  whose key is only unavailable for now, which is safe because nothing can be stored in its place
+  while nothing encrypts.
+- **What the key protects.** It keeps a profile's passwords and cookies from a program that can
+  read its files but cannot ask the agent as the browser. The agent's store is encrypted once the
+  person has a password ([keys.md](../../DesktopOS/services/keys.md#the-store)); without one it is
+  hidden but in the clear, so it does not keep them from whatever can read the disk.
 - **Notifications** are shown by the browser's own message center: DesktopOS has no notification
   service for a program to post to.
 - **The process singleton** is the OS's: the browser declares a
@@ -806,16 +815,19 @@ than the SDK's release has.
   machine's power being cut can come back empty, its LevelDB files gone but for `LOG` and `LOCK`
   ([next steps](#1-what-the-fundamentals-left-open)). It is intermittent, and the cause, in the
   browser's writes or the OS's file system, is not known.
+- **Run from a Terminal**, the browser makes `extensions/`, Chromium's directory of external
+  extensions, beside its program in `/User/Apps/Chromium`, which only a full-access program can
+  write. That changes the bundle, so the next opening from the desktop shows the sheet for a
+  changed application.
 - **Google services.** The build has no Google API keys, so sync, translation, safe browsing's
   lookups and the other services that need them are off, and an infobar says so.
 - **The log.** Expect Chromium's notes about what DesktopOS's Ozone platform and base do not
   implement (the screen saver and idle time, modal windows, the battery, resident page counts), a
   missing `liboptimization_guide_internal.so`, which it loads only if it is there, and a repeated
   "Requested load of chrome://newtab/ for incorrect profile type".
-- **Not tried.** WebGPU on the laptop's RADV, importing bookmarks from a file, a profile holding
-  data under `v10`, a browser run from outside `/User/Apps`, a PDF from the network, and the PDF
-  viewer's annotations and saving a document changed in it. Latency and audio-video
-  synchronization have not been measured.
+- **Not tried.** WebGPU on the laptop's RADV, importing bookmarks from a file, a browser run from
+  outside `/User/Apps`, a PDF from the network, and the PDF viewer's annotations and saving a
+  document changed in it. Latency and audio-video synchronization have not been measured.
 
 ## Next steps
 
