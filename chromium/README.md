@@ -589,10 +589,23 @@ Linux where it is a Unix:
   offered where VA-API decodes it ([video decoding](#how-it-is-ported)), and not elsewhere.
 - **Cameras.** There are none: the video capture service lists no devices and opens none, since
   DesktopOS has no camera driver.
-- **HID devices.** There are none: WebHID's service lists no devices and opens none, since
-  DesktopOS gives programs no HID devices to open.
-- **Serial ports and USB devices.** There are none, for the same reason: Web Serial's port
-  manager lists no ports and opens none, and WebUSB's service lists no devices. Chromium builds
+- **HID devices.** WebHID, and WebAuthn's security keys, which Chromium also reaches through the
+  device service, open the OS's HID devices (`0067`). DesktopOS names each function of a HID
+  device, whether on USB, Bluetooth or I2C, in the device registry's `hid` class
+  ([programs](../../DesktopOS/drivers/i2c.md#programs)), and `HidServiceDesktopOS` watches the
+  class and opens each function with the `devices:hid` the manifest declares, which the review
+  sheet asks about. A function is a platform device, as a top-level collection is on Windows, so
+  the functions of a device that has several, each one application collection, are merged by the
+  OS's name for the device. `HidConnectionDesktopOS` reads each function's input reports and sends
+  output and feature reports to the function their ID belongs to, all on one thread running the
+  OS's executor. Whatever a page is allowed, the OS keeps keyboards', pointers', digitizers' and
+  system controls' input and output reports from the browser, which Chromium protects from pages
+  anyway but for digitizers'. A USB device's serial number string is its serial number. Chromium
+  keeps a page's permission across restarts only for a device with one, so a Bluetooth device's
+  lasts until the browser ends or the OS takes the device away. No security key has been tried.
+- **Serial ports and USB devices.** There are none, since DesktopOS gives programs no serial ports
+  or USB devices to open: Web Serial's port manager lists no ports and opens none, and WebUSB's
+  service lists no devices. Chromium builds
   its serial code only where it can enumerate ports, so DesktopOS's port manager is a small one of
   its own in the device service (`device_service.cc`).
 - **The battery.** The device service has only its default battery reader, which reads nothing, so

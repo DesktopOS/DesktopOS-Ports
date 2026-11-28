@@ -1,0 +1,1005 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 9 Nov 2026 21:14:46 -0500
+Subject: [PATCH 67/95] Open DesktopOS's HID devices for WebHID
+
+DesktopOS had no HID service, so HidService::Create returned null and
+the browser stopped on HidManagerImpl's DCHECK when anything first asked
+the device service for its HID manager, as a page using WebHID does.
+
+HidServiceDesktopOS watches the device registry's `hid` class, in which
+DesktopOS names each function of a HID device, and opens each with the
+browser's devices:hid grant to describe it. A function is a platform
+device, as a top-level collection is on Windows: a device that is one
+function is one HidDeviceInfo, and the functions of one that is several,
+each one application collection, are merged by the OS's name for the
+device. HidConnectionDesktopOS keeps a channel to each function of the
+device, reads the input reports of each the OS does not withhold, and
+sends output and feature reports to the function their ID belongs to.
+Every call to the OS is made on one thread running the OS's executor.
+---
+ services/device/hid/BUILD.gn                  |  16 +
+ .../device/hid/hid_connection_desktopos.cc    | 339 +++++++++++++++
+ .../device/hid/hid_connection_desktopos.h     |  83 ++++
+ services/device/hid/hid_service.cc            |   4 +
+ services/device/hid/hid_service_desktopos.cc  | 393 ++++++++++++++++++
+ services/device/hid/hid_service_desktopos.h   |  85 ++++
+ 6 files changed, 920 insertions(+)
+ create mode 100644 services/device/hid/hid_connection_desktopos.cc
+ create mode 100644 services/device/hid/hid_connection_desktopos.h
+ create mode 100644 services/device/hid/hid_service_desktopos.cc
+ create mode 100644 services/device/hid/hid_service_desktopos.h
+
+diff --git a/services/device/hid/BUILD.gn b/services/device/hid/BUILD.gn
+index 82e19fb01d..5a711494db 100644
+--- a/services/device/hid/BUILD.gn
++++ b/services/device/hid/BUILD.gn
+@@ -94,6 +94,22 @@ source_set("hid") {
+     ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [
++      "hid_connection_desktopos.cc",
++      "hid_connection_desktopos.h",
++      "hid_service_desktopos.cc",
++      "hid_service_desktopos.h",
++    ]
++
++    # The device registry's and HID devices' protocols, and the OS libraries
++    # under them, from the SDK.
++    libs = [
++      "capnp-hid",
++      "base-cpp",
++    ]
++  }
++
+   if (is_android) {
+     sources += [
+       "hid_connection_android.cc",
+diff --git a/services/device/hid/hid_connection_desktopos.cc b/services/device/hid/hid_connection_desktopos.cc
+new file mode 100644
+index 0000000000..71d1f57955
+--- /dev/null
++++ b/services/device/hid/hid_connection_desktopos.cc
+@@ -0,0 +1,339 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/device/hid/hid_connection_desktopos.h"
++
++#include <base/rpc/client.h>
++#include <hid.capnp.h>
++#include <hid.rpc.h>
++
++#include <functional>
++#include <optional>
++#include <utility>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted_memory.h"
++#include "base/no_destructor.h"
++#include "base/threading/platform_thread.h"
++#include "components/device_event_log/device_event_log.h"
++
++namespace device {
++
++namespace {
++
++// Reports taken from a function's FIFO in one read.
++constexpr uint32_t kReadBatch = 64;
++
++// The thread DesktopOSHidExecutor runs on.
++class HidThread : public base::PlatformThread::Delegate {
++ public:
++  HidThread() {
++    CHECK(executor_.valid());
++    CHECK(base::PlatformThread::CreateNonJoinable(0, this));
++  }
++
++  desktop::base::Executor& executor() { return executor_; }
++
++  void ThreadMain() override {
++    base::PlatformThread::SetName("DesktopOSHid");
++    executor_.run();
++  }
++
++ private:
++  desktop::base::Executor executor_;
++};
++
++std::vector<uint8_t> BytesOf(capnp::Data::Reader data) {
++  // SAFETY: a Data reader's begin() points at its size() bytes in the message.
++  auto bytes =
++      UNSAFE_BUFFERS(base::span<const uint8_t>(data.begin(), data.size()));
++  return std::vector<uint8_t>(bytes.begin(), bytes.end());
++}
++
++}  // namespace
++
++desktop::base::Executor& DesktopOSHidExecutor() {
++  static base::NoDestructor<HidThread> thread;
++  return thread->executor();
++}
++
++// The executor's side of a connection: a client of each function, and a read
++// of each the OS does not withhold. Used only on the executor's thread once
++// started, and kept by the work in flight there after the connection closes.
++class HidConnectionDesktopOS::Link {
++ public:
++  struct Open {
++    base::flat_set<uint8_t> report_ids;
++    bool withheld = false;
++    std::unique_ptr<desktop::base::rpc::Client> transport;
++    std::unique_ptr<desktop::rpc::HidDevice::Client> hid;
++  };
++
++  Link(scoped_refptr<base::SequencedTaskRunner> task_runner,
++       base::WeakPtr<HidConnectionDesktopOS> connection,
++       bool has_report_id)
++      : task_runner_(std::move(task_runner)),
++        connection_(std::move(connection)),
++        has_report_id_(has_report_id) {}
++
++  static void Start(std::shared_ptr<Link> link,
++                    std::shared_ptr<std::vector<Function>> functions) {
++    auto& executor = DesktopOSHidExecutor();
++    for (auto& function : *functions) {
++      Open open;
++      open.report_ids = function.report_ids;
++      open.withheld = function.withheld;
++      open.transport = std::make_unique<desktop::base::rpc::Client>(
++          executor, std::move(function.channel),
++          desktop::rpc::HidDevice::kInterfaceId);
++      open.hid =
++          std::make_unique<desktop::rpc::HidDevice::Client>(*open.transport);
++      open.transport->start();
++      link->functions_.push_back(std::move(open));
++    }
++    for (size_t index = 0; index < link->functions_.size(); ++index) {
++      if (!link->functions_[index].withheld) {
++        executor.spawn(Read(link, index));
++      }
++    }
++  }
++
++  // Fails every call in flight, which ends the reads.
++  void Close() {
++    closed_ = true;
++    for (auto& open : functions_) {
++      open.transport->stop();
++    }
++  }
++
++  static desktop::base::Task Read(std::shared_ptr<Link> link, size_t index) {
++    while (!link->closed_) {
++      auto request = link->functions_[index].hid->readRequest();
++      request.setCount(kReadBatch);
++      auto read = co_await request.send();
++      if (link->closed_) {
++        co_return;
++      }
++      if (!read.ok()) {
++        HID_LOG(EVENT) << "Reading a DesktopOS HID device failed with "
++                       << static_cast<long>(read.status()) << ".";
++        co_return;
++      }
++      for (auto report : read.results().getReports()) {
++        // The OS's report starts with its ID only where the device declares
++        // IDs, and Chromium's always does.
++        std::vector<uint8_t> bytes;
++        if (!link->has_report_id_) {
++          bytes.push_back(0);
++        }
++        auto data = BytesOf(report.getData());
++        bytes.insert(bytes.end(), data.begin(), data.end());
++        if (bytes.empty()) {
++          continue;
++        }
++        link->task_runner_->PostTask(
++            FROM_HERE,
++            base::BindOnce(
++                &HidConnectionDesktopOS::OnInputReport, link->connection_,
++                base::MakeRefCounted<base::RefCountedBytes>(std::move(bytes))));
++      }
++    }
++  }
++
++  static desktop::base::Task Write(std::shared_ptr<Link> link,
++                                   uint8_t report_id,
++                                   std::vector<uint8_t> body,
++                                   std::shared_ptr<WriteCallback> done) {
++    bool sent = false;
++    if (auto* hid = link->FunctionFor(report_id)) {
++      auto request = hid->setOutputRequest();
++      request.setReportId(report_id);
++      request.setReport(capnp::Data::Reader(body.data(), body.size()));
++      auto answer = co_await request.send();
++      sent = answer.ok();
++      if (!sent) {
++        HID_LOG(EVENT) << "Output report " << static_cast<int>(report_id)
++                       << " failed with " << static_cast<long>(answer.status())
++                       << ".";
++      }
++    }
++    link->task_runner_->PostTask(FROM_HERE,
++                                 base::BindOnce(std::move(*done), sent));
++  }
++
++  static desktop::base::Task GetFeature(std::shared_ptr<Link> link,
++                                        uint8_t report_id,
++                                        std::shared_ptr<ReadCallback> done) {
++    std::optional<std::vector<uint8_t>> report;
++    if (auto* hid = link->FunctionFor(report_id)) {
++      auto request = hid->getFeatureRequest();
++      request.setReportId(report_id);
++      auto answer = co_await request.send();
++      if (answer.ok()) {
++        // With the ID first where the device declares IDs, as on Linux.
++        report.emplace();
++        if (report_id) {
++          report->push_back(report_id);
++        }
++        auto data = BytesOf(answer.results().getReport());
++        report->insert(report->end(), data.begin(), data.end());
++      } else {
++        HID_LOG(EVENT) << "Getting feature report "
++                       << static_cast<int>(report_id) << " failed with "
++                       << static_cast<long>(answer.status()) << ".";
++      }
++    }
++    if (!report) {
++      link->task_runner_->PostTask(
++          FROM_HERE, base::BindOnce(std::move(*done), false, nullptr, 0));
++      co_return;
++    }
++    auto size = report->size();
++    link->task_runner_->PostTask(
++        FROM_HERE, base::BindOnce(std::move(*done), true,
++                                  base::MakeRefCounted<base::RefCountedBytes>(
++                                      std::move(*report)),
++                                  size));
++  }
++
++  static desktop::base::Task SendFeature(std::shared_ptr<Link> link,
++                                         uint8_t report_id,
++                                         std::vector<uint8_t> body,
++                                         std::shared_ptr<WriteCallback> done) {
++    bool sent = false;
++    if (auto* hid = link->FunctionFor(report_id)) {
++      auto request = hid->setFeatureRequest();
++      request.setReportId(report_id);
++      request.setReport(capnp::Data::Reader(body.data(), body.size()));
++      auto answer = co_await request.send();
++      sent = answer.ok();
++      if (!sent) {
++        HID_LOG(EVENT) << "Feature report " << static_cast<int>(report_id)
++                       << " failed with " << static_cast<long>(answer.status())
++                       << ".";
++      }
++    }
++    link->task_runner_->PostTask(FROM_HERE,
++                                 base::BindOnce(std::move(*done), sent));
++  }
++
++ private:
++  // The function report `report_id` belongs to, or null.
++  desktop::rpc::HidDevice::Client* FunctionFor(uint8_t report_id) {
++    if (closed_) {
++      return nullptr;
++    }
++    for (auto& open : functions_) {
++      if (open.report_ids.contains(report_id)) {
++        return open.hid.get();
++      }
++    }
++    return nullptr;
++  }
++
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  const base::WeakPtr<HidConnectionDesktopOS> connection_;
++  const bool has_report_id_;
++  bool closed_ = false;
++  std::vector<Open> functions_;
++};
++
++HidConnectionDesktopOS::Function::Function(base::flat_set<uint8_t> report_ids,
++                                           desktop::base::Channel channel,
++                                           bool withheld)
++    : report_ids(std::move(report_ids)),
++      channel(std::move(channel)),
++      withheld(withheld) {}
++HidConnectionDesktopOS::Function::Function(Function&&) = default;
++HidConnectionDesktopOS::Function& HidConnectionDesktopOS::Function::operator=(
++    Function&&) = default;
++HidConnectionDesktopOS::Function::~Function() = default;
++
++// static
++scoped_refptr<HidConnection> HidConnectionDesktopOS::Create(
++    scoped_refptr<HidDeviceInfo> device_info,
++    std::vector<Function> functions,
++    bool allow_protected_reports,
++    bool allow_fido_reports) {
++  auto has_report_id = device_info->has_report_id();
++  scoped_refptr<HidConnectionDesktopOS> connection =
++      base::WrapRefCounted(new HidConnectionDesktopOS(
++          std::move(device_info), allow_protected_reports, allow_fido_reports));
++  connection->link_ = std::make_shared<Link>(
++      base::SequencedTaskRunner::GetCurrentDefault(),
++      connection->weak_factory_.GetWeakPtr(), has_report_id);
++  auto link = connection->link_;
++  auto pending = std::make_shared<std::vector<Function>>(std::move(functions));
++  DesktopOSHidExecutor().post([link, pending] { Link::Start(link, pending); });
++  return connection;
++}
++
++HidConnectionDesktopOS::HidConnectionDesktopOS(
++    scoped_refptr<HidDeviceInfo> device_info,
++    bool allow_protected_reports,
++    bool allow_fido_reports)
++    : HidConnection(std::move(device_info),
++                    allow_protected_reports,
++                    allow_fido_reports) {}
++
++HidConnectionDesktopOS::~HidConnectionDesktopOS() = default;
++
++void HidConnectionDesktopOS::PlatformClose() {
++  auto link = std::move(link_);
++  if (link) {
++    DesktopOSHidExecutor().post([link] { link->Close(); });
++  }
++}
++
++void HidConnectionDesktopOS::PlatformWrite(
++    scoped_refptr<base::RefCountedBytes> buffer,
++    WriteCallback callback) {
++  // The ID first, then the body, as the OS takes them apart.
++  auto bytes = base::span(buffer->as_vector());
++  uint8_t report_id = bytes[0];
++  auto rest = bytes.subspan(1u);
++  std::vector<uint8_t> body(rest.begin(), rest.end());
++  auto done = std::make_shared<WriteCallback>(std::move(callback));
++  auto link = link_;
++  DesktopOSHidExecutor().post([link, report_id, body, done] {
++    DesktopOSHidExecutor().spawn(Link::Write(link, report_id, body, done));
++  });
++}
++
++void HidConnectionDesktopOS::PlatformGetFeatureReport(uint8_t report_id,
++                                                      ReadCallback callback) {
++  auto done = std::make_shared<ReadCallback>(std::move(callback));
++  auto link = link_;
++  DesktopOSHidExecutor().post([link, report_id, done] {
++    DesktopOSHidExecutor().spawn(Link::GetFeature(link, report_id, done));
++  });
++}
++
++void HidConnectionDesktopOS::PlatformSendFeatureReport(
++    scoped_refptr<base::RefCountedBytes> buffer,
++    WriteCallback callback) {
++  auto bytes = base::span(buffer->as_vector());
++  uint8_t report_id = bytes[0];
++  auto rest = bytes.subspan(1u);
++  std::vector<uint8_t> body(rest.begin(), rest.end());
++  auto done = std::make_shared<WriteCallback>(std::move(callback));
++  auto link = link_;
++  DesktopOSHidExecutor().post([link, report_id, body, done] {
++    DesktopOSHidExecutor().spawn(
++        Link::SendFeature(link, report_id, body, done));
++  });
++}
++
++void HidConnectionDesktopOS::OnInputReport(
++    scoped_refptr<base::RefCountedBytes> buffer) {
++  if (closed()) {
++    return;
++  }
++  auto size = buffer->size();
++  ProcessInputReport(std::move(buffer), size);
++}
++
++}  // namespace device
+diff --git a/services/device/hid/hid_connection_desktopos.h b/services/device/hid/hid_connection_desktopos.h
+new file mode 100644
+index 0000000000..97fb7900c7
+--- /dev/null
++++ b/services/device/hid/hid_connection_desktopos.h
+@@ -0,0 +1,83 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef SERVICES_DEVICE_HID_HID_CONNECTION_DESKTOPOS_H_
++#define SERVICES_DEVICE_HID_HID_CONNECTION_DESKTOPOS_H_
++
++#include <base/channel.h>
++#include <base/executor.h>
++
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "base/containers/flat_set.h"
++#include "base/memory/scoped_refptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/task/sequenced_task_runner.h"
++#include "services/device/hid/hid_connection.h"
++
++namespace device {
++
++// The thread every call to DesktopOS's HID devices is made on, an executor of
++// the OS's, which the service and each connection post their work to. Started
++// on first use and kept for the life of the process.
++desktop::base::Executor& DesktopOSHidExecutor();
++
++// A connection to a DesktopOS HID device: a channel to each of its functions,
++// opened through the device registry, each answering for the report IDs of its
++// collections, as a Windows connection has a handle for each top-level
++// collection. Input reports are read on the executor's thread from each
++// function the OS does not withhold and handed to this sequence; output and
++// feature reports go to the function their ID belongs to.
++class HidConnectionDesktopOS : public HidConnection {
++ public:
++  struct Function {
++    Function(base::flat_set<uint8_t> report_ids,
++             desktop::base::Channel channel,
++             bool withheld);
++    Function(Function&&);
++    Function& operator=(Function&&);
++    ~Function();
++
++    base::flat_set<uint8_t> report_ids;
++    desktop::base::Channel channel;
++    bool withheld = false;
++  };
++
++  static scoped_refptr<HidConnection> Create(
++      scoped_refptr<HidDeviceInfo> device_info,
++      std::vector<Function> functions,
++      bool allow_protected_reports,
++      bool allow_fido_reports);
++
++  HidConnectionDesktopOS(const HidConnectionDesktopOS&) = delete;
++  HidConnectionDesktopOS& operator=(const HidConnectionDesktopOS&) = delete;
++
++ private:
++  class Link;
++
++  HidConnectionDesktopOS(scoped_refptr<HidDeviceInfo> device_info,
++                         bool allow_protected_reports,
++                         bool allow_fido_reports);
++  ~HidConnectionDesktopOS() override;
++
++  void PlatformClose() override;
++  void PlatformWrite(scoped_refptr<base::RefCountedBytes> buffer,
++                     WriteCallback callback) override;
++  void PlatformGetFeatureReport(uint8_t report_id,
++                                ReadCallback callback) override;
++  void PlatformSendFeatureReport(scoped_refptr<base::RefCountedBytes> buffer,
++                                 WriteCallback callback) override;
++
++  void OnInputReport(scoped_refptr<base::RefCountedBytes> buffer);
++
++  // The executor's side, which outlives this until its reads have ended.
++  std::shared_ptr<Link> link_;
++  base::WeakPtrFactory<HidConnectionDesktopOS> weak_factory_{this};
++};
++
++}  // namespace device
++
++#endif  // SERVICES_DEVICE_HID_HID_CONNECTION_DESKTOPOS_H_
+diff --git a/services/device/hid/hid_service.cc b/services/device/hid/hid_service.cc
+index 7f37eeded0..d21e16f44b 100644
+--- a/services/device/hid/hid_service.cc
++++ b/services/device/hid/hid_service.cc
+@@ -30,6 +30,8 @@
+ #include "services/device/hid/hid_service_fuchsia.h"
+ #elif BUILDFLAG(IS_ANDROID)
+ #include "services/device/hid/hid_service_android.h"
++#elif BUILDFLAG(IS_DESKTOPOS)
++#include "services/device/hid/hid_service_desktopos.h"
+ #endif
+ 
+ namespace device {
+@@ -80,6 +82,8 @@ std::unique_ptr<HidService> HidService::Create() {
+   return std::make_unique<HidServiceFuchsia>();
+ #elif BUILDFLAG(IS_ANDROID)
+   return std::make_unique<HidServiceAndroid>();
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return std::make_unique<HidServiceDesktopOS>();
+ #else
+   return nullptr;
+ #endif
+diff --git a/services/device/hid/hid_service_desktopos.cc b/services/device/hid/hid_service_desktopos.cc
+new file mode 100644
+index 0000000000..ff8457bc22
+--- /dev/null
++++ b/services/device/hid/hid_service_desktopos.cc
+@@ -0,0 +1,393 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "services/device/hid/hid_service_desktopos.h"
++
++#include <base/async.h>
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <device.capnp.h>
++#include <device.rpc.h>
++#include <hid.capnp.h>
++#include <hid.rpc.h>
++
++#include <algorithm>
++#include <map>
++#include <optional>
++#include <set>
++#include <utility>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/logging.h"
++#include "base/task/sequenced_task_runner.h"
++#include "components/device_event_log/device_event_log.h"
++#include "services/device/hid/hid_connection_desktopos.h"
++#include "services/device/hid/hid_device_info.h"
++#include "services/device/hid/hid_report_descriptor.h"
++
++namespace device {
++
++namespace {
++
++// A top-level collection's type when it is an application collection, the
++// only kind the OS divides a device by.
++constexpr uint32_t kApplicationCollection = 1;
++
++std::vector<uint8_t> BytesOf(capnp::Data::Reader data) {
++  // SAFETY: a Data reader's begin() points at its size() bytes in the message.
++  auto bytes =
++      UNSAFE_BUFFERS(base::span<const uint8_t>(data.begin(), data.size()));
++  return std::vector<uint8_t>(bytes.begin(), bytes.end());
++}
++
++mojom::HidBusType BusOf(::HidBus bus) {
++  switch (bus) {
++    case ::HidBus::USB:
++      return mojom::HidBusType::kHIDBusTypeUSB;
++    case ::HidBus::BLUETOOTH:
++      return mojom::HidBusType::kHIDBusTypeBluetooth;
++    case ::HidBus::I2C:
++      return mojom::HidBusType::kHIDBusTypeI2C;
++    default:
++      return mojom::HidBusType::kHIDBusTypeUnknown;
++  }
++}
++
++// The longest of `reports`, in bytes, as HidReportDescriptor counts them.
++size_t LongestReport(
++    const std::vector<mojom::HidReportDescriptionPtr>& reports) {
++  size_t longest = 0;
++  for (const auto& report : reports) {
++    size_t bits = 0;
++    for (const auto& item : report->items) {
++      bits += size_t{item->report_size} * item->report_count;
++    }
++    longest = std::max(longest, bits);
++  }
++  return longest / 8;
++}
++
++// What Connect opens: a function's name, its report IDs and whether the OS
++// withholds its input.
++struct Wanted {
++  std::string name;
++  base::flat_set<uint8_t> report_ids;
++  bool withheld = false;
++};
++
++using OpenedCallback =
++    base::OnceCallback<void(std::vector<HidConnectionDesktopOS::Function>)>;
++
++}  // namespace
++
++DesktopOSHidFunction::DesktopOSHidFunction() = default;
++DesktopOSHidFunction::DesktopOSHidFunction(DesktopOSHidFunction&&) = default;
++DesktopOSHidFunction& DesktopOSHidFunction::operator=(DesktopOSHidFunction&&) =
++    default;
++DesktopOSHidFunction::~DesktopOSHidFunction() = default;
++
++// The executor's side of the service: a connection to the device registry,
++// whose `hid` class it watches, telling the service of each function that
++// comes and goes, and through which Connect opens functions. Used only on the
++// executor's thread once started.
++class HidServiceDesktopOS::Watcher {
++ public:
++  Watcher(scoped_refptr<base::SequencedTaskRunner> task_runner,
++          base::WeakPtr<HidServiceDesktopOS> service)
++      : task_runner_(std::move(task_runner)), service_(std::move(service)) {}
++
++  static desktop::base::Task Run(std::shared_ptr<Watcher> watcher) {
++    auto& executor = DesktopOSHidExecutor();
++    auto opened = co_await desktop::base::openService(executor, "devices");
++    if (!opened.ok() || watcher->stopped_) {
++      LOG(ERROR) << "DesktopOS's device registry would not open, so there "
++                    "are no HID devices.";
++      watcher->Enumerated();
++      co_return;
++    }
++    watcher->transport_ = std::make_unique<desktop::base::rpc::Client>(
++        executor, opened.handles.service.take(),
++        desktop::rpc::DeviceRegistry::kInterfaceId);
++    watcher->registry_ = std::make_unique<desktop::rpc::DeviceRegistry::Client>(
++        *watcher->transport_);
++    watcher->transport_->start();
++
++    // Generation zero answers at once, and later ones once the registry's
++    // membership changes, each with the class's whole list.
++    uint64_t generation = 0;
++    std::set<std::string> known;
++    while (!watcher->stopped_) {
++      auto request = watcher->registry_->watchRequest();
++      request.setClass("hid");
++      request.setGeneration(generation);
++      auto watched = co_await request.send();
++      if (watcher->stopped_ || !watched.ok()) {
++        break;
++      }
++      generation = watched.results().getGeneration();
++      std::set<std::string> listed;
++      for (auto name : watched.results().getDevices()) {
++        listed.insert(name.cStr());
++      }
++      for (const auto& name : known) {
++        if (!listed.contains(name)) {
++          watcher->task_runner_->PostTask(
++              FROM_HERE, base::BindOnce(&HidServiceDesktopOS::OnRemoved,
++                                        watcher->service_, name));
++        }
++      }
++      for (const auto& name : listed) {
++        if (known.contains(name)) {
++          continue;
++        }
++        auto function = co_await Describe(watcher, name);
++        if (function) {
++          watcher->task_runner_->PostTask(
++              FROM_HERE,
++              base::BindOnce(&HidServiceDesktopOS::OnAdded, watcher->service_,
++                             std::move(*function)));
++        }
++      }
++      known = std::move(listed);
++      watcher->Enumerated();
++    }
++    watcher->Enumerated();
++  }
++
++  static desktop::base::Task Open(std::shared_ptr<Watcher> watcher,
++                                  std::vector<Wanted> wanted,
++                                  std::shared_ptr<OpenedCallback> done) {
++    std::vector<HidConnectionDesktopOS::Function> functions;
++    for (auto& function : wanted) {
++      if (!watcher->registry_ || watcher->stopped_) {
++        break;
++      }
++      auto request = watcher->registry_->openRequest();
++      request.setName(function.name.c_str());
++      auto opened = co_await request.send();
++      if (!opened.ok()) {
++        HID_LOG(EVENT) << "Opening " << function.name << " failed with "
++                       << static_cast<long>(opened.status()) << ".";
++        continue;
++      }
++      functions.emplace_back(std::move(function.report_ids),
++                             opened.handles.device.take(), function.withheld);
++    }
++    auto opened =
++        std::make_shared<std::vector<HidConnectionDesktopOS::Function>>(
++            std::move(functions));
++    watcher->task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](std::shared_ptr<OpenedCallback> done,
++               std::shared_ptr<std::vector<HidConnectionDesktopOS::Function>>
++                   opened) { std::move(*done).Run(std::move(*opened)); },
++            done, opened));
++  }
++
++  // Ends the watch, failing the call in flight.
++  void Stop() {
++    stopped_ = true;
++    if (transport_) {
++      transport_->stop();
++    }
++  }
++
++ private:
++  // What the function the registry calls `name` says of itself, or nothing if
++  // it would not open, as without the `devices:hid` grant.
++  static desktop::base::Async<std::optional<DesktopOSHidFunction>> Describe(
++      std::shared_ptr<Watcher> watcher,
++      std::string name) {
++    auto open = watcher->registry_->openRequest();
++    open.setName(name.c_str());
++    auto opened = co_await open.send();
++    if (!opened.ok()) {
++      if (opened.status() == desktop::SystemCallError::kAccessDenied) {
++        if (!watcher->refused_) {
++          LOG(ERROR) << "DesktopOS gives the browser no HID device: it has no "
++                        "devices:hid grant.";
++          watcher->refused_ = true;
++        }
++      } else {
++        HID_LOG(EVENT) << "Opening " << name << " failed with "
++                       << static_cast<long>(opened.status()) << ".";
++      }
++      co_return std::nullopt;
++    }
++
++    desktop::base::rpc::Client transport(DesktopOSHidExecutor(),
++                                         opened.handles.device.take(),
++                                         desktop::rpc::HidDevice::kInterfaceId);
++    desktop::rpc::HidDevice::Client hid(transport);
++    transport.start();
++    auto described = co_await hid.describeRequest().send();
++    transport.stop();
++    if (!described.ok()) {
++      HID_LOG(EVENT) << "Describing " << name << " failed with "
++                     << static_cast<long>(described.status()) << ".";
++      co_return std::nullopt;
++    }
++
++    auto results = described.results();
++    DesktopOSHidFunction function;
++    function.name = std::move(name);
++    function.vendor = results.getVendor();
++    function.product = results.getProduct();
++    function.product_name = results.getName().cStr();
++    function.serial = results.getSerial().cStr();
++    function.bus = BusOf(results.getBus());
++    function.device = results.getDevice().cStr();
++    function.report_descriptor = BytesOf(results.getReportDescriptor());
++    for (auto collection : results.getCollections()) {
++      function.collections.push_back(collection);
++    }
++    function.withheld = results.getWithheld();
++    co_return function;
++  }
++
++  void Enumerated() {
++    if (enumerated_) {
++      return;
++    }
++    enumerated_ = true;
++    task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(&HidServiceDesktopOS::OnEnumerated, service_));
++  }
++
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  const base::WeakPtr<HidServiceDesktopOS> service_;
++  bool stopped_ = false;
++  bool enumerated_ = false;
++  bool refused_ = false;
++  std::unique_ptr<desktop::base::rpc::Client> transport_;
++  std::unique_ptr<desktop::rpc::DeviceRegistry::Client> registry_;
++};
++
++HidServiceDesktopOS::HidServiceDesktopOS() {
++  watcher_ =
++      std::make_shared<Watcher>(base::SequencedTaskRunner::GetCurrentDefault(),
++                                weak_factory_.GetWeakPtr());
++  auto watcher = watcher_;
++  DesktopOSHidExecutor().post(
++      [watcher] { DesktopOSHidExecutor().spawn(Watcher::Run(watcher)); });
++}
++
++HidServiceDesktopOS::~HidServiceDesktopOS() {
++  auto watcher = std::move(watcher_);
++  DesktopOSHidExecutor().post([watcher] { watcher->Stop(); });
++}
++
++void HidServiceDesktopOS::Connect(const std::string& device_guid,
++                                  bool allow_protected_reports,
++                                  bool allow_fido_reports,
++                                  ConnectCallback callback) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  const auto& entry = devices().find(device_guid);
++  if (entry == devices().end()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback), nullptr));
++    return;
++  }
++  scoped_refptr<HidDeviceInfo> device_info = entry->second;
++
++  std::vector<Wanted> wanted;
++  for (const auto& function : device_info->platform_device_id_map()) {
++    auto withheld = withheld_.find(function.platform_device_id);
++    wanted.push_back({function.platform_device_id, function.report_ids,
++                      withheld != withheld_.end() && withheld->second});
++  }
++  auto done = std::make_shared<OpenedCallback>(base::BindOnce(
++      [](scoped_refptr<HidDeviceInfo> device_info, bool allow_protected_reports,
++         bool allow_fido_reports, ConnectCallback callback,
++         std::vector<HidConnectionDesktopOS::Function> functions) {
++        if (functions.empty()) {
++          std::move(callback).Run(nullptr);
++          return;
++        }
++        std::move(callback).Run(HidConnectionDesktopOS::Create(
++            std::move(device_info), std::move(functions),
++            allow_protected_reports, allow_fido_reports));
++      },
++      device_info, allow_protected_reports, allow_fido_reports,
++      std::move(callback)));
++  auto watcher = watcher_;
++  auto pending = std::make_shared<std::vector<Wanted>>(std::move(wanted));
++  DesktopOSHidExecutor().post([watcher, pending, done] {
++    DesktopOSHidExecutor().spawn(
++        Watcher::Open(watcher, std::move(*pending), done));
++  });
++}
++
++base::WeakPtr<HidService> HidServiceDesktopOS::GetWeakPtr() {
++  return weak_factory_.GetWeakPtr();
++}
++
++// A device that is one function is one platform device with every collection.
++// One that is several has one application collection in each, which
++// HidService merges by the OS's name for the device.
++void HidServiceDesktopOS::OnAdded(DesktopOSHidFunction function) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  std::vector<mojom::HidCollectionInfoPtr> collections;
++  bool has_report_id = false;
++  size_t max_input = 0;
++  size_t max_output = 0;
++  size_t max_feature = 0;
++  HidReportDescriptor(function.report_descriptor)
++      .GetDetails(&collections, &has_report_id, &max_input, &max_output,
++                  &max_feature);
++
++  // The OS numbers the descriptor's top-level application collections that
++  // name a usage.
++  std::vector<size_t> applications;
++  for (size_t index = 0; index < collections.size(); ++index) {
++    const auto& collection = collections[index];
++    if (collection->collection_type == kApplicationCollection &&
++        (collection->usage->usage_page || collection->usage->usage)) {
++      applications.push_back(index);
++    }
++  }
++
++  withheld_[function.name] = function.withheld;
++  if (function.collections.size() == applications.size()) {
++    AddDevice(base::MakeRefCounted<HidDeviceInfo>(
++        function.name, function.device, function.vendor, function.product,
++        function.product_name, function.serial, function.bus,
++        function.report_descriptor));
++    return;
++  }
++  if (function.collections.size() != 1 ||
++      function.collections.front() >= applications.size()) {
++    HID_LOG(EVENT) << function.name << " has collections its descriptor "
++                   << "does not; leaving it out.";
++    withheld_.erase(function.name);
++    return;
++  }
++  auto collection =
++      std::move(collections[applications[function.collections.front()]]);
++  auto input = LongestReport(collection->input_reports);
++  auto output = LongestReport(collection->output_reports);
++  auto feature = LongestReport(collection->feature_reports);
++  AddDevice(base::MakeRefCounted<HidDeviceInfo>(
++      function.name, function.device, /*interface_id=*/function.device,
++      function.vendor, function.product, function.product_name, function.serial,
++      function.bus, std::move(collection), input, output, feature));
++}
++
++void HidServiceDesktopOS::OnRemoved(std::string name) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  withheld_.erase(name);
++  RemoveDevice(name);
++}
++
++void HidServiceDesktopOS::OnEnumerated() {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++  FirstEnumerationComplete();
++}
++
++}  // namespace device
+diff --git a/services/device/hid/hid_service_desktopos.h b/services/device/hid/hid_service_desktopos.h
+new file mode 100644
+index 0000000000..6de6ff48ca
+--- /dev/null
++++ b/services/device/hid/hid_service_desktopos.h
+@@ -0,0 +1,85 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef SERVICES_DEVICE_HID_HID_SERVICE_DESKTOPOS_H_
++#define SERVICES_DEVICE_HID_HID_SERVICE_DESKTOPOS_H_
++
++#include <cstdint>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "base/memory/weak_ptr.h"
++#include "services/device/hid/hid_service.h"
++#include "services/device/public/mojom/hid.mojom.h"
++
++namespace device {
++
++// A function of a DesktopOS HID device, as HidDevice.describe tells the
++// browser about it (drivers/hid.capnp in DesktopOS).
++struct DesktopOSHidFunction {
++  DesktopOSHidFunction();
++  DesktopOSHidFunction(DesktopOSHidFunction&&);
++  DesktopOSHidFunction& operator=(DesktopOSHidFunction&&);
++  ~DesktopOSHidFunction();
++
++  // The function's name in the device registry, such as "hid/3", which is
++  // its platform device ID.
++  std::string name;
++  uint16_t vendor = 0;
++  uint16_t product = 0;
++  std::string product_name;
++  std::string serial;
++  mojom::HidBusType bus = mojom::HidBusType::kHIDBusTypeUnknown;
++  // The OS's name for the whole device, the same for each of its functions.
++  std::string device;
++  std::vector<uint8_t> report_descriptor;
++  // Indexes among the descriptor's top-level application collections.
++  std::vector<uint16_t> collections;
++  // Whether the OS withholds the function's input and output reports from
++  // programs, as it does a keyboard's, a pointer's and a digitizer's.
++  bool withheld = false;
++};
++
++// The HID devices DesktopOS gives the browser. Each function of a HID device
++// has a name in the device registry's `hid` class, which the browser opens
++// with the `devices:hid` its manifest declares (drivers/i2c.md#programs in
++// DesktopOS). A function is a platform device here, as a top-level collection
++// is on Windows, so the functions of a device with several are merged into one
++// HidDeviceInfo by the OS's name for the device. The registry is watched for
++// devices coming and going, and every call to the OS is made on one thread of
++// the OS's executor (DesktopOSHidExecutor).
++class HidServiceDesktopOS : public HidService {
++ public:
++  HidServiceDesktopOS();
++  HidServiceDesktopOS(const HidServiceDesktopOS&) = delete;
++  HidServiceDesktopOS& operator=(const HidServiceDesktopOS&) = delete;
++  ~HidServiceDesktopOS() override;
++
++  void Connect(const std::string& device_guid,
++               bool allow_protected_reports,
++               bool allow_fido_reports,
++               ConnectCallback callback) override;
++
++ private:
++  class Watcher;
++
++  base::WeakPtr<HidService> GetWeakPtr() override;
++
++  void OnAdded(DesktopOSHidFunction function);
++  void OnRemoved(std::string name);
++  void OnEnumerated();
++
++  std::shared_ptr<Watcher> watcher_;
++
++  // Whether the OS withholds each function's input, by its name.
++  std::map<std::string, bool> withheld_;
++
++  base::WeakPtrFactory<HidServiceDesktopOS> weak_factory_{this};
++};
++
++}  // namespace device
++
++#endif  // SERVICES_DEVICE_HID_HID_SERVICE_DESKTOPOS_H_

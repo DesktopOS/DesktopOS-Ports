@@ -48,8 +48,8 @@ JIT = True
 # Pages from the network, a window to show them in, the audio service to play their sound, the statistics service,
 # which statvfs asks for a volume's free space, the Open service, which shows file dialogs, opens downloads, folders
 # and links in other programs and keeps a launcher entry for each installed web app, the GPU, which WebGL and WebGPU
-# draw with through ANGLE and Dawn over the system's Vulkan driver, and the key agent's secret for the browser, which
-# saved passwords and cookies are encrypted with.
+# draw with through ANGLE and Dawn over the system's Vulkan driver, the HID devices WebHID and security keys reach, and
+# the key agent's secret for the browser, which saved passwords and cookies are encrypted with.
 USES = [
     "windows",
     "network:local",
@@ -59,6 +59,7 @@ USES = [
     "open",
     "open:entries",
     "devices:gpu",
+    "devices:hid",
     "keys:secret/safe-storage",
 ]
 
