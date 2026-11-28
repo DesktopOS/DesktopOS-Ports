@@ -603,6 +603,16 @@ Linux where it is a Unix:
   anyway but for digitizers'. A USB device's serial number string is its serial number. Chromium
   keeps a page's permission across restarts only for a device with one, so a Bluetooth device's
   lasts until the browser ends or the OS takes the device away. No security key has been tried.
+- **Gamepads.** `navigator.getGamepads()` reads joysticks, gamepads and multi-axis controllers
+  through the same HID devices (`0096`): `HidGamepadDataFetcher` finds them through the device
+  service's HID manager, as `NintendoDataFetcher`, also registered, finds Nintendo's, and
+  `HidGamepadDevice` lays out their buttons and axes as macOS's HID manager presents them, so
+  macOS's standard mappings apply unchanged; a controller none of them names has the empty
+  mapping. DualShock 4 reports, and DualShock 4, Xbox and other HID gamepads' rumble, go through
+  the device's reports. Xbox controllers on USB speak their own protocol rather than HID, so only
+  those on Bluetooth are read. A bonded Bluetooth controller keeps its device while it sleeps, so a
+  page sees it disconnect only when it is forgotten. Only a simulated Bluetooth gamepad
+  (`tools/drive.py --bluetooth` in DesktopOS) has been tried.
 - **Serial ports and USB devices.** There are none, since DesktopOS gives programs no serial ports
   or USB devices to open: Web Serial's port manager lists no ports and opens none, and WebUSB's
   service lists no devices. Chromium builds

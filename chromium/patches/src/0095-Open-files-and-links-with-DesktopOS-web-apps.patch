@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Thu, 26 Nov 2026 12:28:12 -0500
-Subject: [PATCH 95/95] Open files and links with DesktopOS web apps
+Subject: [PATCH 95/96] Open files and links with DesktopOS web apps
 
 A web app's DesktopOS launcher entry now carries the file types,
 extensions and URL schemes its file handlers and protocol handlers
