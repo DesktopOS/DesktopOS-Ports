@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Sun, 29 Nov 2026 09:44:33 -0500
+Subject: [PATCH 101/101] Leave out formats DesktopOS's clipboard does not take
+
+The compositor takes only lower-case MIME types without parameters as
+format names, and refuses a whole write or drag naming another, such as a
+page's own "web " formats. The clipboard and drags leave those out, so
+what other programs read still reaches them.
+---
+ ui/ozone/platform/desktopos/desktopos_clipboard.cc | 4 +++-
+ ui/ozone/platform/desktopos/desktopos_drag.cc      | 7 ++++---
+ 2 files changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_clipboard.cc b/ui/ozone/platform/desktopos/desktopos_clipboard.cc
+index 0d805ab4a7..0ffa918c33 100644
+--- a/ui/ozone/platform/desktopos/desktopos_clipboard.cc
++++ b/ui/ozone/platform/desktopos/desktopos_clipboard.cc
+@@ -49,8 +49,10 @@ std::vector<desktop::window::ClipboardItem> Shareable(
+     const std::string& token) {
+   std::vector<std::pair<std::string, PlatformClipboard::Data>> candidates;
+   for (const auto& [mime_type, data] : data_map) {
++    // The compositor refuses a write naming any format it does not take, such
++    // as a page's own "web " formats, so those stay Chromium's alone.
+     if (data && !IsTextAlias(mime_type) && mime_type != kTokenFormat &&
+-        mime_type.size() <= desktop::window::kMaximumClipboardFormat) {
++        desktop::window::validClipboardFormat(mime_type)) {
+       candidates.emplace_back(mime_type, data);
+     }
+   }
+diff --git a/ui/ozone/platform/desktopos/desktopos_drag.cc b/ui/ozone/platform/desktopos/desktopos_drag.cc
+index 442ee29cd0..918624272d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_drag.cc
++++ b/ui/ozone/platform/desktopos/desktopos_drag.cc
+@@ -35,14 +35,15 @@ namespace {
+ // drop's action rather than the mark says whether they move.
+ constexpr char kDesktopFiles[] = "application/x-desktop-files";
+ 
+-// Items within the compositor's bounds: each format once, and a format that
+-// would take them past the bounds left out.
++// Items within the compositor's bounds: each format once, and a format the
++// compositor does not take or that would take them past the bounds left out.
+ class Bounded {
+  public:
+   void Add(std::string_view format, std::string data) {
+     const bool held = std::ranges::any_of(
+         items_, [format](const auto& item) { return item.format == format; });
+-    if (held || items_.size() >= desktop::window::kMaximumClipboardFormats ||
++    if (held || !desktop::window::validClipboardFormat(format) ||
++        items_.size() >= desktop::window::kMaximumClipboardFormats ||
+         bytes_ + data.size() > desktop::window::kMaximumClipboardBytes) {
+       return;
+     }

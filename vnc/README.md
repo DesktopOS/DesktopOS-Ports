@@ -107,11 +107,12 @@ connecting leaves the thread to the end of the process rather than waiting for t
   not send its cursor shows the arrow, with the cursor drawn into the screen if it draws
   one.
 - **Clipboard**: text the server puts on its clipboard is put on the desktop's. The
-  desktop's clipboard is sent to the server when the window gains focus and on Super+V
-  (while the keyboard is not captured), unless it is what was last exchanged. Super+C and
-  Super+X put the last exchanged text back. RFB carries Latin-1: characters it lacks are
-  sent as `?`, and text over the desktop clipboard's 32 KiB is cut short. Paste in the
-  remote session with its own keys.
+  desktop's clipboard is sent to the server when it changes while the window has focus,
+  when the window takes focus after it changed, when the remote screen appears, and on
+  Super+V (while the keyboard is not captured), unless it is what was last exchanged.
+  Super+C and Super+X put the last exchanged text back. RFB carries Latin-1: characters it
+  lacks are sent as `?`, and text over the desktop clipboard's 64 MiB is cut short. Paste
+  in the remote session with its own keys.
 
 Input:
 
@@ -137,8 +138,7 @@ Input:
 - **Keys**: there is no layout other than US. Brightness and volume keys stay with the
   desktop. The lock states are guesses, not read from the keyboard or the server.
 - **Clipboard**: Latin-1 only; the extended clipboard is not used, since libvncclient
-  implements only part of it. The desktop's clipboard reaches the server only on focus and
-  Super+V, since the desktop announces no changes.
+  implements only part of it.
 - **Connecting**: the form takes only a server; libvncclient's options come only from the
   command line. There is no list of recent servers and no way to cancel a connection
   attempt but closing the window.

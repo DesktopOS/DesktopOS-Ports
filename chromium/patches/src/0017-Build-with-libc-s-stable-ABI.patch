@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 24 Oct 2026 01:40:17 -0400
-Subject: [PATCH 017/100] Build with libc++'s stable ABI
+Subject: [PATCH 017/101] Build with libc++'s stable ABI
 
 DesktopOS's SDK builds libc++ with its default, stable ABI rather than
 Chromium's version 2. There, std::string_view's iterators are plain

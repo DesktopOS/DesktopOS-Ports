@@ -836,6 +836,10 @@ void Viewer::handle(const window::Event &event, std::vector<Message> &out) {
   case window::Input::kFocused:
     releaseAll(out);
     askCapture_ = true;
+    break;
+  case window::Input::kClipboardChanged:
+    // The desktop's clipboard changed while this window had focus, or before it took it: it goes
+    // to the server.
     clipboardStale_ = true;
     break;
   case window::Input::kUnfocused:

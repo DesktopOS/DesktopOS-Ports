@@ -381,10 +381,11 @@ Linux where it is a Unix:
   the arrow.
 - **The clipboard** is the compositor's, which every program shares
   ([clipboard](../../DesktopOS/services/windows.md#clipboard)), reached through any of the browser's
-  windows. The compositor holds at most 32 KiB in at most 8 formats, so a copy goes to it in the
-  formats that fit, plain text first, then HTML and a URI list, then the rest smallest first, with a
-  token of that copy's own; the X11 names Chromium gives plain text besides `text/plain` are left
-  out. Chromium keeps the whole copy, and while the compositor still holds the token it pastes its
+  windows. The compositor holds at most 64 MiB in at most 16 formats, each named by a lower-case
+  MIME type, so a copy goes to it in the formats that fit, plain text first, then HTML and a URI
+  list, then the rest smallest first, with a token of that copy's own; the X11 names Chromium gives
+  plain text besides `text/plain`, and formats the compositor does not take, such as a page's own
+  `web ` formats, are left out. Chromium keeps the whole copy, and while the compositor still holds the token it pastes its
   own, formats that did not fit included, such as a copied image; other programs see what fit, or
   nothing when even the text did not. The compositor says nothing when another program writes, so
   each time a browser window takes the focus, the clipboard's formats and text are compared with
@@ -755,15 +756,17 @@ than the SDK's release has.
 - **Printing** goes to PDF files only, and print preview's Manage button does nothing. PDF
   documents' XFA forms do not work.
 - **Desktop integration.** No dead keys or input methods.
-- **Drag and drop** shares at most 32 KiB, in at most 8 formats, with other programs, as the
+- **Drag and drop** shares at most 64 MiB, in at most 16 formats, with other programs, as the
   clipboard does: an image dragged out of a page carries its link and not its pixels. A file
   dropped from another program is added to nothing the browser sees, so one outside what it may
   read, such as a file from Files dropped on a page's upload, is named but cannot be read. The drag
   image is the one the drag starts with; Chromium changing it during the drag changes nothing, so a
   tab dragged out of the strip before Chromium has drawn its picture has no icon.
-- **The clipboard** shares at most 32 KiB, in at most 8 formats, with other programs: a larger copy,
-  such as most images, pastes only within the browser ([clipboard](#how-it-is-ported)). Chromium
-  hears that another program changed it only when a browser window next takes the focus.
+- **The clipboard** shares at most 64 MiB, in at most 16 formats, with other programs: a larger copy
+  pastes only within the browser ([clipboard](#how-it-is-ported)). Chromium compares the clipboard
+  as a browser window takes the focus rather than following the compositor's `clipboardChanged`,
+  and writes a copied password and an Incognito window's copies as any other, so they join the OS's
+  [clipboard history](../../DesktopOS/services/windows.md#clipboard-history).
 - **File dialogs** choose one file or one folder. Of where a chosen file is, the browser is given
   only the file, so what writes beside it fails: a link saved outside the downloads folder ("Save link as…"), which
   Chromium writes as a `.crdownload` file beside it first, fails as "Insufficient permissions". A
@@ -860,8 +863,6 @@ through the OS's services, and other programs' web pages open in the browser
 ([how it is ported](#how-it-is-ported)). The rest of what the browser goes without
 ([limitations](#limitations)) needs the OS first, then the Ozone platform:
 
-- a clipboard that holds more than 32 KiB, for copied images, and tells a program when another
-  writes;
 - folder choice and several files in the OS's file dialog, and for a download saved outside the
   downloads folder either a way to give a program the folder of a file it saves or, in the port
   alone, Chromium writing such a download in place rather than beside its final name;

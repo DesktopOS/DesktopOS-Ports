@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 25 Nov 2026 20:53:31 -0500
-Subject: [PATCH 094/100] Keep a DesktopOS launcher entry for each installed
+Subject: [PATCH 094/101] Keep a DesktopOS launcher entry for each installed
  web app
 
 An installed web app's shortcut on DesktopOS is a launch entry the browser

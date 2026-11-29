@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 9 Nov 2026 19:15:38 -0500
-Subject: [PATCH 064/100] Take random bytes from the kernel on DesktopOS
+Subject: [PATCH 064/101] Take random bytes from the kernel on DesktopOS
 
 base and PartitionAlloc read /dev/urandom, which a child confined to a
 file view cannot open. getentropy needs no file. PreSandboxInit no longer
