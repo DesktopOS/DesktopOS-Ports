@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 21 Nov 2026 21:44:22 -0500
-Subject: [PATCH 093/101] Pack DesktopOS's relative relocations
+Subject: [PATCH 093/102] Pack DesktopOS's relative relocations
 
 Link with -z pack-relative-relocs, which DesktopOS's Loader reads: chrome's
 1.01 million relative relocations took 24.7 MB as RELA, read from the disk

@@ -1,0 +1,437 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 30 Nov 2026 15:38:29 -0500
+Subject: [PATCH 102/102] Follow DesktopOS's clipboardChanged, and keep private
+ copies out of its history
+
+The compositor tells the focused window clipboardChanged as what the
+clipboard holds changes, or as a window takes the focus after a change
+the program was not told of. Chromium reports that to ClipboardOzone,
+and reads only its own token to learn whether it still holds the
+clipboard, in place of comparing the formats and text as a window took
+the focus.
+
+ClipboardOzone passes on how private a copy is, through a new
+PlatformClipboard::OfferPrivateClipboardData that other platforms leave
+to OfferClipboardData. DesktopOS writes a copied password as a secret
+and an Incognito window's copies as current, so neither joins the
+clipboard's history.
+---
+ ui/base/clipboard/clipboard_ozone.cc          |  25 +++-
+ .../platform/desktopos/desktopos_clipboard.cc | 111 ++++++++----------
+ .../platform/desktopos/desktopos_clipboard.h  |  46 ++++----
+ .../desktopos/desktopos_connection.cc         |   6 +-
+ .../platform/desktopos/desktopos_connection.h |   4 +-
+ .../platform/desktopos/desktopos_window.cc    |   9 +-
+ ui/ozone/public/platform_clipboard.h          |  18 +++
+ 7 files changed, 117 insertions(+), 102 deletions(-)
+
+diff --git a/ui/base/clipboard/clipboard_ozone.cc b/ui/base/clipboard/clipboard_ozone.cc
+index 3255402bbd..3351b05f28 100644
+--- a/ui/base/clipboard/clipboard_ozone.cc
++++ b/ui/base/clipboard/clipboard_ozone.cc
+@@ -159,10 +159,12 @@ class ClipboardOzone::AsyncClipboardOzone {
+ 
+   void PrepareForWriting() { data_to_offer_.clear(); }
+ 
+-  void OfferData(ClipboardBuffer buffer) {
++  void OfferData(ClipboardBuffer buffer,
++                 PlatformClipboard::Privacy privacy =
++                     PlatformClipboard::Privacy::kNone) {
+     if (buffer == ClipboardBuffer::kSelection && !IsSelectionBufferAvailable())
+       return;
+-    Offer(buffer, std::move(data_to_offer_));
++    Offer(buffer, std::move(data_to_offer_), privacy);
+   }
+ 
+   void Clear(ClipboardBuffer buffer) {
+@@ -263,9 +265,16 @@ class ClipboardOzone::AsyncClipboardOzone {
+                                               std::move(callback));
+   }
+ 
+-  void Offer(ClipboardBuffer buffer, PlatformClipboard::DataMap data_map) {
++  void Offer(ClipboardBuffer buffer,
++             PlatformClipboard::DataMap data_map,
++             PlatformClipboard::Privacy privacy) {
+     offered_data_[buffer] = data_map;
+-    platform_clipboard_->OfferClipboardData(buffer, data_map);
++    if (privacy == PlatformClipboard::Privacy::kNone) {
++      platform_clipboard_->OfferClipboardData(buffer, data_map);
++    } else {
++      platform_clipboard_->OfferPrivateClipboardData(buffer, data_map,
++                                                     privacy);
++    }
+   }
+ 
+   void OnClipboardDataChanged(ClipboardBuffer buffer) {
+@@ -707,7 +716,13 @@ void ClipboardOzone::WritePortableAndPlatformRepresentations(
+   for (const auto& raw_object : raw_objects) {
+     DispatchPortableRepresentation(raw_object);
+   }
+-  async_clipboard_ozone_->OfferData(buffer);
++  PlatformClipboard::Privacy privacy = PlatformClipboard::Privacy::kNone;
++  if (privacy_types & PrivacyTypes::kNoDisplay) {
++    privacy = PlatformClipboard::Privacy::kConcealed;
++  } else if (privacy_types & PrivacyTypes::kNoLocalClipboardHistory) {
++    privacy = PlatformClipboard::Privacy::kNoHistory;
++  }
++  async_clipboard_ozone_->OfferData(buffer, privacy);
+ 
+   WritePortableTextRepresentation(buffer, objects);
+ }
+diff --git a/ui/ozone/platform/desktopos/desktopos_clipboard.cc b/ui/ozone/platform/desktopos/desktopos_clipboard.cc
+index 0ffa918c33..446f83bb24 100644
+--- a/ui/ozone/platform/desktopos/desktopos_clipboard.cc
++++ b/ui/ozone/platform/desktopos/desktopos_clipboard.cc
+@@ -9,6 +9,7 @@
+ #include <algorithm>
+ #include <memory>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/check.h"
+ #include "base/containers/span.h"
+@@ -104,55 +105,29 @@ DesktopOSClipboard* DesktopOSClipboard::Get() {
+   return g_clipboard;
+ }
+ 
+-void DesktopOSClipboard::OnFocused() {
+-  auto done = std::make_shared<base::OnceCallback<void(std::optional<Contents>)>>(
+-      base::BindPostTask(ui_runner_,
+-                         base::BindOnce(&DesktopOSClipboard::OnFocusRead,
+-                                        weak_factory_.GetWeakPtr())));
++void DesktopOSClipboard::OnChanged() {
++  auto done =
++      std::make_shared<base::OnceCallback<void(std::optional<std::string>)>>(
++          base::BindPostTask(
++              ui_runner_, base::BindOnce(&DesktopOSClipboard::OnChangeRead,
++                                         weak_factory_.GetWeakPtr(), token_)));
+   DesktopOSConnection::Get().Post([done] {
+     DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
+     if (!window) {
+       std::move(*done).Run(std::nullopt);
+       return;
+     }
+-    window->ClipboardFormats(base::BindOnce(
+-        [](std::shared_ptr<base::OnceCallback<void(std::optional<Contents>)>>
+-               done,
+-           std::optional<std::vector<std::string>> formats) {
+-          DesktopOSWindowConnection* window =
+-              DesktopOSConnection::Get().Conduit();
+-          if (!formats || !window) {
+-            std::move(*done).Run(std::nullopt);
+-            return;
+-          }
+-          window->ReadClipboard(
+-              std::string(desktop::window::kClipboardText),
+-              base::BindOnce(
+-                  [](std::shared_ptr<
+-                         base::OnceCallback<void(std::optional<Contents>)>>
+-                         done,
+-                     std::vector<std::string> formats,
+-                     std::optional<std::string> text) {
+-                    if (!text) {
+-                      std::move(*done).Run(std::nullopt);
+-                      return;
+-                    }
+-                    std::move(*done).Run(
+-                        Contents{std::move(formats), std::move(*text)});
+-                  },
+-                  done, std::move(*formats)));
+-        },
+-        done));
++    window->ReadClipboard(kTokenFormat, std::move(*done));
+   });
+ }
+ 
+-void DesktopOSClipboard::OnFocusRead(std::optional<Contents> contents) {
+-  if (!contents || contents == seen_) {
+-    return;
+-  }
+-  seen_ = std::move(contents);
+-  if (!token_.empty() &&
+-      (unwritten_ || !std::ranges::contains(seen_->formats, kTokenFormat))) {
++void DesktopOSClipboard::OnChangeRead(std::string token,
++                                      std::optional<std::string> held) {
++  // A token that cannot be read, as when another program's window took the
++  // focus meanwhile, leaves IsSelectionOwner to find out, and a copy offered
++  // since the read began is newer than what it found.
++  if (held && !token_.empty() && token == token_ &&
++      (unwritten_ || *held != token_)) {
+     token_.clear();
+     unwritten_ = false;
+   }
+@@ -163,6 +138,12 @@ void DesktopOSClipboard::OnFocusRead(std::optional<Contents> contents) {
+ 
+ void DesktopOSClipboard::OfferClipboardData(ClipboardBuffer buffer,
+                                             const DataMap& data_map) {
++  OfferPrivateClipboardData(buffer, data_map, Privacy::kNone);
++}
++
++void DesktopOSClipboard::OfferPrivateClipboardData(ClipboardBuffer buffer,
++                                                   const DataMap& data_map,
++                                                   Privacy privacy) {
+   if (buffer != ClipboardBuffer::kCopyPaste) {
+     return;
+   }
+@@ -175,44 +156,46 @@ void DesktopOSClipboard::OfferClipboardData(ClipboardBuffer buffer,
+   token_ = token;
+   unwritten_ = false;
+ 
+-  Contents written;
+-  for (const auto& item : items) {
+-    written.formats.push_back(item.format);
+-    if (item.format == desktop::window::kClipboardText) {
+-      written.text = item.data;
+-    }
++  // A password is a secret, which the compositor keeps out of its history,
++  // shows nowhere and clears as the session locks; an Incognito window's
++  // copy joins no history.
++  desktop::window::ClipboardOptions options;
++  switch (privacy) {
++    case Privacy::kNone:
++      options.keep = desktop::window::ClipboardKeep::kHistory;
++      break;
++    case Privacy::kNoHistory:
++      options.keep = desktop::window::ClipboardKeep::kCurrent;
++      break;
++    case Privacy::kConcealed:
++      options.keep = desktop::window::ClipboardKeep::kSecret;
++      break;
+   }
++
+   auto done = std::make_shared<base::OnceCallback<void(bool)>>(
+-      base::BindPostTask(
+-          ui_runner_,
+-          base::BindOnce(&DesktopOSClipboard::OnWritten,
+-                         weak_factory_.GetWeakPtr(), token, written)));
++      base::BindPostTask(ui_runner_,
++                         base::BindOnce(&DesktopOSClipboard::OnWritten,
++                                        weak_factory_.GetWeakPtr(), token)));
+   auto shared = std::make_shared<std::vector<desktop::window::ClipboardItem>>(
+       std::move(items));
+-  DesktopOSConnection::Get().Post([done, shared] {
++  DesktopOSConnection::Get().Post([done, shared, options] {
+     DesktopOSWindowConnection* window = DesktopOSConnection::Get().Conduit();
+     if (!window) {
+       std::move(*done).Run(false);
+       return;
+     }
+-    window->WriteClipboard(std::move(*shared), std::move(*done));
++    window->WriteClipboard(std::move(*shared), options, std::move(*done));
+   });
+ }
+ 
+-void DesktopOSClipboard::OnWritten(std::string token,
+-                                   Contents written,
+-                                   bool succeeded) {
+-  if (token != token_) {
+-    return;
+-  }
+-  if (!succeeded) {
+-    // Other programs see whatever the clipboard held before, and Chromium
+-    // its own copy until one of them is seen to have written.
+-    LOG(WARNING) << "DesktopOS's clipboard did not take a copy.";
+-    unwritten_ = !token_.empty();
++void DesktopOSClipboard::OnWritten(std::string token, bool succeeded) {
++  if (token != token_ || succeeded) {
+     return;
+   }
+-  seen_ = std::move(written);
++  // Other programs see whatever the clipboard held before, and Chromium its
++  // own copy until the clipboard is seen to change.
++  LOG(WARNING) << "DesktopOS's clipboard did not take a copy.";
++  unwritten_ = !token_.empty();
+ }
+ 
+ void DesktopOSClipboard::RequestClipboardData(ClipboardBuffer buffer,
+diff --git a/ui/ozone/platform/desktopos/desktopos_clipboard.h b/ui/ozone/platform/desktopos/desktopos_clipboard.h
+index 0f4d124f96..f2cd80253a 100644
+--- a/ui/ozone/platform/desktopos/desktopos_clipboard.h
++++ b/ui/ozone/platform/desktopos/desktopos_clipboard.h
+@@ -5,10 +5,8 @@
+ #ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CLIPBOARD_H_
+ #define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_CLIPBOARD_H_
+ 
+-#include <cstddef>
+ #include <optional>
+ #include <string>
+-#include <vector>
+ 
+ #include "base/memory/scoped_refptr.h"
+ #include "base/memory/weak_ptr.h"
+@@ -19,14 +17,15 @@ namespace ui {
+ 
+ // The clipboard every program of the compositor session shares (the OS
+ // checkout's services/windows.md, Clipboard), reached through any window this
+-// process has open. The compositor holds at most 32 KiB in at most 8 formats,
+-// and says nothing when another program writes. So a copy is written in the
+-// formats that fit, with a token of its own, while ClipboardOzone keeps the
+-// whole copy: Chromium owns the clipboard for as long as the compositor holds
+-// that token, and then reads its own copy, formats too large to share
+-// included. Another program writes only while one of its windows has the
+-// focus, so when a window of this process has it again, the clipboard is
+-// compared with what it held, and reported changed if it differs.
++// process has open. The compositor holds a copy only up to its bounds, in
++// formats it names as it does, so a copy is written in the formats that fit,
++// with a token of its own, while ClipboardOzone keeps the whole copy: Chromium
++// owns the clipboard for as long as the compositor holds that token, and then
++// reads its own copy, formats too large to share included. A copied password
++// is written as a secret, and an Incognito window's copies join no history.
++// The compositor tells the focused window clipboardChanged as what it holds
++// changes, or as a window takes the focus after a change this process was not
++// told of, which is reported to Chromium.
+ //
+ // Lives on the UI thread, where it is made, and calls back on it.
+ class DesktopOSClipboard : public PlatformClipboard {
+@@ -41,12 +40,15 @@ class DesktopOSClipboard : public PlatformClipboard {
+   // The process's clipboard, or null before the platform made it.
+   static DesktopOSClipboard* Get();
+ 
+-  // A window of this process took the focus.
+-  void OnFocused();
++  // A window of this process heard clipboardChanged.
++  void OnChanged();
+ 
+   // PlatformClipboard:
+   void OfferClipboardData(ClipboardBuffer buffer,
+                           const DataMap& data_map) override;
++  void OfferPrivateClipboardData(ClipboardBuffer buffer,
++                                 const DataMap& data_map,
++                                 Privacy privacy) override;
+   void RequestClipboardData(ClipboardBuffer buffer,
+                             const std::string& mime_type,
+                             RequestDataClosure callback) override;
+@@ -59,20 +61,14 @@ class DesktopOSClipboard : public PlatformClipboard {
+   bool IsSelectionBufferAvailable() const override;
+ 
+  private:
+-  // What the compositor holds, as far as noticing a change goes: its formats
+-  // and its plain text.
+-  struct Contents {
+-    std::vector<std::string> formats;
+-    std::string text;
+-
+-    bool operator==(const Contents&) const = default;
+-  };
+-
+-  void OnWritten(std::string token, Contents written, bool succeeded);
++  void OnWritten(std::string token, bool succeeded);
+   void OnOwnerRead(IsSelectionOwnerClosure callback,
+                    std::string token,
+                    std::optional<std::string> held);
+-  void OnFocusRead(std::optional<Contents> contents);
++  // `held` is the token the compositor holds after a change, empty for none,
++  // or nothing when it could not be read; `token` was Chromium's as the read
++  // began.
++  void OnChangeRead(std::string token, std::optional<std::string> held);
+ 
+   const scoped_refptr<base::SequencedTaskRunner> ui_runner_;
+   ClipboardDataChangedCallback changed_;
+@@ -81,10 +77,8 @@ class DesktopOSClipboard : public PlatformClipboard {
+   // longer holds the clipboard.
+   std::string token_;
+   // Whether the compositor refused that copy, which Chromium then pastes
+-  // alone until another program is seen to have written.
++  // alone until the clipboard is seen to change.
+   bool unwritten_ = false;
+-  // What the compositor held when last looked at, or was last given.
+-  std::optional<Contents> seen_;
+ 
+   base::WeakPtrFactory<DesktopOSClipboard> weak_factory_{this};
+ };
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index e8755d098c..46599450cc 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -542,6 +542,7 @@ void DesktopOSWindowConnection::ShareWithGpu() {
+ 
+ void DesktopOSWindowConnection::WriteClipboard(
+     std::vector<desktop::window::ClipboardItem> items,
++    desktop::window::ClipboardOptions options,
+     base::OnceCallback<void(bool)> done) {
+   if (stopping_ || !open_) {
+     std::move(done).Run(false);
+@@ -551,12 +552,13 @@ void DesktopOSWindowConnection::WriteClipboard(
+   DesktopOSConnection::Get().executor().spawn(
+       [](DesktopOSWindowConnection* self,
+          std::vector<desktop::window::ClipboardItem> items,
++         desktop::window::ClipboardOptions options,
+          base::OnceCallback<void(bool)> done) -> desktop::base::Task {
+         const bool written =
+-            co_await self->window_.writeClipboard(std::move(items));
++            co_await self->window_.writeClipboard(std::move(items), options);
+         std::move(done).Run(written);
+         --self->running_;
+-      }(this, std::move(items), std::move(done)));
++      }(this, std::move(items), options, std::move(done)));
+ }
+ 
+ void DesktopOSWindowConnection::ReadClipboard(
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index e2451d57a8..389f2503cd 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -173,10 +173,12 @@ class DesktopOSWindowConnection {
+   void ShareWithGpu();
+ 
+   // The session's clipboard, through this window (the OS checkout's
+-  // services/windows.md, Clipboard): writes `items`, reads one format, or
++  // services/windows.md, Clipboard): writes `items`, with `options` saying
++  // whether the copy joins the clipboard's history, reads one format, or
+   // lists the formats. `done` runs here, with false or nothing for a call
+   // that failed.
+   void WriteClipboard(std::vector<desktop::window::ClipboardItem> items,
++                      desktop::window::ClipboardOptions options,
+                       base::OnceCallback<void(bool)> done);
+   void ReadClipboard(std::string format,
+                      base::OnceCallback<void(std::optional<std::string>)> done);
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 1cd3c44c31..d5705ae9f2 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -798,10 +798,11 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         if (kind_ == Kind::kTiled) {
+           focused_ = true;
+           UpdateActivation();
+-          // Another program may have written the clipboard meanwhile.
+-          if (DesktopOSClipboard* clipboard = DesktopOSClipboard::Get()) {
+-            clipboard->OnFocused();
+-          }
++        }
++        break;
++      case desktop::window::Input::kClipboardChanged:
++        if (DesktopOSClipboard* clipboard = DesktopOSClipboard::Get()) {
++          clipboard->OnChanged();
+         }
+         break;
+       case desktop::window::Input::kCopy:
+diff --git a/ui/ozone/public/platform_clipboard.h b/ui/ozone/public/platform_clipboard.h
+index 2bbc0b86d2..956c48a95d 100644
+--- a/ui/ozone/public/platform_clipboard.h
++++ b/ui/ozone/public/platform_clipboard.h
+@@ -43,6 +43,24 @@ class COMPONENT_EXPORT(OZONE_BASE) PlatformClipboard {
+   virtual void OfferClipboardData(ClipboardBuffer buffer,
+                                   const DataMap& data_map) = 0;
+ 
++  // How private a copy is, from ui::Clipboard::PrivacyTypes, for a system
++  // that keeps a history of what was copied or shows it.
++  enum class Privacy {
++    kNone,
++    // Kept out of any history, as an Incognito window's copies are.
++    kNoHistory,
++    // Kept out of any history and shown nowhere, as a copied password is.
++    kConcealed,
++  };
++
++  // Offers `data_map` as OfferClipboardData does, saying how private it is. A
++  // platform that has no notion of it offers the data as any other.
++  virtual void OfferPrivateClipboardData(ClipboardBuffer buffer,
++                                         const DataMap& data_map,
++                                         Privacy privacy) {
++    OfferClipboardData(buffer, data_map);
++  }
++
+   // Reads data from host system clipboard given mime type. The resulting data
+   // is returned asynchronously through |callback|, whereas nullptr is returned
+   // if the request fails for some reason (i.e: no data available, etc).

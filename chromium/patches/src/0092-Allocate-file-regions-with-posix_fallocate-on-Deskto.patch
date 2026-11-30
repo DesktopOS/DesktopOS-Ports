@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 21 Nov 2026 21:32:55 -0500
-Subject: [PATCH 092/101] Allocate file regions with posix_fallocate on
+Subject: [PATCH 092/102] Allocate file regions with posix_fallocate on
  DesktopOS
 
 base::AllocateFileRegion fell back to writing a byte per block, which on

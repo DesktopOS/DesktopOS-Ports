@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Sat, 28 Nov 2026 16:48:54 -0500
-Subject: [PATCH 097/101] Encrypt nothing with Chromium's fixed key on
+Subject: [PATCH 097/102] Encrypt nothing with Chromium's fixed key on
  DesktopOS
 
 PosixKeyProvider's key, which Linux encrypts with when it has no key

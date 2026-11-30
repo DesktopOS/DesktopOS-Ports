@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Wed, 18 Nov 2026 20:32:46 -0500
-Subject: [PATCH 085/101] Keep the browser single through DesktopOS's Open
+Subject: [PATCH 085/102] Keep the browser single through DesktopOS's Open
  service
 
 DesktopOS keeps a roster of running single-instance applications in

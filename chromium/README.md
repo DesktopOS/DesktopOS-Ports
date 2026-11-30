@@ -387,9 +387,13 @@ Linux where it is a Unix:
   plain text besides `text/plain`, and formats the compositor does not take, such as a page's own
   `web ` formats, are left out. Chromium keeps the whole copy, and while the compositor still holds the token it pastes its
   own, formats that did not fit included, such as a copied image; other programs see what fit, or
-  nothing when even the text did not. The compositor says nothing when another program writes, so
-  each time a browser window takes the focus, the clipboard's formats and text are compared with
-  what they were, and Chromium hears of a change if they differ. There is no selection clipboard.
+  nothing when even the text did not. A copy Chromium marks confidential, a password copied from
+  its password manager, is written as a secret, and one it marks off the record, an Incognito
+  window's, as current, so neither joins the OS's
+  [clipboard history](../../DesktopOS/services/windows.md#clipboard-history); `Privacy` in
+  `PlatformClipboard` carries that from `ClipboardOzone`. Chromium hears of a change when a browser
+  window hears the compositor's `clipboardChanged`, and reads the clipboard's token then to learn
+  whether the copy is still its own. There is no selection clipboard.
 - **Drag and drop** goes through the compositor
   ([drag and drop](../../DesktopOS/services/windows.md#drag-and-drop)), which carries a drag from any
   program to any window, Chromium's own included, and draws its icon. The platform window is
@@ -763,10 +767,11 @@ than the SDK's release has.
   image is the one the drag starts with; Chromium changing it during the drag changes nothing, so a
   tab dragged out of the strip before Chromium has drawn its picture has no icon.
 - **The clipboard** shares at most 64 MiB, in at most 16 formats, with other programs: a larger copy
-  pastes only within the browser ([clipboard](#how-it-is-ported)). Chromium compares the clipboard
-  as a browser window takes the focus rather than following the compositor's `clipboardChanged`,
-  and writes a copied password and an Incognito window's copies as any other, so they join the OS's
-  [clipboard history](../../DesktopOS/services/windows.md#clipboard-history).
+  pastes only within the browser ([clipboard](#how-it-is-ported)). Only the copies Chromium itself
+  marks are kept out of the OS's clipboard history: an Incognito window's copies from its pages,
+  omnibox and bookmarks, and passwords copied from the password manager. What is copied from an
+  Incognito window's other text fields, such as the find bar's, joins it. A copied password does
+  not expire; it stays on the clipboard until something replaces it or the session locks.
 - **File dialogs** choose one file or one folder. Of where a chosen file is, the browser is given
   only the file, so what writes beside it fails: a link saved outside the downloads folder ("Save link as…"), which
   Chromium writes as a `.crdownload` file beside it first, fails as "Insufficient permissions". A
