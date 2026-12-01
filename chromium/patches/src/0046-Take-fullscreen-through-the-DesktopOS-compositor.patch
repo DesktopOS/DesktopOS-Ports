@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Mon, 2 Nov 2026 20:16:00 -0500
-Subject: [PATCH 046/102] Take fullscreen through the DesktopOS compositor
+Subject: [PATCH 046/103] Take fullscreen through the DesktopOS compositor
 
 SetFullscreen asks the compositor for fullscreen (Window.setFullscreen),
 so a page's or the browser's fullscreen covers the display rather than

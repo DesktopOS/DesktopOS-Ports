@@ -1,0 +1,983 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Mon, 30 Nov 2026 23:06:59 -0500
+Subject: [PATCH 103/103] Hear phones offering passkeys through DesktopOS's
+ bluetooth.passkeys
+
+DesktopOS was not among the platforms BluetoothAdapterFactory supports,
+so caBLE's discovery never started, and WebAuthn's dialog never offered
+a phone: signing in with a passkey an iPhone or Android phone keeps
+through the hybrid transport was impossible.
+
+BluetoothAdapterDesktopOS gives Chromium what the OS's
+bluetooth.passkeys gives a browser and nothing more: whether a
+controller is present and on, and, while a discovery session runs, the
+service data phones broadcast for the hybrid transport's UUIDs, 0xfff9
+and 0xfde2. Each distinct advertisement is a BluetoothDeviceDesktopOS
+with that service data, under a made-up address since the OS gives no
+phone's, which refuses to connect, pair or be read. A scan starting
+afresh forgets the last scan's devices, so a discovery started since
+hears each again as added. The adapter cannot be powered, named, made
+discoverable or advertise, and has no sockets or GATT. Every call to the
+OS is made on one thread running the OS's executor, asking for
+advertisements two seconds at a time, and the OS ends its scan five
+seconds after the last call answers.
+
+Web Bluetooth is experimental, so off, on platforms its features file
+does not list, but a flag could turn it on; ChromeBluetoothDelegate
+blocks it on DesktopOS whatever the flags say.
+---
+ .../bluetooth/chrome_bluetooth_delegate.cc    |   7 +
+ device/bluetooth/BUILD.gn                     |  15 +
+ device/bluetooth/bluetooth_adapter.cc         |   3 +-
+ device/bluetooth/bluetooth_adapter_factory.cc |   2 +-
+ .../desktopos/bluetooth_adapter_desktopos.cc  | 450 ++++++++++++++++++
+ .../desktopos/bluetooth_adapter_desktopos.h   | 124 +++++
+ .../desktopos/bluetooth_device_desktopos.cc   | 171 +++++++
+ .../desktopos/bluetooth_device_desktopos.h    |  86 ++++
+ 8 files changed, 856 insertions(+), 2 deletions(-)
+ create mode 100644 device/bluetooth/desktopos/bluetooth_adapter_desktopos.cc
+ create mode 100644 device/bluetooth/desktopos/bluetooth_adapter_desktopos.h
+ create mode 100644 device/bluetooth/desktopos/bluetooth_device_desktopos.cc
+ create mode 100644 device/bluetooth/desktopos/bluetooth_device_desktopos.h
+
+diff --git a/chrome/browser/bluetooth/chrome_bluetooth_delegate.cc b/chrome/browser/bluetooth/chrome_bluetooth_delegate.cc
+index d13b97618b..b284b7980b 100644
+--- a/chrome/browser/bluetooth/chrome_bluetooth_delegate.cc
++++ b/chrome/browser/bluetooth/chrome_bluetooth_delegate.cc
+@@ -7,6 +7,7 @@
+ #include <memory>
+ 
+ #include "base/metrics/field_trial_params.h"
++#include "build/build_config.h"
+ #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
+ #include "chrome/browser/profiles/profile.h"
+ #include "components/content_settings/core/browser/host_content_settings_map.h"
+@@ -46,6 +47,11 @@ ChromeBluetoothDelegate::AllowWebBluetooth(
+     content::BrowserContext* browser_context,
+     const url::Origin& requesting_origin,
+     const url::Origin& embedding_origin) {
++#if BUILDFLAG(IS_DESKTOPOS)
++  // DesktopOS's adapter hears only the advertisements of phones offering
++  // passkeys, for WebAuthn, and gives pages nothing of Bluetooth.
++  return AllowWebBluetoothResult::kBlockGloballyDisabled;
++#else
+   // TODO(crbug.com/40462828): Don't disable if
+   // base::CommandLine::ForCurrentProcess()->
+   // HasSwitch(switches::kEnableWebBluetooth) is true.
+@@ -68,6 +74,7 @@ ChromeBluetoothDelegate::AllowWebBluetooth(
+     return AllowWebBluetoothResult::kBlockPolicy;
+   }
+   return AllowWebBluetoothResult::kAllow;
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ }
+ 
+ std::string ChromeBluetoothDelegate::GetWebBluetoothBlocklist() {
+diff --git a/device/bluetooth/BUILD.gn b/device/bluetooth/BUILD.gn
+index 4ad1cf42d7..da74d5ff57 100644
+--- a/device/bluetooth/BUILD.gn
++++ b/device/bluetooth/BUILD.gn
+@@ -333,6 +333,21 @@ component("bluetooth") {
+     ]
+   }
+ 
++  # Only what DesktopOS's bluetooth.passkeys gives: the advertisements of
++  # phones offering passkeys, for caBLE's discovery.
++  if (is_desktopos) {
++    sources += [
++      "desktopos/bluetooth_adapter_desktopos.cc",
++      "desktopos/bluetooth_adapter_desktopos.h",
++      "desktopos/bluetooth_device_desktopos.cc",
++      "desktopos/bluetooth_device_desktopos.h",
++    ]
++    libs = [
++      "capnp-bluetoothpasskeys",
++      "base-cpp",
++    ]
++  }
++
+   if (is_chromeos || is_linux) {
+     if (use_bluez) {
+       sources += [
+diff --git a/device/bluetooth/bluetooth_adapter.cc b/device/bluetooth/bluetooth_adapter.cc
+index f1317d5b64..2c890ad67a 100644
+--- a/device/bluetooth/bluetooth_adapter.cc
++++ b/device/bluetooth/bluetooth_adapter.cc
+@@ -34,7 +34,8 @@ BluetoothAdapter::ServiceOptions::ServiceOptions() = default;
+ BluetoothAdapter::ServiceOptions::~ServiceOptions() = default;
+ 
+ #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS) && \
+-    !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX)
++    !BUILDFLAG(IS_APPLE) && !BUILDFLAG(IS_WIN) && !BUILDFLAG(IS_LINUX) && \
++    !BUILDFLAG(IS_DESKTOPOS)
+ // static
+ scoped_refptr<BluetoothAdapter> BluetoothAdapter::CreateAdapter() {
+   NOTREACHED();
+diff --git a/device/bluetooth/bluetooth_adapter_factory.cc b/device/bluetooth/bluetooth_adapter_factory.cc
+index 490b8a3ab8..60de98d5be 100644
+--- a/device/bluetooth/bluetooth_adapter_factory.cc
++++ b/device/bluetooth/bluetooth_adapter_factory.cc
+@@ -42,7 +42,7 @@ BluetoothAdapterFactory* BluetoothAdapterFactory::Get() {
+ static constexpr bool kBluetoothSupportedByPlatform =
+ #if !defined(NO_PLATFORM_BLUETOOTH)
+     BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) ||
+-    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_APPLE);
++    BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_DESKTOPOS);
+ #else
+     false;
+ #endif
+diff --git a/device/bluetooth/desktopos/bluetooth_adapter_desktopos.cc b/device/bluetooth/desktopos/bluetooth_adapter_desktopos.cc
+new file mode 100644
+index 0000000000..cdb8629e91
+--- /dev/null
++++ b/device/bluetooth/desktopos/bluetooth_adapter_desktopos.cc
+@@ -0,0 +1,450 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "device/bluetooth/desktopos/bluetooth_adapter_desktopos.h"
++
++#include <base/async.h>
++#include <base/executor.h>
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <bluetoothpasskeys.capnp.h>
++#include <bluetoothpasskeys.rpc.h>
++
++#include <utility>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/strings/stringprintf.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/task/single_thread_task_runner.h"
++#include "base/threading/platform_thread.h"
++#include "device/bluetooth/bluetooth_discovery_session_outcome.h"
++#include "device/bluetooth/desktopos/bluetooth_device_desktopos.h"
++#include "device/bluetooth/public/cpp/bluetooth_uuid.h"
++
++namespace device {
++
++namespace {
++
++// How long each call for advertisements waits for a new one. The OS scans
++// while a call waits and for five seconds after it answers, so the scan ends
++// at most this and five seconds after a discovery session stops.
++constexpr uint32_t kAdvertisementWait = 2000;
++
++// The thread every call to the OS is made on.
++class BluetoothThread : public base::PlatformThread::Delegate {
++ public:
++  BluetoothThread() {
++    CHECK(executor_.valid());
++    CHECK(base::PlatformThread::CreateNonJoinable(0, this));
++  }
++
++  desktop::base::Executor& executor() { return executor_; }
++
++  void ThreadMain() override {
++    base::PlatformThread::SetName("DesktopOSBluetooth");
++    executor_.run();
++  }
++
++ private:
++  desktop::base::Executor executor_;
++};
++
++desktop::base::Executor& BluetoothExecutor() {
++  static base::NoDestructor<BluetoothThread> thread;
++  return thread->executor();
++}
++
++std::vector<uint8_t> BytesOf(capnp::Data::Reader data) {
++  // SAFETY: a Data reader's begin() points at its size() bytes in the message.
++  auto bytes =
++      UNSAFE_BUFFERS(base::span<const uint8_t>(data.begin(), data.size()));
++  return std::vector<uint8_t>(bytes.begin(), bytes.end());
++}
++
++}  // namespace
++
++// static
++scoped_refptr<BluetoothAdapter> BluetoothAdapter::CreateAdapter() {
++  return BluetoothAdapterDesktopOS::CreateAdapter();
++}
++
++// The executor's side of the adapter: a connection to `bluetooth.passkeys`,
++// whose state it follows, and whose advertisements it asks for while the
++// adapter scans, telling the adapter of each answer. Used only on the
++// executor's thread once started.
++class BluetoothAdapterDesktopOS::Watcher {
++ public:
++  Watcher(scoped_refptr<base::SequencedTaskRunner> task_runner,
++          base::WeakPtr<BluetoothAdapterDesktopOS> adapter)
++      : task_runner_(std::move(task_runner)), adapter_(std::move(adapter)) {}
++
++  static desktop::base::Task Run(std::shared_ptr<Watcher> watcher) {
++    auto& executor = BluetoothExecutor();
++    auto opened =
++        co_await desktop::base::openService(executor, "bluetooth.passkeys");
++    if (!opened.ok() || watcher->stopped_) {
++      LOG(ERROR) << "DesktopOS's bluetooth.passkeys would not open, so the "
++                    "browser hears no phone: "
++                 << static_cast<long>(opened.status()) << ".";
++      watcher->State(false, false);
++      co_return;
++    }
++    watcher->transport_ = std::make_unique<desktop::base::rpc::Client>(
++        executor, opened.handles.service.take(),
++        desktop::rpc::BluetoothPasskeys::kInterfaceId);
++    watcher->passkeys_ =
++        std::make_unique<desktop::rpc::BluetoothPasskeys::Client>(
++            *watcher->transport_);
++    watcher->transport_->start();
++
++    // Generation zero answers at once, and later ones once Bluetooth changes.
++    uint64_t generation = 0;
++    while (!watcher->stopped_) {
++      auto request = watcher->passkeys_->stateRequest();
++      request.setSince(generation);
++      auto answered = co_await request.send();
++      if (watcher->stopped_) {
++        break;
++      }
++      if (!answered.ok()) {
++        LOG(ERROR) << "DesktopOS's bluetooth.passkeys stopped answering: "
++                   << static_cast<long>(answered.status()) << ".";
++        watcher->State(false, false);
++        break;
++      }
++      generation = answered.results().getGeneration();
++      watcher->on_ = answered.results().getOn();
++      watcher->State(answered.results().getPresent(), watcher->on_);
++      watcher->Listen(watcher);
++    }
++  }
++
++  // Asks for advertisements while `scanning`.
++  static void Scan(std::shared_ptr<Watcher> watcher, bool scanning) {
++    watcher->scanning_ = scanning;
++    watcher->Listen(watcher);
++  }
++
++  // Ends both loops, failing the calls in flight.
++  void Stop() {
++    stopped_ = true;
++    if (transport_) {
++      transport_->stop();
++    }
++  }
++
++ private:
++  // Starts asking for advertisements, unless it is asking already or there
++  // is nothing to ask.
++  void Listen(std::shared_ptr<Watcher> self) {
++    if (!listening_ && scanning_ && on_ && passkeys_ && !stopped_) {
++      listening_ = true;
++      BluetoothExecutor().spawn(Advertisements(std::move(self)));
++    }
++  }
++
++  static desktop::base::Task Advertisements(std::shared_ptr<Watcher> watcher) {
++    uint64_t generation = 0;
++    while (watcher->scanning_ && !watcher->stopped_) {
++      auto request = watcher->passkeys_->advertisementsRequest();
++      request.setSince(generation);
++      request.setMilliseconds(kAdvertisementWait);
++      auto answered = co_await request.send();
++      if (watcher->stopped_) {
++        break;
++      }
++      if (!answered.ok()) {
++        // Off, as Bluetooth turned off or its controller gone, the state
++        // follows, and listening starts again once it is on.
++        if (answered.status() != desktop::SystemCallError::kNotReady) {
++          LOG(ERROR) << "Asking DesktopOS for advertisements failed: "
++                     << static_cast<long>(answered.status()) << ".";
++        }
++        watcher->on_ = false;
++        break;
++      }
++      generation = answered.results().getGeneration();
++      std::vector<DesktopOSAdvertisement> heard;
++      for (auto advertisement : answered.results().getAdvertisements()) {
++        heard.push_back({advertisement.getUuid(),
++                         BytesOf(advertisement.getData()),
++                         advertisement.getRssi()});
++      }
++      watcher->task_runner_->PostTask(
++          FROM_HERE,
++          base::BindOnce(&BluetoothAdapterDesktopOS::OnAdvertisements,
++                         watcher->adapter_, std::move(heard)));
++    }
++    watcher->listening_ = false;
++  }
++
++  void State(bool present, bool on) {
++    task_runner_->PostTask(
++        FROM_HERE, base::BindOnce(&BluetoothAdapterDesktopOS::OnState, adapter_,
++                                  present, on));
++  }
++
++  const scoped_refptr<base::SequencedTaskRunner> task_runner_;
++  const base::WeakPtr<BluetoothAdapterDesktopOS> adapter_;
++  bool stopped_ = false;
++  bool scanning_ = false;
++  bool on_ = false;
++  bool listening_ = false;
++  std::unique_ptr<desktop::base::rpc::Client> transport_;
++  std::unique_ptr<desktop::rpc::BluetoothPasskeys::Client> passkeys_;
++};
++
++// static
++scoped_refptr<BluetoothAdapterDesktopOS>
++BluetoothAdapterDesktopOS::CreateAdapter() {
++  return base::WrapRefCounted(new BluetoothAdapterDesktopOS());
++}
++
++BluetoothAdapterDesktopOS::BluetoothAdapterDesktopOS() = default;
++
++BluetoothAdapterDesktopOS::~BluetoothAdapterDesktopOS() {
++  if (watcher_) {
++    auto watcher = std::move(watcher_);
++    BluetoothExecutor().post([watcher] { watcher->Stop(); });
++  }
++}
++
++void BluetoothAdapterDesktopOS::Initialize(base::OnceClosure callback) {
++  ui_task_runner_ = base::SingleThreadTaskRunner::GetCurrentDefault();
++  initialized_callback_ = std::move(callback);
++  watcher_ = std::make_shared<Watcher>(ui_task_runner_,
++                                       weak_ptr_factory_.GetWeakPtr());
++  auto watcher = watcher_;
++  BluetoothExecutor().post(
++      [watcher] { BluetoothExecutor().spawn(Watcher::Run(watcher)); });
++}
++
++std::string BluetoothAdapterDesktopOS::GetAddress() const {
++  return std::string();
++}
++
++std::string BluetoothAdapterDesktopOS::GetName() const {
++  return std::string();
++}
++
++void BluetoothAdapterDesktopOS::SetName(const std::string& name,
++                                        base::OnceClosure callback,
++                                        ErrorCallback error_callback) {
++  ui_task_runner_->PostTask(FROM_HERE, std::move(error_callback));
++}
++
++bool BluetoothAdapterDesktopOS::IsInitialized() const {
++  return initialized_;
++}
++
++bool BluetoothAdapterDesktopOS::IsPresent() const {
++  return present_;
++}
++
++// Bluetooth is turned on and off by the person, through the OS.
++bool BluetoothAdapterDesktopOS::CanPower() const {
++  return false;
++}
++
++bool BluetoothAdapterDesktopOS::IsPowered() const {
++  return on_;
++}
++
++bool BluetoothAdapterDesktopOS::IsPeripheralRoleSupported() const {
++  return false;
++}
++
++bool BluetoothAdapterDesktopOS::IsDiscoverable() const {
++  return false;
++}
++
++void BluetoothAdapterDesktopOS::SetDiscoverable(bool discoverable,
++                                                base::OnceClosure callback,
++                                                ErrorCallback error_callback) {
++  ui_task_runner_->PostTask(FROM_HERE, std::move(error_callback));
++}
++
++bool BluetoothAdapterDesktopOS::IsDiscovering() const {
++  return scanning_;
++}
++
++BluetoothAdapter::UUIDList BluetoothAdapterDesktopOS::GetUUIDs() const {
++  return UUIDList();
++}
++
++void BluetoothAdapterDesktopOS::CreateRfcommService(
++    const BluetoothUUID& uuid,
++    const ServiceOptions& options,
++    CreateServiceCallback callback,
++    CreateServiceErrorCallback error_callback) {
++  ui_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(error_callback),
++                                std::string("Not supported on DesktopOS")));
++}
++
++void BluetoothAdapterDesktopOS::CreateL2capService(
++    const BluetoothUUID& uuid,
++    const ServiceOptions& options,
++    CreateServiceCallback callback,
++    CreateServiceErrorCallback error_callback) {
++  ui_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(error_callback),
++                                std::string("Not supported on DesktopOS")));
++}
++
++void BluetoothAdapterDesktopOS::RegisterAdvertisement(
++    std::unique_ptr<BluetoothAdvertisement::Data> advertisement_data,
++    CreateAdvertisementCallback callback,
++    AdvertisementErrorCallback error_callback) {
++  ui_task_runner_->PostTask(
++      FROM_HERE,
++      base::BindOnce(std::move(error_callback),
++                     BluetoothAdvertisement::ERROR_UNSUPPORTED_PLATFORM));
++}
++
++BluetoothLocalGattService* BluetoothAdapterDesktopOS::GetGattService(
++    const std::string& identifier) const {
++  return nullptr;
++}
++
++base::WeakPtr<BluetoothAdapter> BluetoothAdapterDesktopOS::GetWeakPtr() {
++  return weak_ptr_factory_.GetWeakPtr();
++}
++
++bool BluetoothAdapterDesktopOS::SetPoweredImpl(bool powered) {
++  return false;
++}
++
++// A scan starting afresh forgets what the last heard, so each advertisement
++// it hears is a device added, which a caBLE discovery started since hears of.
++void BluetoothAdapterDesktopOS::StartScanWithFilter(
++    std::unique_ptr<BluetoothDiscoveryFilter> discovery_filter,
++    DiscoverySessionResultCallback callback) {
++  if (!on_) {
++    ui_task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            std::move(callback), /*is_error=*/true,
++            present_
++                ? UMABluetoothDiscoverySessionOutcome::NOT_ACTIVE
++                : UMABluetoothDiscoverySessionOutcome::ADAPTER_NOT_PRESENT));
++    return;
++  }
++  RemoveDevices();
++  scanning_ = true;
++  auto watcher = watcher_;
++  BluetoothExecutor().post([watcher] { Watcher::Scan(watcher, true); });
++  ui_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(callback), /*is_error=*/false,
++                                UMABluetoothDiscoverySessionOutcome::SUCCESS));
++}
++
++// Every advertisement is heard whatever the filter, as only the hybrid
++// transport's reach the browser.
++void BluetoothAdapterDesktopOS::UpdateFilter(
++    std::unique_ptr<BluetoothDiscoveryFilter> discovery_filter,
++    DiscoverySessionResultCallback callback) {
++  ui_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(callback), /*is_error=*/false,
++                                UMABluetoothDiscoverySessionOutcome::SUCCESS));
++}
++
++void BluetoothAdapterDesktopOS::StopScan(
++    DiscoverySessionResultCallback callback) {
++  scanning_ = false;
++  auto watcher = watcher_;
++  BluetoothExecutor().post([watcher] { Watcher::Scan(watcher, false); });
++  ui_task_runner_->PostTask(
++      FROM_HERE, base::BindOnce(std::move(callback), /*is_error=*/false,
++                                UMABluetoothDiscoverySessionOutcome::SUCCESS));
++}
++
++void BluetoothAdapterDesktopOS::RemovePairingDelegateInternal(
++    BluetoothDevice::PairingDelegate* pairing_delegate) {}
++
++void BluetoothAdapterDesktopOS::OnState(bool present, bool on) {
++  bool was_present = present_;
++  bool was_on = on_;
++  present_ = present;
++  on_ = on;
++  if (!initialized_) {
++    initialized_ = true;
++    if (initialized_callback_) {
++      std::move(initialized_callback_).Run();
++    }
++    return;
++  }
++
++  // Turned off, the scan ends with every session, and its callers start
++  // others once it is on.
++  if (was_on && !on && scanning_) {
++    scanning_ = false;
++    auto watcher = watcher_;
++    BluetoothExecutor().post([watcher] { Watcher::Scan(watcher, false); });
++    MarkDiscoverySessionsAsInactive();
++  }
++  if (was_present != present) {
++    NotifyAdapterPresentChanged(present);
++  }
++  if (was_on != on) {
++    NotifyAdapterPoweredChanged(on);
++  }
++}
++
++void BluetoothAdapterDesktopOS::OnAdvertisements(
++    std::vector<DesktopOSAdvertisement> heard) {
++  if (!scanning_) {
++    return;
++  }
++  for (auto& advertisement : heard) {
++    BluetoothDevice::ServiceDataMap service_data;
++    service_data[BluetoothUUID(
++        base::StringPrintf("%04x", advertisement.uuid))] = advertisement.data;
++    auto key = std::make_pair(advertisement.uuid, advertisement.data);
++    auto known = addresses_.find(key);
++    if (known != addresses_.end()) {
++      auto device = devices_.find(known->second);
++      if (device != devices_.end()) {
++        static_cast<BluetoothDeviceDesktopOS*>(device->second.get())
++            ->Heard(advertisement.rssi, std::move(service_data));
++        NotifyDeviceChanged(device->second.get());
++      }
++      continue;
++    }
++
++    // A made-up address in a locally administered range, numbered in the
++    // order heard.
++    ++numbered_;
++    auto address =
++        base::StringPrintf("DE:5C:%02X:%02X:%02X:%02X",
++                           static_cast<unsigned>(numbered_ >> 24) & 0xff,
++                           static_cast<unsigned>(numbered_ >> 16) & 0xff,
++                           static_cast<unsigned>(numbered_ >> 8) & 0xff,
++                           static_cast<unsigned>(numbered_) & 0xff);
++    addresses_[key] = address;
++    auto device = std::make_unique<BluetoothDeviceDesktopOS>(this, address);
++    device->Heard(advertisement.rssi, std::move(service_data));
++    auto* added = device.get();
++    devices_[address] = std::move(device);
++    for (auto& observer : observers_) {
++      observer.DeviceAdded(this, added);
++    }
++  }
++}
++
++void BluetoothAdapterDesktopOS::RemoveDevices() {
++  auto removed = std::exchange(devices_, DevicesMap());
++  addresses_.clear();
++  for (auto& [address, device] : removed) {
++    for (auto& observer : observers_) {
++      observer.DeviceRemoved(this, device.get());
++    }
++  }
++}
++
++}  // namespace device
+diff --git a/device/bluetooth/desktopos/bluetooth_adapter_desktopos.h b/device/bluetooth/desktopos/bluetooth_adapter_desktopos.h
+new file mode 100644
+index 0000000000..cad031d9ba
+--- /dev/null
++++ b/device/bluetooth/desktopos/bluetooth_adapter_desktopos.h
+@@ -0,0 +1,124 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef DEVICE_BLUETOOTH_DESKTOPOS_BLUETOOTH_ADAPTER_DESKTOPOS_H_
++#define DEVICE_BLUETOOTH_DESKTOPOS_BLUETOOTH_ADAPTER_DESKTOPOS_H_
++
++#include <map>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "base/memory/weak_ptr.h"
++#include "device/bluetooth/bluetooth_adapter.h"
++#include "device/bluetooth/bluetooth_export.h"
++
++namespace device {
++
++// An advertisement DesktopOS's bluetooth service heard: the service data a
++// phone broadcast for a 16-bit UUID.
++struct DesktopOSAdvertisement {
++  uint16_t uuid = 0;
++  std::vector<uint8_t> data;
++  int8_t rssi = 0;
++};
++
++// Bluetooth on DesktopOS, as far as the OS gives it to a browser: whether a
++// controller is present and on, and, while a discovery session runs, the
++// advertisements phones broadcast for FIDO's hybrid transport, which the OS's
++// `bluetooth.passkeys` service gives and nothing else. Each distinct
++// advertisement is a device with that service data and nothing more, which
++// cannot connect, pair or be read. So caBLE's discovery hears a phone that
++// scanned the browser's QR code, and nothing else of Bluetooth works: the
++// adapter cannot be powered, named, made discoverable or advertise, and offers
++// no sockets or GATT. Every call to the OS is made on one thread running the
++// OS's executor.
++class DEVICE_BLUETOOTH_EXPORT BluetoothAdapterDesktopOS
++    : public BluetoothAdapter {
++ public:
++  static scoped_refptr<BluetoothAdapterDesktopOS> CreateAdapter();
++
++  BluetoothAdapterDesktopOS(const BluetoothAdapterDesktopOS&) = delete;
++  BluetoothAdapterDesktopOS& operator=(const BluetoothAdapterDesktopOS&) =
++      delete;
++
++  // BluetoothAdapter:
++  void Initialize(base::OnceClosure callback) override;
++  std::string GetAddress() const override;
++  std::string GetName() const override;
++  void SetName(const std::string& name,
++               base::OnceClosure callback,
++               ErrorCallback error_callback) override;
++  bool IsInitialized() const override;
++  bool IsPresent() const override;
++  bool CanPower() const override;
++  bool IsPowered() const override;
++  bool IsPeripheralRoleSupported() const override;
++  bool IsDiscoverable() const override;
++  void SetDiscoverable(bool discoverable,
++                       base::OnceClosure callback,
++                       ErrorCallback error_callback) override;
++  bool IsDiscovering() const override;
++  UUIDList GetUUIDs() const override;
++  void CreateRfcommService(const BluetoothUUID& uuid,
++                           const ServiceOptions& options,
++                           CreateServiceCallback callback,
++                           CreateServiceErrorCallback error_callback) override;
++  void CreateL2capService(const BluetoothUUID& uuid,
++                          const ServiceOptions& options,
++                          CreateServiceCallback callback,
++                          CreateServiceErrorCallback error_callback) override;
++  void RegisterAdvertisement(
++      std::unique_ptr<BluetoothAdvertisement::Data> advertisement_data,
++      CreateAdvertisementCallback callback,
++      AdvertisementErrorCallback error_callback) override;
++  BluetoothLocalGattService* GetGattService(
++      const std::string& identifier) const override;
++  base::WeakPtr<BluetoothAdapter> GetWeakPtr() override;
++
++ protected:
++  // BluetoothAdapter:
++  bool SetPoweredImpl(bool powered) override;
++  void StartScanWithFilter(
++      std::unique_ptr<BluetoothDiscoveryFilter> discovery_filter,
++      DiscoverySessionResultCallback callback) override;
++  void UpdateFilter(std::unique_ptr<BluetoothDiscoveryFilter> discovery_filter,
++                    DiscoverySessionResultCallback callback) override;
++  void StopScan(DiscoverySessionResultCallback callback) override;
++  void RemovePairingDelegateInternal(
++      BluetoothDevice::PairingDelegate* pairing_delegate) override;
++
++ private:
++  class Watcher;
++
++  BluetoothAdapterDesktopOS();
++  ~BluetoothAdapterDesktopOS() override;
++
++  // What the OS says of Bluetooth, the first time and on each change.
++  void OnState(bool present, bool on);
++
++  // Each advertisement the OS holds, after every call that answered.
++  void OnAdvertisements(std::vector<DesktopOSAdvertisement> heard);
++
++  // Forgets every advertisement, as a scan starting afresh does.
++  void RemoveDevices();
++
++  std::shared_ptr<Watcher> watcher_;
++  base::OnceClosure initialized_callback_;
++  bool initialized_ = false;
++  bool present_ = false;
++  bool on_ = false;
++  bool scanning_ = false;
++
++  // The address given each advertisement's UUID and data, and the last given.
++  std::map<std::pair<uint16_t, std::vector<uint8_t>>, std::string> addresses_;
++  uint64_t numbered_ = 0;
++
++  base::WeakPtrFactory<BluetoothAdapterDesktopOS> weak_ptr_factory_{this};
++};
++
++}  // namespace device
++
++#endif  // DEVICE_BLUETOOTH_DESKTOPOS_BLUETOOTH_ADAPTER_DESKTOPOS_H_
+diff --git a/device/bluetooth/desktopos/bluetooth_device_desktopos.cc b/device/bluetooth/desktopos/bluetooth_device_desktopos.cc
+new file mode 100644
+index 0000000000..e2bbfd9ce7
+--- /dev/null
++++ b/device/bluetooth/desktopos/bluetooth_device_desktopos.cc
+@@ -0,0 +1,171 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "device/bluetooth/desktopos/bluetooth_device_desktopos.h"
++
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
++
++namespace device {
++
++namespace {
++
++// Answers `callback` with `args` later, as callers expect of a refusal.
++template <typename Callback, typename... Args>
++void Refuse(Callback callback, Args&&... args) {
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE,
++      base::BindOnce(std::move(callback), std::forward<Args>(args)...));
++}
++
++}  // namespace
++
++BluetoothDeviceDesktopOS::BluetoothDeviceDesktopOS(BluetoothAdapter* adapter,
++                                                   std::string address)
++    : BluetoothDevice(adapter), address_(std::move(address)) {}
++
++BluetoothDeviceDesktopOS::~BluetoothDeviceDesktopOS() = default;
++
++void BluetoothDeviceDesktopOS::Heard(int8_t rssi, ServiceDataMap service_data) {
++  UpdateAdvertisementData(rssi, /*flags=*/std::nullopt, /*advertised_uuids=*/{},
++                          /*tx_power=*/std::nullopt, std::move(service_data),
++                          /*manufacturer_data=*/{});
++}
++
++uint32_t BluetoothDeviceDesktopOS::GetBluetoothClass() const {
++  return 0;
++}
++
++std::string BluetoothDeviceDesktopOS::GetAddress() const {
++  return address_;
++}
++
++BluetoothDevice::AddressType BluetoothDeviceDesktopOS::GetAddressType() const {
++  return ADDR_TYPE_UNKNOWN;
++}
++
++BluetoothDevice::VendorIDSource BluetoothDeviceDesktopOS::GetVendorIDSource()
++    const {
++  return VENDOR_ID_UNKNOWN;
++}
++
++uint16_t BluetoothDeviceDesktopOS::GetVendorID() const {
++  return 0;
++}
++
++uint16_t BluetoothDeviceDesktopOS::GetProductID() const {
++  return 0;
++}
++
++uint16_t BluetoothDeviceDesktopOS::GetDeviceID() const {
++  return 0;
++}
++
++uint16_t BluetoothDeviceDesktopOS::GetAppearance() const {
++  return kAppearanceNotPresent;
++}
++
++std::optional<std::string> BluetoothDeviceDesktopOS::GetName() const {
++  return std::nullopt;
++}
++
++bool BluetoothDeviceDesktopOS::IsPaired() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::IsConnected() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::IsGattConnected() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::IsConnectable() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::IsConnecting() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::ExpectingPinCode() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::ExpectingPasskey() const {
++  return false;
++}
++
++bool BluetoothDeviceDesktopOS::ExpectingConfirmation() const {
++  return false;
++}
++
++void BluetoothDeviceDesktopOS::GetConnectionInfo(
++    ConnectionInfoCallback callback) {
++  Refuse(std::move(callback), ConnectionInfo());
++}
++
++void BluetoothDeviceDesktopOS::SetConnectionLatency(
++    ConnectionLatency connection_latency,
++    base::OnceClosure callback,
++    ErrorCallback error_callback) {
++  Refuse(std::move(error_callback));
++}
++
++void BluetoothDeviceDesktopOS::Connect(PairingDelegate* pairing_delegate,
++                                       ConnectCallback callback) {
++  Refuse(std::move(callback),
++         std::optional<ConnectErrorCode>(ERROR_UNSUPPORTED_DEVICE));
++}
++
++void BluetoothDeviceDesktopOS::SetPinCode(const std::string& pincode) {}
++
++void BluetoothDeviceDesktopOS::SetPasskey(uint32_t passkey) {}
++
++void BluetoothDeviceDesktopOS::ConfirmPairing() {}
++
++void BluetoothDeviceDesktopOS::RejectPairing() {}
++
++void BluetoothDeviceDesktopOS::CancelPairing() {}
++
++void BluetoothDeviceDesktopOS::Disconnect(base::OnceClosure callback,
++                                          ErrorCallback error_callback) {
++  Refuse(std::move(error_callback));
++}
++
++void BluetoothDeviceDesktopOS::Forget(base::OnceClosure callback,
++                                      ErrorCallback error_callback) {
++  Refuse(std::move(error_callback));
++}
++
++void BluetoothDeviceDesktopOS::ConnectToService(
++    const BluetoothUUID& uuid,
++    ConnectToServiceCallback callback,
++    ConnectToServiceErrorCallback error_callback) {
++  Refuse(std::move(error_callback), std::string("Not supported on DesktopOS"));
++}
++
++void BluetoothDeviceDesktopOS::ConnectToServiceInsecurely(
++    const BluetoothUUID& uuid,
++    ConnectToServiceCallback callback,
++    ConnectToServiceErrorCallback error_callback) {
++  Refuse(std::move(error_callback), std::string("Not supported on DesktopOS"));
++}
++
++// Nothing connects, so every connection asked for fails at once.
++void BluetoothDeviceDesktopOS::CreateGattConnectionImpl(
++    std::optional<BluetoothUUID> service_uuid) {
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(&BluetoothDeviceDesktopOS::DidConnectGatt,
++                                weak_ptr_factory_.GetWeakPtr(),
++                                std::optional<ConnectErrorCode>(
++                                    ERROR_UNSUPPORTED_DEVICE)));
++}
++
++void BluetoothDeviceDesktopOS::DisconnectGatt() {}
++
++}  // namespace device
+diff --git a/device/bluetooth/desktopos/bluetooth_device_desktopos.h b/device/bluetooth/desktopos/bluetooth_device_desktopos.h
+new file mode 100644
+index 0000000000..db10a1cd8a
+--- /dev/null
++++ b/device/bluetooth/desktopos/bluetooth_device_desktopos.h
+@@ -0,0 +1,86 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef DEVICE_BLUETOOTH_DESKTOPOS_BLUETOOTH_DEVICE_DESKTOPOS_H_
++#define DEVICE_BLUETOOTH_DESKTOPOS_BLUETOOTH_DEVICE_DESKTOPOS_H_
++
++#include <optional>
++#include <string>
++
++#include "base/memory/weak_ptr.h"
++#include "device/bluetooth/bluetooth_device.h"
++#include "device/bluetooth/bluetooth_export.h"
++
++namespace device {
++
++// One advertisement DesktopOS's bluetooth service heard, as a device: its
++// service data and signal strength, under an address the adapter made up,
++// since the OS does not give the phone's. It cannot connect, pair or be read.
++class DEVICE_BLUETOOTH_EXPORT BluetoothDeviceDesktopOS
++    : public BluetoothDevice {
++ public:
++  BluetoothDeviceDesktopOS(BluetoothAdapter* adapter, std::string address);
++  BluetoothDeviceDesktopOS(const BluetoothDeviceDesktopOS&) = delete;
++  BluetoothDeviceDesktopOS& operator=(const BluetoothDeviceDesktopOS&) = delete;
++  ~BluetoothDeviceDesktopOS() override;
++
++  // Its service data, from the advertisement as last heard.
++  void Heard(int8_t rssi, ServiceDataMap service_data);
++
++  // BluetoothDevice:
++  uint32_t GetBluetoothClass() const override;
++  std::string GetAddress() const override;
++  AddressType GetAddressType() const override;
++  VendorIDSource GetVendorIDSource() const override;
++  uint16_t GetVendorID() const override;
++  uint16_t GetProductID() const override;
++  uint16_t GetDeviceID() const override;
++  uint16_t GetAppearance() const override;
++  std::optional<std::string> GetName() const override;
++  bool IsPaired() const override;
++  bool IsConnected() const override;
++  bool IsGattConnected() const override;
++  bool IsConnectable() const override;
++  bool IsConnecting() const override;
++  bool ExpectingPinCode() const override;
++  bool ExpectingPasskey() const override;
++  bool ExpectingConfirmation() const override;
++  void GetConnectionInfo(ConnectionInfoCallback callback) override;
++  void SetConnectionLatency(ConnectionLatency connection_latency,
++                            base::OnceClosure callback,
++                            ErrorCallback error_callback) override;
++  void Connect(PairingDelegate* pairing_delegate,
++               ConnectCallback callback) override;
++  void SetPinCode(const std::string& pincode) override;
++  void SetPasskey(uint32_t passkey) override;
++  void ConfirmPairing() override;
++  void RejectPairing() override;
++  void CancelPairing() override;
++  void Disconnect(base::OnceClosure callback,
++                  ErrorCallback error_callback) override;
++  void Forget(base::OnceClosure callback,
++              ErrorCallback error_callback) override;
++  void ConnectToService(const BluetoothUUID& uuid,
++                        ConnectToServiceCallback callback,
++                        ConnectToServiceErrorCallback error_callback) override;
++  void ConnectToServiceInsecurely(
++      const BluetoothUUID& uuid,
++      ConnectToServiceCallback callback,
++      ConnectToServiceErrorCallback error_callback) override;
++
++ protected:
++  // BluetoothDevice:
++  void CreateGattConnectionImpl(
++      std::optional<BluetoothUUID> service_uuid) override;
++  void DisconnectGatt() override;
++
++ private:
++  const std::string address_;
++
++  base::WeakPtrFactory<BluetoothDeviceDesktopOS> weak_ptr_factory_{this};
++};
++
++}  // namespace device
++
++#endif  // DEVICE_BLUETOOTH_DESKTOPOS_BLUETOOTH_DEVICE_DESKTOPOS_H_

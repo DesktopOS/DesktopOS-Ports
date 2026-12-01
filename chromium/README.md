@@ -45,7 +45,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, launcher entries, the GPU, its secret, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, launcher entries, the GPU, HID devices, phones' passkey advertisements, its secret, jit, Downloads
 Chromium/Icons.icons                     its icon, for the launcher and the window's caption
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
@@ -83,7 +83,7 @@ aarch64, the build tested under QEMU, links without ThinLTO, which is quicker to
 With the machine stopped, `./ports.py install chromium --arch <arch>` puts the bundle in the
 production build's data volume as `/User/Apps/Chromium`. The launcher lists it as Chromium, and
 the first time it is opened the OS asks, on its review sheet, whether to allow what the manifest
-declares that a person is asked about: the internet, the local network, the GPU and writing its
+declares that a person is asked about: the internet, the local network, HID devices and writing its
 downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
 and a URL; Chromium's logging goes to standard error with `--enable-logging=stderr`. The browser
 keeps its profiles in `/User/State/Chromium`.
@@ -623,6 +623,24 @@ Linux where it is a Unix:
   service lists no devices. Chromium builds
   its serial code only where it can enumerate ports, so DesktopOS's port manager is a small one of
   its own in the device service (`device_service.cc`).
+- **Passkeys from a phone.** WebAuthn's dialog offers an iPhone, iPad or Android device, whose
+  passkey signs in through FIDO's hybrid transport (`0103`): the browser shows a QR code, the
+  phone scans it and broadcasts Bluetooth advertisements that only this browser can decrypt, and
+  the rest goes through a tunnel server on the internet. Hearing those broadcasts is all the
+  browser does with Bluetooth, and all DesktopOS gives it: `bluetooth.passkeys`, which the
+  manifest declares and every bundle is given without asking
+  ([passkeys from a phone](../../DesktopOS/drivers/bluetooth.md#passkeys-from-a-phone)), reports
+  whether Bluetooth is present and on, and the hybrid transport's service data, without the
+  phone's address. `BluetoothAdapterDesktopOS`, with DesktopOS added to the platforms
+  `BluetoothAdapterFactory` supports, follows the first and, while a discovery session runs, asks
+  for the second two seconds at a time on one thread running the OS's executor, so caBLE's
+  discovery sees each distinct advertisement as a device with that service data under a made-up
+  address. The OS scans while asked and for five seconds after. The adapter cannot be powered,
+  so with Bluetooth off the dialog should show its step asking the person to turn Bluetooth on
+  themselves, which has not been seen; nothing connects, pairs or reads through it. Web Bluetooth
+  stays off: `ChromeBluetoothDelegate` refuses it whatever the flags say. Only a simulated
+  phone's broadcasts, which caBLE's discovery hears but cannot decrypt, have been tried
+  (`tools/drive.py --bluetooth` in DesktopOS); no real phone has signed in.
 - **The battery.** The device service has only its default battery reader, which reads nothing, so
   every page's `navigator.getBattery()` answers with the values the service gives when it cannot
   read: a full battery on charge, which needs no time to fill and never runs out. Upstream's

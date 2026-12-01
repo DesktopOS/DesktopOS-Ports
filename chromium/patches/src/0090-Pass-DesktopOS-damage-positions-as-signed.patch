@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 20 Nov 2026 19:54:43 -0500
-Subject: [PATCH 090/102] Pass DesktopOS damage positions as signed
+Subject: [PATCH 090/103] Pass DesktopOS damage positions as signed
 
 desktop::window::Rectangle's position is signed, since a floating window
 can be partly past the left or top of its screen, so a damage rectangle

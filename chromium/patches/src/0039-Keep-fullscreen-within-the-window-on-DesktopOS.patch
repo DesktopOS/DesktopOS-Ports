@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Andrew Harper <andrew@harper.fm>
 Date: Fri, 30 Oct 2026 13:21:24 -0400
-Subject: [PATCH 039/102] Keep fullscreen within the window on DesktopOS
+Subject: [PATCH 039/103] Keep fullscreen within the window on DesktopOS
 
 DesktopOS's compositor makes a window fullscreen only when a person asks,
 so a page's or the browser's fullscreen gives it the whole window, which
