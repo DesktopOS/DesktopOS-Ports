@@ -345,18 +345,20 @@ Linux where it is a Unix:
   the page's WebGPU device and adapter.
 - **Video decoding on the GPU** is Chromium's VA-API decoder, built as for Linux (`0058` in
   [patches/src](patches/src)), where the OS has a VA-API driver for the GPU: radeonsi
-  on the laptop's AMD GPU ([video](../../DesktopOS/drivers/video.md)). The GPU process opens
+  for an AMD GPU and Intel's media driver for an Intel one
+  ([video](../../DesktopOS/drivers/video.md)), which libva-desktop chooses. The GPU process opens
   the OS's display, libva-desktop's `vaGetDisplayDesktop()`, when a decoder or its list of
   profiles is first needed, and closes it when the last decoder ends. As on Linux, the driver
   allocates each frame and exports it, here as libgpu descriptors, and the Ozone platform imports
   those into ANGLE as dma-bufs (`EGL_EXT_image_dma_buf_import`, `0057`), as one NV12 or P010 image
-  that RADV samples through a YCbCr conversion, with the frame's own matrix: BT.709 too, which
-  upstream passes as BT.601 to match ChromeOS's display overlays. ANGLE imports P010 through
-  [its `0004`](patches/src/third_party/angle). Nothing makes the compositor's reads of a frame wait
-  for its decode, as the fences on a dma-buf do on Linux, so the decoder waits for each frame
-  (`vaSyncSurface`) before it goes out. It waits after submitting the next picture while more input
-  is queued (`0083`), so the video engine goes from one decode to the next without waiting for the
-  processor.
+  that the Vulkan driver, RADV or ANV, samples through a YCbCr conversion (ANV's P010 through
+  [the OS's Mesa port](../../DesktopOS/ports/mesa/README.md#anv)), with the frame's own matrix:
+  BT.709 too, which upstream passes as BT.601 to match ChromeOS's display overlays. ANGLE imports
+  P010 through [its `0004`](patches/src/third_party/angle). Nothing makes the compositor's reads
+  of a frame wait for its decode, as the fences on a dma-buf do on Linux, so the decoder waits for
+  each frame (`vaSyncSurface`) before it goes out. It waits after submitting the next picture while
+  more input is queued (`0083`), so the video engine goes from one decode to the next without
+  waiting for the processor.
   Where the display cannot be made, as under QEMU and UTM and on aarch64, which has no VA-API
   driver, FFmpeg decodes in software. Encoding through VA-API is off by default, behind
   `AcceleratedVideoEncoder`, as on Linux.
