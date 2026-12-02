@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Andrew Harper <andrew@harper.fm>
+Date: Wed, 2 Dec 2026 10:30:04 -0500
+Subject: [PATCH 7/7] Name the geometry memory and capture image with their own
+ object types
+
+The Vulkan renderer named its geometry buffer memory as a buffer and its
+capture image as an image view. Mesa's runtime asserts that a named
+object is of the type given, so a driver offering VK_EXT_debug_marker,
+as ANV does, stopped the game while it set up its renderer.
+---
+ code/renderervk/vk.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/code/renderervk/vk.c b/code/renderervk/vk.c
+index e65c15fd..09008a5f 100644
+--- a/code/renderervk/vk.c
++++ b/code/renderervk/vk.c
+@@ -2622,7 +2622,7 @@ static void vk_create_geometry_buffers( VkDeviceSize size )
+ 		SET_OBJECT_NAME( vk.tess[i].vertex_buffer, va( "geometry buffer %i", i ), VK_DEBUG_REPORT_OBJECT_TYPE_BUFFER_EXT );
+ 	}
+ 
+-	SET_OBJECT_NAME( vk.geometry_buffer_memory, "geometry buffer memory", VK_DEBUG_REPORT_OBJECT_TYPE_BUFFER_EXT );
++	SET_OBJECT_NAME( vk.geometry_buffer_memory, "geometry buffer memory", VK_DEBUG_REPORT_OBJECT_TYPE_DEVICE_MEMORY_EXT );
+ 
+ 	vk.geometry_buffer_size = vb_memory_requirements.size;
+ 
+@@ -3573,7 +3573,7 @@ static void vk_create_attachments( void )
+ 	SET_OBJECT_NAME( vk.color_image, "color attachment", VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_EXT );
+ 	SET_OBJECT_NAME( vk.color_image_view, "color attachment", VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_VIEW_EXT );
+ 
+-	SET_OBJECT_NAME( vk.capture.image, "capture image", VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_VIEW_EXT );
++	SET_OBJECT_NAME( vk.capture.image, "capture image", VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_EXT );
+ 	SET_OBJECT_NAME( vk.capture.image_view, "capture image view", VK_DEBUG_REPORT_OBJECT_TYPE_IMAGE_VIEW_EXT );
+ 
+ 	for ( i = 0; i < ARRAY_LEN( vk.bloom_image ); i++ )

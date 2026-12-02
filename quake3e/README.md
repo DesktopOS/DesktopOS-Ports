@@ -3,7 +3,8 @@
 This port builds [Quake3e](../external/quake3e), a Quake III Arena engine, at its 2026-10-14
 release, as the `Quake3` bundle for x86_64 and aarch64. The game draws with Quake3e's Vulkan
 renderer and presents into a native window through `VK_DESKTOP_window_surface`, which only the
-compositor's GPU path offers: today that is the AMD laptop under RADV, x86_64 only (see
+compositor's GPU path offers: today that is the AMD laptop under RADV and the XPS 13 under ANV,
+x86_64 only (see
 [Buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)). Elsewhere the
 client stops while starting its renderer: in QEMU on either architecture, where that has been
 tried, and presumably under UTM's Venus, where it has not. The same program runs a dedicated
@@ -40,16 +41,19 @@ and sound, so the recipe has its own Meson build, and [src](src) replaces that l
 - [sound.cpp](src/sound.cpp) and [playback.cpp](src/playback.cpp), the latter Doom's, feed the
   engine's mixing ring to an Audio stream from a thread of its own.
 
-Six [patches](patches) change upstream: DesktopOS is named as a platform; game data and
+Seven [patches](patches) change upstream: DesktopOS is named as a platform; game data and
 configuration are found in `$HOME/Quake3`; `__WORDSIZE`, which mlibc does not define, is
 defined, since the bytecode interpreter passes system call arguments by it; the x86_64 JIT
 writes its code into `mmap`ed pages that `mprotect` makes executable, as on Linux, since the heap
 it uses otherwise is not executable (upstream's aarch64 JIT does so already); and the Vulkan renderer's shutdown releases its resources
 only once it has a device, since a renderer that failed before making one would otherwise call
 `vkDeviceWaitIdle` before loading it and fault at address zero instead of reporting the error;
-and `logfile 2` and `4` make the log unbuffered before its first line is written rather than
+`logfile 2` and `4` make the log unbuffered before its first line is written rather than
 after, since `setvbuf` on a stream already written to is undefined and stops the program under
-mlibc.
+mlibc; and the Vulkan renderer names its geometry buffer memory and capture image with their own
+object types rather than a buffer's and an image view's, since Mesa's runtime asserts that a
+named object is of the type given, which stopped the game where the driver offers
+`VK_EXT_debug_marker`, as ANV does.
 The program asks for an 8 MiB main stack, as upstream has on Linux, where the Loader's default
 is 1 MiB: some of the engine's frames are hundreds of KiB.
 
