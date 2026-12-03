@@ -63,7 +63,7 @@ and [the patch](patches/0003-Search-the-working-directory-DOOMWADDIR-and-HOME-Do
 Configuration is stored in `$HOME/Doom/`, and save slots in
 `$HOME/Doom/savegames/<base-game IWAD name>/`. These directories are created as
 needed. Opened from the launcher, Doom sees only `/Home/Doom` of the home directory, which its
-manifest declares (see [opened programs](../../DesktopOS/library/loader.md#opened-programs)), so
+manifest declares (see [opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs)), so
 WADs elsewhere, or with `HOME` naming another directory, are found only when it is started from a
 terminal. The base-game name comes from the engine, so renamed WAD files do not each
 get their own saves. `-config` and `-extraconfig` retain upstream's explicit-file
@@ -72,7 +72,7 @@ button. Closing a window does not automatically save the current level.
 
 The window asks to open fullscreen. Super+Enter takes it in and out of fullscreen,
 and where it was when Doom last closed outweighs the request
-([where windows go back to](../../DesktopOS/services/windows.md#where-windows-go-back-to)):
+([where windows go back to](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#where-windows-go-back-to)):
 a window taken out of fullscreen opens that way next time. Floating, it asks for
 960×720.
 
@@ -104,7 +104,7 @@ capture. Mouse samples retain button transitions and sum adjacent movement; the 
 consumes one sample per input poll and bounds each axis to ±32767 counts. Its bounded
 sample backlog clears buttons on overflow. Capture/focus changes clear pending samples.
 **Super+Escape** releases the pointer; click in the game to capture again. Losing focus
-does not pause Doom. The [OS capture contract](../../DesktopOS/services/windows.md#relative-pointer-capture)
+does not pause Doom. The [OS capture contract](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#relative-pointer-capture)
 describes revocation and device limitations.
 
 For unbounded turning in QEMU, launch with:
@@ -114,7 +114,7 @@ tools/run.py production aarch64 --relative-pointer
 ```
 
 Capture the host pointer in the viewer too. The default absolute tablet supplies no
-captured movement. The [SPICE viewer](../../DesktopOS/tools/utm/README.md) captures on click and
+captured movement. The [SPICE viewer](https://github.com/desktopos/DesktopOS/blob/master/tools/utm/README.md) captures on click and
 releases with Control+Option+G; Super+Escape releases the guest capture independently.
 
 Multiplayer is unavailable. The current
@@ -136,7 +136,7 @@ tools/run.py production aarch64 --audio coreaudio
 ```
 
 The same flags work on x86_64; host backends and WAV capture are described in
-[the playback driver documentation](../../DesktopOS/drivers/audio.md#trying-playback).
+[the playback driver documentation](https://github.com/desktopos/DesktopOS/blob/master/drivers/audio.md#trying-playback).
 Without an output device, or after a playback failure, the adapter logs a warning
 and gameplay continues silently. It does not reconnect during that launch.
 `-nosound`, `-nosfx`, or `snd_sfxdevice 0` prevent effects initialization. The default
@@ -156,7 +156,7 @@ cache bytes; inactive entries can be evicted to admit another effect. Active
 channels retain their samples independently, so the cache budget is not a bound
 on total playback memory. Invalid or missing effects do not start a channel.
 
-Effects use one stereo S16 stream through the [Audio service contract](../../DesktopOS/services/audio.md).
+Effects use one stereo S16 stream through the [Audio service contract](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md).
 `snd_samplerate` defaults to 48,000 Hz and is clamped to the service's 8,000–192,000
 Hz range. The producer sizes its queue from `outputPeriodFrames` and `outputRate` to keep
 at least two service mixing periods of input ahead. Packets are normally at most
@@ -217,7 +217,7 @@ completes, servicing input and configuration watches. Audio initialization waits
 for each independent playback thread to configure its stream; shutdown wakes and
 joins both threads. Engine entry points are never called from those watches. Every acquired frame is fully initialized,
 and borrowed Skia resources are destroyed before committing its lease. Resizing
-retries presentation with a new frame under the [window contract](../../DesktopOS/services/windows.md#client-frames).
+retries presentation with a new frame under the [window contract](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#client-frames).
 
 A bounded interactive smoke run presents the requested number of frames, then
 quits normally and writes configuration:

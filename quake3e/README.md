@@ -5,7 +5,7 @@ release, as the `Quake3` bundle for x86_64 and aarch64. The game draws with Quak
 renderer and presents into a native window through `VK_DESKTOP_window_surface`, which only the
 compositor's GPU path offers: today that is the AMD laptop under RADV and the XPS 13 under ANV,
 x86_64 only (see
-[Buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)). Elsewhere the
+[Buffers drawn on a GPU](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#buffers-drawn-on-a-gpu)). Elsewhere the
 client stops while starting its renderer: in QEMU on either architecture, where that has been
 tried, and presumably under UTM's Venus, where it has not. The same program runs a dedicated
 server anywhere, since a server draws nothing.
@@ -19,11 +19,11 @@ server anywhere, since a server draws nothing.
 stages `out/<arch>/Quake3/Quake3` with a `Manifest.json` declaring `windows`, `devices:gpu`,
 `audio`, `network:internet` for servers and the master server, and `network:local` for LAN
 discovery and hosting a server (see `USES` in [port.py](port.py)), `jit` for the bytecode compiler (see
-[executable memory](../../DesktopOS/library/loader.md#executable-memory)), its launcher entry, `Quake 3`
+[executable memory](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#executable-memory)), its launcher entry, `Quake 3`
 (`APPLICATION`), and `Icons.icons`, compiled from [icons/quake3.svg](icons/quake3.svg), a ring with
 a nail through it after the Quake mark. `devices:gpu` is how a program reaches
 a GPU to draw with; bundles may declare it and no other device access
-([application bundles](../../DesktopOS/library/loader.md#application-bundles)). Copying the `Quake3`
+([application bundles](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#application-bundles)). Copying the `Quake3`
 directory into `/User/Apps` installs it.
 
 The [build](meson.build) compiles upstream's engine, server, bot library and Vulkan renderer, the
@@ -68,7 +68,7 @@ Supply the game's data separately; none is bundled or downloaded. Quake3e reads 
 `q3config.cfg`, screenshots and demos are written; it is made if it is missing. Mods go beside
 `baseq3`, as elsewhere. Opened from the launcher, it sees only `/Home/Quake3` of the home
 directory, which its manifest declares (see
-[opened programs](../../DesktopOS/library/loader.md#opened-programs)).
+[opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs)).
 
 `pak0.pk3` is 479 MB, more than the OS build's 64 MiB `Data.img` holds, so `ports.py install
 --entry` cannot place it there. For a QEMU run, a larger data volume can be made with the OS
@@ -98,7 +98,7 @@ window's size in pixels. It asks to open fullscreen while `r_fullscreen` is 1, i
 it to 0 for a tiled window. The request is read once, when the window first opens, so changing
 `r_fullscreen` later, as Alt+Enter does, has no effect; Super+Enter takes the window in and out of
 fullscreen instead. Where the window was when Quake 3 last closed outweighs the request
-([where windows go back to](../../DesktopOS/services/windows.md#where-windows-go-back-to)): one
+([where windows go back to](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#where-windows-go-back-to)): one
 taken out of fullscreen opens that way next time. The window asks for 1280×960, which it has when
 floating; tiled, the layout decides. When the window's size changes and then holds for 300 ms, the client runs
 `vid_restart` for the new size, but not while connecting or loading a map. A renderer restart
@@ -124,7 +124,7 @@ Captured motion is device counts. Left, right and middle are `MOUSE1` to `MOUSE3
 detent presses and releases `MWHEELUP` or `MWHEELDOWN`; there are no side buttons.
 **Super+Escape** releases the pointer, and it stays released until a left click in the window or
 a change of focus, as it does after any other end of capture, such as a dialog
-([relative pointer capture](../../DesktopOS/services/windows.md#relative-pointer-capture)).
+([relative pointer capture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#relative-pointer-capture)).
 Losing focus releases held keys and buttons.
 
 ## Sound

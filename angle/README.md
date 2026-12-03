@@ -2,7 +2,7 @@
 
 This port builds ANGLE's end-to-end tests, `angle_end2end_tests`, as a bundle of the same name:
 ANGLE, Chromium's OpenGL ES and EGL, drawing with its Vulkan backend over the OS's Vulkan driver,
-which is [Venus](../../DesktopOS/ports/mesa/README.md#venus) under UTM and RADV on the laptop's AMD
+which is [Venus](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#venus) under UTM and RADV on the laptop's AMD
 GPU. It checks the driver stack WebGL and Chromium's GL would use before Chromium's GPU process
 depends on it ([next steps](../chromium/README.md#3-the-gpu-process-and-acceleration)). It is built
 from the chromium port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)), and
@@ -36,7 +36,7 @@ With the machine stopped, `./ports.py install angle --arch <arch>` puts it in th
 data volume as `/User/Apps/angle_end2end_tests`. The GPU must have a Vulkan driver: under QEMU that
 is the UTM machine, booted with `tools/run.py production aarch64 --graphics vulkan` or driven with
 `tools/drive.py run aarch64 --graphics vulkan` (see the OS's
-[tools/utm/README.md](../../DesktopOS/tools/utm/README.md)). In Terminal:
+[tools/utm/README.md](https://github.com/desktopos/DesktopOS/blob/master/tools/utm/README.md)). In Terminal:
 
 ```sh
 cd /User/Apps/angle_end2end_tests
@@ -83,7 +83,7 @@ The change is one patch to ANGLE,
 - **Vulkan.** The backend opens the system's Vulkan loader, as on Android and Fuchsia. Its default
   display is DesktopOS's own, whose windows are DesktopOS windows, a channel to one standing for the
   native window, presented through `VK_DESKTOP_window_surface`
-  ([the Mesa port](../../DesktopOS/ports/mesa/README.md#windows)) where the loader offers it; the
+  ([the Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#windows)) where the loader offers it; the
   browser draws its windows through it. Its BGRA and BGRX configs draw into windows: a window
   surface with alpha is presented premultiplied, for the compositor to blend over what is beneath
   it, and one without is opaque. It also takes the Linux Vulkan displays that need no window

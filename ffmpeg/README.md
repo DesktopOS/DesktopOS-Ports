@@ -3,8 +3,8 @@
 This port builds [FFmpeg 9.0.2](../external/ffmpeg)'s command-line programs, `ffmpeg` and
 `ffprobe`, as the `ffmpeg` bundle for aarch64 and x86_64, with upstream's own configure script and
 Makefile. They decode on the GPU through VA-API, over DesktopOS's
-[libva](../../DesktopOS/ports/libva/README.md) and radeonsi's VA driver, where the AMD GPU driver
-serves one; see DesktopOS's [drivers/video.md](../../DesktopOS/drivers/video.md).
+[libva](https://github.com/desktopos/DesktopOS/blob/master/ports/libva/README.md) and radeonsi's VA driver, where the AMD GPU driver
+serves one; see DesktopOS's [drivers/video.md](https://github.com/desktopos/DesktopOS/blob/master/drivers/video.md).
 
 ## Building and installing
 

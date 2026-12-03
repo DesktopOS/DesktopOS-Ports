@@ -2,7 +2,7 @@
 
 This port builds Dawn's end-to-end tests, `dawn_end2end_tests`, as a bundle of the same name: Dawn,
 Chromium's WebGPU, drawing with its Vulkan backend over the OS's Vulkan driver, which is
-[Venus](../../DesktopOS/ports/mesa/README.md#venus) under UTM and RADV on the laptop's AMD GPU. It
+[Venus](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#venus) under UTM and RADV on the laptop's AMD GPU. It
 checks the driver stack that Chromium's WebGPU runs on
 ([WebGPU](../chromium/README.md#how-it-is-ported)). It is built from the
 chromium port's checkout, where its patches are (`CHECKOUT` in [port.py](port.py)), and builds for
@@ -30,7 +30,7 @@ With the machine stopped, `./ports.py install dawn --arch <arch>` puts it in the
 data volume as `/User/Apps/dawn_end2end_tests`. The GPU must have a Vulkan driver: under QEMU that
 is the UTM machine, booted with `tools/run.py production aarch64 --graphics vulkan` or driven with
 `tools/drive.py run aarch64 --graphics vulkan` (see the OS's
-[tools/utm/README.md](../../DesktopOS/tools/utm/README.md)). In Terminal:
+[tools/utm/README.md](https://github.com/desktopos/DesktopOS/blob/master/tools/utm/README.md)). In Terminal:
 
 ```sh
 cd /User/Apps/dawn_end2end_tests
@@ -66,7 +66,7 @@ tests of features the adapter lacks. The rest:
   runs alone. Whether the others hang or are only slow has not been looked into.
 - **Ended contexts.** The host ends a Venus context whose commands it cannot carry out, and on
   macOS its virglrenderer does not notice that by itself; the OS's UTM launcher makes it notice
-  ([A crashed render worker](../../DesktopOS/tools/utm/README.md#a-crashed-render-worker)), without
+  ([A crashed render worker](https://github.com/desktopos/DesktopOS/blob/master/tools/utm/README.md#a-crashed-render-worker)), without
   which every program after about the sixth ended context waits forever at its first submission.
 
 Not tried: RADV on the laptop, and x86_64 in the OS.
@@ -87,7 +87,7 @@ The second patch builds the Vulkan backend's dma-buf and opaque-fd memory servic
 semaphore service for DesktopOS, as for Linux and ChromeOS, so Dawn imports dma-bufs
 (`SharedTextureMemoryDmaBuf`) and takes and gives sync files (`SharedFenceSyncFD`) where the driver
 does. DesktopOS's GPU buffer descriptors stand for dma-bufs and its
-[sync files](../../DesktopOS/library/gpu/README.md#sync-files) for Linux's, and a sync file is the
+[sync files](https://github.com/desktopos/DesktopOS/blob/master/library/gpu/README.md#sync-files) for Linux's, and a sync file is the
 only semaphore handle type, as on ChromeOS. That is how Chromium's GPU process shares WebGPU's
 images with Dawn on RADV ([WebGPU](../chromium/README.md#how-it-is-ported)); Venus imports no memory
 and offers no sync files, so under UTM it shares none.

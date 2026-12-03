@@ -1,6 +1,6 @@
 # ffmpeg-media
 
-This port builds `FFmpegMedia`, a DesktopOS [media extension](../../DesktopOS/library/media/extensions.md):
+This port builds `FFmpegMedia`, a DesktopOS [media extension](https://github.com/desktopos/DesktopOS/blob/master/library/media/extensions.md):
 FFmpeg 9.0.2's demuxers and decoders, from the same [submodule](../external/ffmpeg) as the
 [ffmpeg](../ffmpeg/README.md) port, reading the containers and decoding the codecs that DesktopOS
 names but does not read or decode itself. The Media service starts it for Previewer, which plays

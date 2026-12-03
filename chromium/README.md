@@ -55,7 +55,7 @@ American English.
 
 Both architectures build optimized (`is_debug` false), with enough symbols for stack traces
 (`symbol_level` 1) and frame pointers in every function, as Linux builds have, so DesktopOS's
-[sampling profiler](../../DesktopOS/library/trace.md#sampling) and crash reporter can walk
+[sampling profiler](https://github.com/desktopos/DesktopOS/blob/master/library/trace.md#sampling) and crash reporter can walk
 Chromium's stacks (`0082`), and keep CHECKs and their messages. They differ in DCHECKs
 (`dcheck_always_on` in [port.py](port.py)). The aarch64 build, which is the one tested under QEMU,
 has them, as Chromium's builds do by default but for official ones; with them come V8's debug mode,
@@ -156,8 +156,8 @@ a Unix and its C library gives Chromium what it expects:
 | PartitionAlloc | POSIX pages, in V8's sandbox through lent reservations | POSIX |
 | Windows | A native Ozone platform, under desktop Aura ([how it is ported](#how-it-is-ported)) | Fuchsia's use of desktop Aura |
 | Fonts | The OS's font manager, through Skia alone | Fuchsia |
-| Crash capture | The OS's [crash reporter](../../DesktopOS/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
-| Sandbox | A [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/sandbox/policy/fuchsia/), which grants each child only the services it may use |
+| Crash capture | The OS's [crash reporter](https://github.com/desktopos/DesktopOS/blob/master/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
+| Sandbox | A [restricted launch](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/sandbox/policy/fuchsia/), which grants each child only the services it may use |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the compositor and Cap'n Proto services replace them.
@@ -180,7 +180,7 @@ expect:
   channels underneath; `SCM_RIGHTS` passes sockets, handle descriptors and regular files, so a
   `base::File` travels as Mojo's platform handle. A passed file starts at the sender's position
   and keeps its own from then on, where Linux shares one offset
-  ([local sockets](../../DesktopOS/services/local-sockets.md#what-can-be-passed)). A socket arrives
+  ([local sockets](https://github.com/desktopos/DesktopOS/blob/master/services/local-sockets.md#what-can-be-passed)). A socket arrives
   blocking in the process that receives it, since `O_NONBLOCK` is each process's own, so
   `channel_posix.cc` sets it again there. Any other descriptor, such as a directory's, fails the
   message it is in, and the channel then writes nothing more while it goes on reading, as it does
@@ -224,19 +224,19 @@ Linux where it is a Unix:
   window is an ordinary window of the Ozone platform, in a frame the compositor draws with the
   title, the icon and the buttons. The browser draws the tab strip and toolbar inside it, with no
   caption buttons or frame edge of its own, and has no system menu. Fullscreen is the compositor's
-  ([fullscreen](../../DesktopOS/services/windows.md#layout-and-decorations)): Chromium's request
+  ([fullscreen](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#layout-and-decorations)): Chromium's request
   changes the platform window's state at once, as Views expects, and asks the compositor, whose
   answer and then configuration decide from there. The browser's window host follows a change the
   compositor makes, as Linux's follows a window manager's, so Super+Enter takes a fullscreen page
   out of fullscreen with the window, and a window the compositor opens fullscreen, as it does where
   the browser's last window closed fullscreen, is in the browser's fullscreen. A window the
   compositor takes off screen, as a tab of a stack behind another or in a hidden workspace
-  ([input](../../DesktopOS/services/windows.md#input)), reports itself occluded until it is shown,
+  ([input](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#input)), reports itself occluded until it is shown,
   so its pages are hidden as a background tab's are and stop drawing; Aura applies a window's hidden
   state to its pages only on ChromeOS.
 - **Popups.** A menu, a `<select>` list, a bubble or a tooltip is an anchored popup of the window
   that owns it: the tiled window, or for a submenu, or a menu or tooltip of a bubble, the popup it
-  belongs to ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups)). It is open
+  belongs to ([anchored popups](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#anchored-popups)). It is open
   while Chromium shows it, at its bounds relative to the top-level window, below the rectangle it
   was opened from when Chromium gives one, or for a submenu beside its item on the side Chromium
   asks for; the compositor may move it to fit, or flip a submenu to the other side. Its compositor
@@ -253,21 +253,21 @@ Linux where it is a Unix:
   Chromium's capture for the whole menu, so a popup's motion, buttons and scrolling go to the popup
   of its chain that has capture, as a pointer grab sends them on other platforms. A window Chromium
   asks to be translucent, such as a menu with rounded corners, is. The compositor fades windows and
-  popups in and out ([GPU desktop effects](../../DesktopOS/services/windows.md#gpu-desktop-effects)),
+  popups in and out ([GPU desktop effects](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#gpu-desktop-effects)),
   so Aura makes no visibility controller of its own on DesktopOS (`0089`), which elsewhere fades a
   translucent widget's content, menus among them, as it is shown and hidden.
 - **Extension features.** Chromium's own pages reach the browser through private extension APIs,
   several of which are limited to a list of platforms. DesktopOS counts as Linux for those lists.
 - **Drawing** is by Viz in the GPU process. The browser process opens every compositor window and
   gives the GPU process a channel of its own to each (`Window.connect`,
-  [buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), wrapped in
+  [buffers drawn on a GPU](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#buffers-drawn-on-a-gpu)), wrapped in
   a handle descriptor for Mojo, through an interface the Ozone platform adds to the GPU process,
   which takes them on a thread of its own. A GPU process started again after a crash is given a new
   channel to every open window, and a popup opened again gives one for its new compositor window.
   Viz composites a window on the GPU where it can, top-level windows, menus, bubbles and other
   popups alike: the GPU process asks for another channel to the window, waiting for the browser's
   if it has not come yet, and ANGLE's DesktopOS window surface presents on it, through Mesa's
-  `VK_DESKTOP_window_surface` ([windows](../../DesktopOS/ports/mesa/README.md#windows)), which
+  `VK_DESKTOP_window_surface` ([windows](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#windows)), which
   the OS offers where the compositor composes on the AMD GPU. An opaque window draws with an EGL
   config without alpha, and a translucent one, such as a menu with rounded corners, with one that
   has alpha, which ANGLE presents premultiplied for the compositor to blend. Viz draws only what
@@ -288,7 +288,7 @@ Linux where it is a Unix:
   damage. One frame is in flight at a time, acknowledged once the compositor has it. A frame for a
   window no channel reaches yet, or whose channel has ended, waits for the next one.
 - **Colors.** A window's configuration gives the color space its output composes in
-  ([window colors](../../DesktopOS/services/windows.md#window-colors)), which the Ozone window
+  ([window colors](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#window-colors)), which the Ozone window
   gives Aura as the window's display color spaces, so Viz draws the window in it, and which the
   screen's display takes from the last window configured, as it takes the scale, for pages to be
   rasterized in and CSS's `color-gamut` to report (`0087`). A window Viz composites on the GPU
@@ -300,7 +300,7 @@ Linux where it is a Unix:
   before then is shown in the wrong colors. No window composited on the GPU has yet run on an
   output composing in a space other than sRGB, which needs the laptop.
 - **The GPU.** GL is ANGLE, linked into Chromium, on its Vulkan backend over the system's Vulkan
-  loader and driver (the [Mesa port](../../DesktopOS/ports/mesa/README.md): RADV on the laptop's
+  loader and driver (the [Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md): RADV on the laptop's
   AMD GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares
   `devices:gpu`, which the review sheet asks for with its caution. The GPU process asks for OpenGL
   ES 3.0. Where it cannot have it, as with no Vulkan device or one on which ANGLE offers only ES 2,
@@ -326,11 +326,11 @@ Linux where it is a Unix:
   stands for a dma-buf, wherever that device exports and imports such memory and takes and gives
   sync files, ANGLE imports dma-bufs and ANGLE offers EGL native fence syncs ([its
   `0005`](patches/src/third_party/angle)). Dawn's and ANGLE's work on it is ordered by the OS's
-  [sync files](../../DesktopOS/library/gpu/README.md#sync-files), which Dawn's
+  [sync files](https://github.com/desktopos/DesktopOS/blob/master/library/gpu/README.md#sync-files), which Dawn's
   [`0002`](patches/src/third_party/dawn) takes and gives for its semaphores; the WebGPU decoder then
   takes only an adapter that does. The three devices share the process's one RADV context, so one
   waits for another's work without the processor where both are on one ring ([the
-  port](../../DesktopOS/ports/mesa/README.md#radv)). `libsync` is DesktopOS's own
+  port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#radv)). `libsync` is DesktopOS's own
   (`third_party/libsync/desktopos`): `sync_wait` polls a sync file, and `sync_merge`, which nothing
   on DesktopOS does without the processor, waits for one of the two unless either has signaled.
   Where images cannot be shared, as under Venus, which imports no memory, the image is an ANGLE
@@ -346,13 +346,13 @@ Linux where it is a Unix:
 - **Video decoding on the GPU** is Chromium's VA-API decoder, built as for Linux (`0058` in
   [patches/src](patches/src)), where the OS has a VA-API driver for the GPU: radeonsi
   for an AMD GPU and Intel's media driver for an Intel one
-  ([video](../../DesktopOS/drivers/video.md)), which libva-desktop chooses. The GPU process opens
+  ([video](https://github.com/desktopos/DesktopOS/blob/master/drivers/video.md)), which libva-desktop chooses. The GPU process opens
   the OS's display, libva-desktop's `vaGetDisplayDesktop()`, when a decoder or its list of
   profiles is first needed, and closes it when the last decoder ends. As on Linux, the driver
   allocates each frame and exports it, here as libgpu descriptors, and the Ozone platform imports
   those into ANGLE as dma-bufs (`EGL_EXT_image_dma_buf_import`, `0057`), as one NV12 or P010 image
   that the Vulkan driver, RADV or ANV, samples through a YCbCr conversion (ANV's P010 through
-  [the OS's Mesa port](../../DesktopOS/ports/mesa/README.md#anv)), with the frame's own matrix:
+  [the OS's Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#anv)), with the frame's own matrix:
   BT.709 too, which upstream passes as BT.601 to match ChromeOS's display overlays. ANGLE imports
   P010 through [its `0004`](patches/src/third_party/angle). Nothing makes the compositor's reads
   of a frame wait for its decode, as the fences on a dma-buf do on Linux, so the decoder waits for
@@ -368,7 +368,7 @@ Linux where it is a Unix:
   Chromium copies, cuts and pastes on, as Control with the key itself does. Pointer buttons, motion
   and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
   which go back and forward as they come up. A touchpad's scrolling, which the compositor reports in
-  the [phases of its gesture](../../DesktopOS/services/windows.md#scrolling), becomes scroll events
+  the [phases of its gesture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#scrolling), becomes scroll events
   with the phases Windows gives a precision touchpad's, with the momentum the compositor computes
   and no scroll end before it, as Windows sends none when momentum follows. Like Windows, too, a
   gesture that starts mostly across or mostly down keeps to that axis, so a swipe across doesn't
@@ -382,7 +382,7 @@ Linux where it is a Unix:
   alias are the OS's `drag-copy` and `drag-link`, and a context menu's has nothing near it and shows
   the arrow.
 - **The clipboard** is the compositor's, which every program shares
-  ([clipboard](../../DesktopOS/services/windows.md#clipboard)), reached through any of the browser's
+  ([clipboard](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#clipboard)), reached through any of the browser's
   windows. The compositor holds at most 64 MiB in at most 16 formats, each named by a lower-case
   MIME type, so a copy goes to it in the formats that fit, plain text first, then HTML and a URI
   list, then the rest smallest first, with a token of that copy's own; the X11 names Chromium gives
@@ -392,12 +392,12 @@ Linux where it is a Unix:
   nothing when even the text did not. A copy Chromium marks confidential, a password copied from
   its password manager, is written as a secret, and one it marks off the record, an Incognito
   window's, as current, so neither joins the OS's
-  [clipboard history](../../DesktopOS/services/windows.md#clipboard-history); `Privacy` in
+  [clipboard history](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#clipboard-history); `Privacy` in
   `PlatformClipboard` carries that from `ClipboardOzone`. Chromium hears of a change when a browser
   window hears the compositor's `clipboardChanged`, and reads the clipboard's token then to learn
   whether the copy is still its own. There is no selection clipboard.
 - **Drag and drop** goes through the compositor
-  ([drag and drop](../../DesktopOS/services/windows.md#drag-and-drop)), which carries a drag from any
+  ([drag and drop](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#drag-and-drop)), which carries a drag from any
   program to any window, Chromium's own included, and draws its icon. The platform window is
   Views' `WmDragHandler`: a drag a page or the browser starts goes to the compositor from the window
   holding the press, carrying what other programs read of its data (`DragItems` in
@@ -413,7 +413,7 @@ Linux where it is a Unix:
   `WebContentsViewAura` has the page dropped on given those in place of what entering prepared from
   the stand-ins.
 - **Dragging tabs** out of the strip is a drag through the compositor that carries a window
-  ([carrying a window](../../DesktopOS/services/windows.md#carrying-a-window)), Chromium's way of
+  ([carrying a window](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#carrying-a-window)), Chromium's way of
   dragging tabs where a window cannot move itself, as on Wayland without a window drag protocol: the
   platform window says it cannot (`IsClientControlledWindowMovementSupported`). Dragged out of the
   strip, the tabs move to a new browser window, not yet shown, and the drag starts from the window
@@ -429,19 +429,19 @@ Linux where it is a Unix:
   panel, or ended by Escape, which the compositor keeps from the browser during a drag, the drag
   ends with nothing done, which `0091` has the tab drag take as canceled: the tabs go back.
 - **File dialogs** are the OS's own, which its Open service draws in a dialog of the browser's
-  window, the powerbox ([dialogs](../../DesktopOS/library/ui/files.md#dialogs)), asked for through a
+  window, the powerbox ([dialogs](https://github.com/desktopos/DesktopOS/blob/master/library/ui/files.md#dialogs)), asked for through a
   `DesktopOSExtension` of the window's platform window. The file the person chooses is added to what
   the browser sees before Chromium hears its path. The dialog opens or saves one file, a choice of
   several files being one, or chooses one folder in its Choose Folder mode, for a folder upload, the
   downloads folder in settings or a page's directory picker: the browser is given the folder whole,
   to read for an upload and to change as well for the others, and sees it every time it starts until
   the person revokes it in the OS's Settings > Privacy
-  ([chosen folders](../../DesktopOS/services/open.md#chosen-folders)). It does not say which kind of
+  ([chosen folders](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#chosen-folders)). It does not say which kind of
   file was chosen, so Chromium hears the one it asked to start with, which is how a page is saved,
   HTML only or complete. Of the browser's
   processes, the browser sees the file; it opens the file for its children, as for an upload.
 - **Opening files and links in other programs** goes through the OS's
-  [Open service](../../DesktopOS/services/open.md), which the manifest declares (`open`): a download
+  [Open service](https://github.com/desktopos/DesktopOS/blob/master/services/open.md), which the manifest declares (`open`): a download
   opened, or one of its type opened when done, with the application chosen for its type; the folder
   of a download whose folder is shown, which Files opens, without the download selected; and a link
   whose scheme the browser does not show, with the application chosen for the scheme (`Open.url`),
@@ -453,16 +453,16 @@ Linux where it is a Unix:
   `https` schemes, so a web address the Open service opens, such as a Terminal's link or text
   plumbed with Super+O, opens in a new tab, in the running browser through the
   [process singleton](#how-it-is-ported) or in one the service starts with the address
-  ([intents](../../DesktopOS/services/open.md#intents)). A person who chose another application
+  ([intents](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#intents)). A person who chose another application
   for a scheme in `system.opening` keeps that choice.
 - **Files other programs open** come to the browser the same way, each in a new tab: the manifest
   declares web pages, PDFs, pictures, and the sound and video formats the browser plays (MP4 and
   QuickTime, WebM, Ogg, MP3, AAC, FLAC and WAVE), each format by name where the browser shows only
   some of its family, since a file it cannot show it would download. A system program declaring the
-  same type comes before the browser ([choosing an application](../../DesktopOS/services/open.md#choosing-an-application)),
+  same type comes before the browser ([choosing an application](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#choosing-an-application)),
   and so does whatever a person chose for it.
 - **Installed web apps** each get a launcher entry the browser keeps for itself through the OS's
-  Open service ([kept entries](../../DesktopOS/services/open.md#kept-entries)), which the manifest
+  Open service ([kept entries](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#kept-entries)), which the manifest
   declares (`open:entries`): the shortcut hooks Linux writes desktop files from keep, update and
   forget it (`web_app_os_integration_desktopos.cc`). Its id is the profile's directory name and
   the app's id, its name the app's, cut to 64 bytes, with the site's host to be found by, its
@@ -470,7 +470,7 @@ Linux where it is a Unix:
   `--app-id`, as a desktop file's command line has, so choosing it opens the app in the running
   browser through the [process singleton](#how-it-is-ported), or starts the browser with them.
   The app's windows name the entry
-  ([where windows go back to](../../DesktopOS/services/windows.md#where-windows-go-back-to)), as
+  ([where windows go back to](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#where-windows-go-back-to)), as
   Linux's name the desktop file in their Wayland app id, so the desktop shows them with the app's
   name and icon, keeps their place apart from the browser's and pins the app to Quick Launch. An
   entry only ever opens the browser, so an app has the browser's permissions and profile and no
@@ -483,17 +483,17 @@ Linux where it is a Unix:
   (`kCurrentAppShortcutsVersion`). The OS keeps the types it knows and those the extensions name,
   so a type it does not know is opened by its extensions. It lists the entry beside the
   applications that open those files and links, after all of them
-  ([what kept entries open](../../DesktopOS/services/open.md#kept-entries)): it opens them where a
+  ([what kept entries open](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#kept-entries)): it opens them where a
   person chooses the app in the Files window's Open With dialog or on the Default Apps page, or
   where nothing else does, as for `web+` schemes. The browser is then opened with the entry's
   arguments and the file or URL, and Chromium's own launch hands them to the app's file handler or
   protocol handler, asking the person first as it does on Linux.
-- **Crash reports** are the OS's [crash reporter](../../DesktopOS/services/crashreporter.md)'s.
+- **Crash reports** are the OS's [crash reporter](https://github.com/desktopos/DesktopOS/blob/master/services/crashreporter.md)'s.
   Chromium installs no handler of its own that prints a stack trace and raises the signal again, so
   the reporter captures each crashed process as it faulted: it logs every thread's frames, and writes
   a text report and a minidump to `/User/State/CrashReporter`. The browser's crash brings the
   desktop's notice, with Restart; a renderer's or another child's is a helper's
-  ([helpers](../../DesktopOS/services/crashreporter.md#helpers)), which the reporter records without
+  ([helpers](https://github.com/desktopos/DesktopOS/blob/master/services/crashreporter.md#helpers)), which the reporter records without
   a notice, and the browser shows its own page for it, such as "Aw, Snap!". Frames in Chromium are
   named only within an exported function and given as `Chromium+0x` and an offset otherwise, which
   `llvm-symbolizer` resolves against the unstripped `out/chromium-<arch>/chrome` of the build that
@@ -504,11 +504,11 @@ Linux where it is a Unix:
   child of the installed bundle is `/User/Apps/Chromium/Chromium` as the browser is, and the OS takes
   it for the same application.
 - **Confinement.** Each child is started with a
-  [restricted launch](../../DesktopOS/library/loader.md#restricted-launch) for its sandbox type,
+  [restricted launch](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#restricted-launch) for its sandbox type,
   from `sandbox/policy/desktopos`, which follows Fuchsia's policy. What a child may do is decided
   before its first instruction, so it has nothing to enter at startup. Every child keeps `logger`,
   `time` and `vfs`, reads the bundle through a
-  [file view](../../DesktopOS/services/files.md#file-views) and sees nothing else of the namespace,
+  [file view](https://github.com/desktopos/DesktopOS/blob/master/services/files.md#file-views) and sees nothing else of the namespace,
   `/tmp` included, but for what its type adds:
 
   | Sandbox type | Adds | Compiles code |
@@ -521,13 +521,13 @@ Linux where it is a Unix:
   | Every other utility | Nothing | No |
 
   `network:local`, `network:internet` and `devices:gpu` are asked for as `optional`, since a person
-  may decline them on the [review sheet](../../DesktopOS/services/policy.md#the-review-sheet): the
+  may decline them on the [review sheet](https://github.com/desktopos/DesktopOS/blob/master/services/policy.md#the-review-sheet): the
   network service then goes without that reach and the GPU process draws in software. A directory
   the browser does not see is left out of a child's view. A child of a type with no sandbox, and
   every child under `--no-sandbox`, has the browser's authority. Random bytes come from `getentropy`
   rather than `/dev/urandom`, which no view holds. Only the browser makes the profile directory.
 - **Address randomization.** The OS randomizes where it places programs, libraries and memory
-  ([address randomization](../../DesktopOS/library/address-randomization.md)). Chromium gets one
+  ([address randomization](https://github.com/desktopos/DesktopOS/blob/master/library/address-randomization.md)). Chromium gets one
   random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
   and shared by all of them rather than copied into each, and a later child process binds nothing.
   The desktopos clang driver links it with `-z now`, as the OS's own images are, so its PLT's slots
@@ -538,7 +538,7 @@ Linux where it is a Unix:
 - **Preallocated files.** `base::AllocateFileRegion` calls `posix_fallocate`, one `File.allocate`
   round trip to the volume, where upstream's fallback for a platform without `fallocate` writes a
   byte per block: a thousand round trips for the browser's 4 MiB metrics file.
-- **Fonts** come from the OS's own font manager ([its Skia port](../../DesktopOS/ports/skia/README.md#text)),
+- **Fonts** come from the OS's own font manager ([its Skia port](https://github.com/desktopos/DesktopOS/blob/master/ports/skia/README.md#text)),
   compiled against Chromium's Skia from the SDK's `share/skia/fonts.cpp`: the person's fonts in
   `/User/Fonts`, then the system's in `/Desktop/Fonts`. Its aliases give Times New Roman, Arial
   and Courier New, Chromium's defaults for the generic families, to Tinos, Arimo and Cousine, and
@@ -575,7 +575,7 @@ Linux where it is a Unix:
   since Google Search gives a bare `(DesktopOS)` a simplified results page (`0060`).
   `navigator.platform` is `DesktopOS` and the `Sec-CH-UA-Platform` client hint is `"DesktopOS"`.
 - **Sound.** Chromium's audio manager plays each of its output streams through the OS's
-  [audio service](../../DesktopOS/services/audio.md), on a connection and a thread of its own,
+  [audio service](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md), on a connection and a thread of its own,
   as signed 16-bit samples at the stream's own rate, one or two channels, which the service mixes
   with other programs' sound and converts to the device's rate. The service's finishing reading a
   submitted buffer is what asks the page for more, so its mixer paces the stream. Chromium mixes
@@ -599,7 +599,7 @@ Linux where it is a Unix:
 - **HID devices.** WebHID, and WebAuthn's security keys, which Chromium also reaches through the
   device service, open the OS's HID devices (`0067`). DesktopOS names each function of a HID
   device, whether on USB, Bluetooth or I2C, in the device registry's `hid` class
-  ([programs](../../DesktopOS/drivers/i2c.md#programs)), and `HidServiceDesktopOS` watches the
+  ([programs](https://github.com/desktopos/DesktopOS/blob/master/drivers/i2c.md#programs)), and `HidServiceDesktopOS` watches the
   class and opens each function with the `devices:hid` the manifest declares, which the review
   sheet asks about. A function is a platform device, as a top-level collection is on Windows, so
   the functions of a device that has several, each one application collection, are merged by the
@@ -631,7 +631,7 @@ Linux where it is a Unix:
   the rest goes through a tunnel server on the internet. Hearing those broadcasts is all the
   browser does with Bluetooth, and all DesktopOS gives it: `bluetooth.passkeys`, which the
   manifest declares and every bundle is given without asking
-  ([passkeys from a phone](../../DesktopOS/drivers/bluetooth.md#passkeys-from-a-phone)), reports
+  ([passkeys from a phone](https://github.com/desktopos/DesktopOS/blob/master/drivers/bluetooth.md#passkeys-from-a-phone)), reports
   whether Bluetooth is present and on, and the hybrid transport's service data, without the
   phone's address. `BluetoothAdapterDesktopOS`, with DesktopOS added to the platforms
   `BluetoothAdapterFactory` supports, follows the first and, while a discovery session runs, asks
@@ -653,7 +653,7 @@ Linux where it is a Unix:
   through Mojo's broker. ArrayBuffers live in a PartitionAlloc pool inside V8's sandbox, which
   PartitionAlloc commits and frees with `mprotect`, `madvise` and `mmap`; V8 lends each reservation
   it makes to the C library, through a handle without `kExecute` for the sandbox, so those calls
-  reach it ([lent reservations](../../DesktopOS/library/README.md#the-c-library)).
+  reach it ([lent reservations](https://github.com/desktopos/DesktopOS/blob/master/library/README.md#the-c-library)).
 - **Paths.** The profile directory is `/User/State/Chromium`, the program's state directory, and the
   cache is in the profile. Documents, downloads, music, pictures and videos are folders of those
   names in the home directory, Linux's choices when XDG names none. Of those, the manifest declares
@@ -667,7 +667,7 @@ Linux where it is a Unix:
   nothing on DesktopOS, and the browser would have to send the service the directory's descriptor,
   which cannot pass between processes.
 - **Saved passwords and cookies** are encrypted with a key DesktopOS's key agent keeps for the
-  browser: a [secret](../../DesktopOS/services/keys.md#secrets) the agent makes the first time the
+  browser: a [secret](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md#secrets) the agent makes the first time the
   browser asks for it, by the name `safe-storage`, and gives to it alone, which the manifest declares
   (`keys:secret/safe-storage`). Chromium encrypts with it as AES-256-GCM, under the tag `v11`
   (`DesktopOSKeyProvider`, `0056` in [patches/src](patches/src)), and with no other key. The fixed
@@ -686,12 +686,12 @@ Linux where it is a Unix:
   while nothing encrypts.
 - **What the key protects.** It keeps a profile's passwords and cookies from a program that can
   read its files but cannot ask the agent as the browser. The agent's store is encrypted once the
-  person has a password ([keys.md](../../DesktopOS/services/keys.md#the-store)); without one it is
+  person has a password ([keys.md](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md#the-store)); without one it is
   hidden but in the clear, so it does not keep them from whatever can read the disk.
 - **Notifications** are shown by the browser's own message center: DesktopOS has no notification
   service for a program to post to.
 - **The process singleton** is the OS's: the browser declares a
-  [single instance](../../DesktopOS/services/open.md#single-instances), and its own
+  [single instance](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#single-instances), and its own
   `process_singleton_desktopos.cc` stands in for Linux's socket in `/tmp` and links in the profile:
   a browser opened from the launcher sees a private `/tmp` and one run from a Terminal the shared
   one, so no socket there reaches both. Opened by the Open service, the browser is started only when
@@ -703,7 +703,7 @@ Linux where it is a Unix:
   later openings and posts each to the main thread as a second launch's command line, so one with
   nothing to act on, as the launcher's Chromium row sends, opens a new window, and a page opened in a
   window the browser has brings that window forward
-  ([activation](../../DesktopOS/services/windows.md#activation)), which the compositor allows just
+  ([activation](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#activation)), which the compositor allows just
   after an opening and refuses otherwise. An opening arriving as the browser shuts down is dropped.
   A browser that is not the installed bundle claims nothing and runs on its own, as does one that
   could not reach the Open service, so whichever way a browser runs, it also holds an exclusive lock
@@ -734,7 +734,7 @@ its own, apart from these:
 - **Crubit.** C++ calls Rust through bindings Crubit's `cc_bindings_from_rs` generates. It links
   rustc's own libraries, so it is built with the compiler that compiles the crates: `ports.py`
   builds it with the SDK's rustc and its `rustc-dev`
-  ([For Chromium](../../DesktopOS/toolchain/README.md#for-chromium)) from the checkout's copy,
+  ([For Chromium](https://github.com/desktopos/DesktopOS/blob/master/toolchain/README.md#for-chromium)) from the checkout's copy,
   `third_party/rust-toolchain-intermediate/crubit` at the revision Chromium builds it from, into
   `build/crubit` (`Port.crubit`), again whenever the SDK's Rust or Crubit changes. Crubit picks
   between rustc's API versions by the compiler's commit date, and a release reports the date it
@@ -877,7 +877,7 @@ These come before the rest:
   sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
   service that is given a directory would have to be given it by path.
 - **Memory measurements.** Phase 4 of the
-  [large reservations proposal](../../DesktopOS/kernel/memory/large-reservations-proposal.md#phases)
+  [large reservations proposal](https://github.com/desktopos/DesktopOS/blob/master/kernel/memory/large-reservations-proposal.md#phases)
   holds the measurements that wait on a running browser: contention for each address space's one
   region lock, a lazy `MADV_FREE` and large pages.
 
@@ -891,14 +891,14 @@ through the OS's services, and other programs' web pages open in the browser
 - folder choice and several files in the OS's file dialog, and for a download saved outside the
   downloads folder either a way to give a program the folder of a file it saves or, in the port
   alone, Chromium writing such a download in place rather than beside its final name;
-- dead keys and input methods ([keyboard text](../../DesktopOS/services/windows.md#keyboard-text));
+- dead keys and input methods ([keyboard text](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#keyboard-text));
 - more than one menu or bubble open at a time per window
-  ([anchored popups](../../DesktopOS/services/windows.md#anchored-popups));
+  ([anchored popups](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#anchored-popups));
 - a file dropped from another program added to what the browser sees, as the file dialog adds the
   file chosen;
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
 - a status icon, since a bundle provides no services and only services publish
-  [bar items](../../DesktopOS/library/bar/README.md);
+  [bar items](https://github.com/desktopos/DesktopOS/blob/master/library/bar/README.md);
 - notifications to the desktop.
 
 ### 3. The GPU process and acceleration
@@ -920,7 +920,7 @@ Then:
   it;
 - checking on the laptop that translucent popups clear around their corners. The OS offers window
   surfaces only where the compositor composes on the AMD GPU
-  ([buffers drawn on a GPU](../../DesktopOS/services/windows.md#buffers-drawn-on-a-gpu)), so under
+  ([buffers drawn on a GPU](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#buffers-drawn-on-a-gpu)), so under
   QEMU and UTM Viz goes on compositing in software;
 - WebGPU on the laptop: its adapter, a canvas shown through GPU compositing, and its images shared
   with ANGLE without copies, which has not run; then images in the GPU's tiled layouts, which ANGLE,
@@ -949,7 +949,7 @@ each architecture. ccache has missed nearly every compile in a rebuild after a c
 reason not found.
 
 Measure, once the browser is in daily use: cold start, resident memory per process, idle
-processor time, input and frame latency, and IPC load ([tracing](../../DesktopOS/library/trace.md)).
+processor time, input and frame latency, and IPC load ([tracing](https://github.com/desktopos/DesktopOS/blob/master/library/trace.md)).
 QEMU runs get the build's `qemu_memory`, 2,048 MB by default, unless `tools/run.py --memory` asks
 for more; give the browser 4 GB.
 

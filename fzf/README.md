@@ -36,7 +36,7 @@ does not search bundles; for example `ls /Desktop/Tools | /User/Apps/fzf/fzf`.
 ## What doesn't work
 
 - Full screen, its default, draws on Terminal's one screen, since Terminal has no alternate screen
-  ([terminal.md](../../DesktopOS/services/terminal.md)), so the `become` action's command writes
+  ([terminal.md](https://github.com/desktopos/DesktopOS/blob/master/services/terminal.md)), so the `become` action's command writes
   below the list fzf leaves there rather than in its place. With `--height`, such as `--height=40%`,
   fzf draws below the prompt and clears what it drew.
 - `--tmux` and the popups of other terminal multiplexers: there is no multiplexer, and fzf's proxy

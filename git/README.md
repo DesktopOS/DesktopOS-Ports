@@ -93,7 +93,7 @@ one; the interpreter a script's `#!` names is ignored. `git clone --recurse-subm
 
 zsh here cannot fork, so it runs a subshell, a command substitution and a command in the
 background in the shell itself, to completion
-([zsh](../../DesktopOS/ports/zsh/README.md#subshells)). Scripts written for a forking shell mostly
+([zsh](https://github.com/desktopos/DesktopOS/blob/master/ports/zsh/README.md#subshells)). Scripts written for a forking shell mostly
 cannot tell, but a parameter a subshell assigns without declaring it stays assigned once the
 subshell is done, `&` waits for the command, and `>(...)` is refused.
 
@@ -104,7 +104,7 @@ or `difftool.<tool>.cmd` and `mergetool.<tool>.cmd` in the configuration.
 ## Credentials
 
 SSH remotes sign with the person's keys in the OS's
-[key agent](../../DesktopOS/services/keys.md), which ssh reaches through `SSH_AUTH_SOCK`, and HTTPS
+[key agent](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md), which ssh reaches through `SSH_AUTH_SOCK`, and HTTPS
 remotes take their passwords from it: [src/gitconfig](src/gitconfig), installed as the bundle's
 `etc/gitconfig`, which Git reads as its system configuration, sets `credential.helper = desktop`,
 and Git starts `git-credential-desktop`, which the OS provides in `/Desktop/Tools`. The bundle declares
@@ -112,7 +112,7 @@ and Git starts `git-credential-desktop`, which the OS provides in `/Desktop/Tool
 reaches; under a sandbox profile the person is asked before each key's or password's first use
 there. A bundle cannot be given `keys:manage`, so the helper keeps a password typed at Git's prompt
 only for a login none is kept for, and cannot forget one; `keys keep-password` and
-`keys forget-password` do that ([passwords](../../DesktopOS/services/keys.md#passwords)).
+`keys forget-password` do that ([passwords](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md#passwords)).
 
 ## Limitations
 
@@ -121,7 +121,7 @@ only for a login none is kept for, and cannot forget one; `keys keep-password` a
   `grep -P`, translations, and re-encoding of commit messages (no iconv).
 - **Signals.** Git cannot end its children, since `kill()` reaches only its own process; one Git
   would end at exit runs to its end. Ctrl-C in Terminal ends the program without running its
-  handlers ([zsh](../../DesktopOS/ports/zsh/README.md#jobs)), so Git's cleanup does
+  handlers ([zsh](https://github.com/desktopos/DesktopOS/blob/master/ports/zsh/README.md#jobs)), so Git's cleanup does
   not run and a lock file such as `.git/index.lock` can be left behind. Not tried.
 - No manual pages are installed; `git <command> -h` prints usage.
 - **Not tried:** SSH remotes, pushing to a server, a remote on the local network, large
