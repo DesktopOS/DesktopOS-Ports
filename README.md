@@ -1,10 +1,10 @@
 # DesktopOS ports
 
-Third-party software built for [DesktopOS](../DesktopOS) against its SDK and staged as
+Third-party software built for [DesktopOS](https://github.com/desktopos/DesktopOS) against its SDK and staged as
 application bundles. Nothing here is part of the OS. The SDK, the compiler driver and
 the bundle layout are described in the OS checkout's
-[library/sdk.md](../DesktopOS/library/sdk.md) and
-[library/loader.md](../DesktopOS/library/loader.md#application-bundles).
+[library/sdk.md](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md) and
+[library/loader.md](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#application-bundles).
 
 There is no compatibility promise in either direction: a port is built against the SDK
 of the OS build it will run on, and an OS change that breaks a port is fixed here.
@@ -95,7 +95,7 @@ copy from `/Apps` and places the new one, keeping everything else; `--entry` add
 of the port's own, such as game data. It refuses an image another process has open.
 A volume the bundles no longer fit is grown, with room to spare, and the image stays
 sparse. It works through the OS checkout's `tools/mkdesktopfs.py --update --grow`, described in its
-[services/storage.md](../DesktopOS/services/storage.md#adding-files-from-the-host),
+[services/storage.md](https://github.com/desktopos/DesktopOS/blob/master/services/storage.md#adding-files-from-the-host),
 and the OS build regenerates `Data.img`, discarding what was installed, only when the
 image's own inputs change.
 
@@ -119,14 +119,14 @@ a patch that no longer applies.
 upstream, for two ports building it differently (optional; `edit` and `save` refuse such a port
 and name the other), `BUNDLE`, the bundle's name,
 `USES`, the services the program opens beyond the OS's baseline, of those
-[a bundle may use](../DesktopOS/library/loader.md#what-a-bundle-may-use) (optional; see
-[declared use](../DesktopOS/library/loader.md#declared-use)), `JIT`, true for a program
+[a bundle may use](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#what-a-bundle-may-use) (optional; see
+[declared use](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#declared-use)), `JIT`, true for a program
 that makes memory executable, as a JIT compiler does (optional; see
-[executable memory](../DesktopOS/library/loader.md#executable-memory)), `FILES`, the folders it
+[executable memory](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#executable-memory)), `FILES`, the folders it
 sees when the desktop opens it, beyond its own data directory, each `"read"` or `"write"`
-(optional; see [opened programs](../DesktopOS/library/loader.md#opened-programs)), `APPLICATION`, its
+(optional; see [opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs)), `APPLICATION`, its
 [launcher entries](#launcher-entries), `MEDIA`, for a
-[media extension](../DesktopOS/library/media/extensions.md), the `reads` and `decodes` lists of its
+[media extension](https://github.com/desktopos/DesktopOS/blob/master/library/media/extensions.md), the `reads` and `decodes` lists of its
 manifest's `media` section (optional), `ARCHITECTURES`, the
 architectures it is built for (optional; every one by default, and `--arch all` and `--all`
 skip the others), and `build(port)`. `port`
@@ -179,7 +179,7 @@ builds, cargo builds, Go builds and GN builds.
 ## Rust ports
 
 A Rust port builds with cargo, through the SDK's `desktop-cargo`
-([sdk.md](../DesktopOS/library/sdk.md#rust)), from the lock file upstream ships, and offline:
+([sdk.md](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#rust)), from the lock file upstream ships, and offline:
 
 - **Vendoring.** `port.cargo` vendors the crates the port's `Cargo.lock` names into
   `build/crates/<port>`, fetching them through cargo's registry cache the first time, which is the
@@ -210,7 +210,7 @@ A Rust port builds with cargo, through the SDK's `desktop-cargo`
 
 ## Go ports
 
-A Go port builds with the SDK's `desktop-go` ([sdk.md](../DesktopOS/library/sdk.md#go)), with
+A Go port builds with the SDK's `desktop-go` ([sdk.md](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#go)), with
 cgo, from the `go.sum` upstream ships, and offline:
 
 - **Vendoring.** `port.go` vendors the modules the port's `go.sum` locks into
@@ -223,7 +223,7 @@ cgo, from the `go.sum` upstream ships, and offline:
   `share/go/x-sys` has is replaced with the SDK's, which has DesktopOS's files, keeping the version
   `vendor/modules.txt` names. A port that locks a newer release than the SDK carries is refused: the
   OS's `external/go-sys` moves forward instead
-  ([golang.org/x/sys](../DesktopOS/toolchain/README.md#golangorgxsys)).
+  ([golang.org/x/sys](https://github.com/desktopos/DesktopOS/blob/master/toolchain/README.md#golangorgxsys)).
 - **Module patches.** `modules/<module>@<version>/*.patch` changes a Go module for every port
   whose `go.sum` locks that release. Most only add `desktopos` to a list of operating systems. A
   patch changes only what `go mod vendor` copies, so no tests. To change one, or make one for a
@@ -315,12 +315,12 @@ submodule. [chromium](chromium/port.py) has the one checkout and builds the brow
   `RUSTC_BOOTSTRAP=1`; the host tools take its prebuilt standard library, and DesktopOS programs
   one compiled from its source ([Rust](chromium/README.md#rust)). bindgen and libclang come from
   `tools/toolchain.py bindgen` in the OS checkout
-  ([toolchain](../DesktopOS/toolchain/README.md#bindgen)).
+  ([toolchain](https://github.com/desktopos/DesktopOS/blob/master/toolchain/README.md#bindgen)).
 
 ## Launcher entries
 
 The desktop's launcher lists a bundle only through the `application` section of its
-`Manifest.json` ([launcher.md](../DesktopOS/apps/shell/launcher.md#application-entries)),
+`Manifest.json` ([launcher.md](https://github.com/desktopos/DesktopOS/blob/master/apps/shell/launcher.md#application-entries)),
 and draws each row, and the caption of each of the program's windows, with an icon from
 the bundle's own `Icons.icons`. A port gives both:
 
@@ -329,15 +329,21 @@ the bundle's own `Icons.icons`. A port gives both:
   declares it; one whose program the launcher should not list declares `None`. It may
   also say `"instances": "single"`, for a program that runs once, whose running instance
   the OS's Open service gives each later opening
-  ([open.md](../DesktopOS/services/open.md#single-instances)), and `"opens"`, the file
-  types and URL schemes it opens ([open.md](../DesktopOS/services/open.md#handlers)). Staging
+  ([open.md](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#single-instances)), and `"opens"`, the file
+  types and URL schemes it opens ([open.md](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#handlers)). Staging
   fails when it is missing, malformed, or names an icon `icons.json` does not hold. The
   OS's parser is stricter (lengths, counts, control characters), and a bundle it rejects
   still runs but is not listed, with the reason in the log.
 - `icons.json` beside it, with the SVGs in `icons/`, is an icon set manifest in the
-  format of the OS's [icons/README.md](../DesktopOS/icons/README.md#manifest), compiled
+  format of the OS's [icons/README.md](https://github.com/desktopos/DesktopOS/blob/master/icons/README.md#manifest), compiled
   at staging with the SDK's `share/mkicons.py`
-  ([sdk.md](../DesktopOS/library/sdk.md#bundle-icons)). Draw on a 16-unit `viewBox`, the
+  ([sdk.md](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#bundle-icons)). Draw on a 16-unit `viewBox`, the
   size the launcher draws, in the classic colors of the system's own app icons in
   `../DesktopOS/icons/apps`, outlined or on a dark ground so it holds on a light face or
   a dark one.
+
+## License
+
+This repository's own files are under the MIT License, but a patch is under the license of the
+code it changes; [LICENSE](LICENSE) has the details. Each upstream is under its own license, and
+the bundle built from it carries that license's text.
