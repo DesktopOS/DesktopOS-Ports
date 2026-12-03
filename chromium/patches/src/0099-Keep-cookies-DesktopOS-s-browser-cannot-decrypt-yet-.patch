@@ -1,8 +1,5 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 28 Nov 2026 16:54:25 -0500
-Subject: [PATCH 099/103] Keep cookies DesktopOS's browser cannot decrypt yet,
- and encrypt old ones again
+Subject: Keep cookies DesktopOS's browser cannot decrypt yet, and encrypt old
+ ones again
 
 A cookie that failed to decrypt failed its load, and the cookie store
 then deleted every cookie of its domains, so a browser DesktopOS's key

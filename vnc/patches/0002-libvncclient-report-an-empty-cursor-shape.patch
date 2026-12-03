@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 10 Oct 2026 08:37:21 -0400
-Subject: [PATCH 2/2] libvncclient: report an empty cursor shape
+Subject: libvncclient: report an empty cursor shape
 
 A cursor pseudo-encoding with no width or height is how a server hides
 its cursor, which the client dropped without telling the application,

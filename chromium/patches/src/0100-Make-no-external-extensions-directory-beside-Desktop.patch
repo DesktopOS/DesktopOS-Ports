@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 28 Nov 2026 17:46:35 -0500
-Subject: [PATCH 100/103] Make no external extensions directory beside
- DesktopOS's browser
+Subject: Make no external extensions directory beside DesktopOS's browser
 
 Chromium makes "extensions", the directory it reads external extensions
 from, beside its program as it starts. On DesktopOS that is inside the

@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 25 Nov 2026 12:49:59 -0500
-Subject: [PATCH] Run become's command as a child where there is no exec
+Subject: Run become's command as a child where there is no exec
 
 ---
  src/util/util_unix.go | 20 +++++++++++++++++++-

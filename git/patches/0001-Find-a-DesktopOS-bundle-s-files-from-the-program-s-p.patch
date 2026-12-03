@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 15 Oct 2026 13:35:53 -0400
-Subject: [PATCH 1/2] Find a DesktopOS bundle's files from the program's path
+Subject: Find a DesktopOS bundle's files from the program's path
 
 DesktopOS has no fork() and no exec(). Its shell is zsh at /bin/zsh, which
 leads to wherever the system keeps its command-line programs. A program learns the path it was started by from

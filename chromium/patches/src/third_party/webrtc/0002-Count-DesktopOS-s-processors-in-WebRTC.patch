@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Fri, 30 Oct 2026 13:21:25 -0400
-Subject: [PATCH 2/2] Count DesktopOS's processors in WebRTC
+Subject: Count DesktopOS's processors in WebRTC
 
 sysconf answers as on Linux. Without it WebRTC logged an error in every
 process that loaded it and assumed one core.

@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Fri, 23 Oct 2026 13:02:35 -0400
-Subject: [PATCH 015/103] Leave out base's tests of what DesktopOS does not
- have
+Subject: Leave out base's tests of what DesktopOS does not have
 
 DesktopOS has one user and no permission bits or ACLs, no named pipes,
 no /proc, no access times and no kernel version, says nothing about what

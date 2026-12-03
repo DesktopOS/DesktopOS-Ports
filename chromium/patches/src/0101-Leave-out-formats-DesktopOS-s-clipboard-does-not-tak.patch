@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sun, 29 Nov 2026 09:44:33 -0500
-Subject: [PATCH 101/103] Leave out formats DesktopOS's clipboard does not take
+Subject: Leave out formats DesktopOS's clipboard does not take
 
 The compositor takes only lower-case MIME types without parameters as
 format names, and refuses a whole write or drag naming another, such as a

@@ -122,6 +122,54 @@ def patch_owner(name: str, module: ModuleType) -> str:
     return getattr(module, "PATCHES", name)
 
 
+# A patch file holds its commit's subject, message and diff, and not its author, its date or its place in the series:
+# this repository's history records who changed what, and a header naming the series' length would change every patch
+# whenever one was added. The commits ports.py makes of patches are its own, at a fixed date, so applying the same
+# patches again makes the same commits.
+PATCH_AUTHOR = ("ports.py", "ports@localhost")
+PATCH_DATE = "Sat, 1 Jan 2000 00:00:00 +0000"
+
+
+def write_patches(repository: Path, revisions: str, directory: Path, environment: dict[str, str] | None = None) -> int:
+    """Writes the commits `revisions` names in `repository` to `directory` as patch files, numbered in order, and
+    returns how many there are."""
+    directory.mkdir(parents=True, exist_ok=True)
+    export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "--keep-subject", "-o", directory]
+    run(["git", "-C", repository, *export, revisions], env=environment)
+    written = sorted(directory.glob("*.patch"))
+    for patch in written:
+        patch.write_bytes(without_identity(patch.read_bytes()))
+    return len(written)
+
+
+def without_identity(mail: bytes) -> bytes:
+    """A patch git format-patch wrote, without the mbox line it starts with and its From and Date headers."""
+    header, separator, rest = mail.partition(b"\n\n")
+    kept, dropping = [], False
+    for index, line in enumerate(header.split(b"\n")):
+        if line[:1] in (b" ", b"\t"):
+            if not dropping:
+                kept.append(line)
+            continue
+        dropping = (index == 0 and line.startswith(b"From ")) or line.startswith((b"From:", b"Date:"))
+        if not dropping:
+            kept.append(line)
+    return b"\n".join(kept) + separator + rest
+
+
+def apply_patches(repository: Path, found: list[Path], environment: dict[str, str] | None = None) -> None:
+    """Commits the patches on `repository`'s branch with git am, which stops on one that no longer applies for it to
+    be resolved and continued with `git am --continue`."""
+    header = f"From: {PATCH_AUTHOR[0]} <{PATCH_AUTHOR[1]}>\nDate: {PATCH_DATE}\n".encode()
+    with tempfile.TemporaryDirectory() as scratch:
+        mails = []
+        for index, patch in enumerate(found):
+            mail = Path(scratch) / f"{index:04}.patch"
+            mail.write_bytes(header + patch.read_bytes())
+            mails.append(mail)
+        run(["git", "-C", repository, "am", "--quiet", "--keep", *mails], env=environment)
+
+
 def sync(source: Path, destination: Path) -> None:
     """Makes `destination` hold what `source` does, rewriting only files whose contents differ, so a build
     of the copy recompiles only what a patch or an upstream update reached. Files keep their modes, so a build's
@@ -230,8 +278,8 @@ def commit_patches(repository: Path, base: str, patches: list[Path], environment
     """Commits `patches` on `base` as git am would, and returns the last commit, without a working tree: each is
     applied to a scratch index, so the files of the checkout are left alone until it moves to the result, when git
     rewrites only those that differ. Applying them in the checkout itself returned every patched file to upstream
-    and back, which made a build start nearly over whenever one patch changed. The committer is fixed and the
-    committer date is the author's, so applying the same patches again makes the same commits."""
+    and back, which made a build start nearly over whenever one patch changed. The commits are by PATCH_AUTHOR at
+    PATCH_DATE, so applying the same patches again makes the same commits."""
     with tempfile.TemporaryDirectory() as scratch:
         index = dict(environment, GIT_INDEX_FILE=os.path.join(scratch, "index"))
         run(["git", "-C", repository, "read-tree", base], env=index)
@@ -240,7 +288,10 @@ def commit_patches(repository: Path, base: str, patches: list[Path], environment
             message, diff = os.path.join(scratch, "message"), os.path.join(scratch, "diff")
             with open(patch, "rb") as source:
                 header = run(
-                    ["git", "-C", repository, "mailinfo", message, diff], stdin=source, capture_output=True, text=True
+                    ["git", "-C", repository, "mailinfo", "-k", message, diff],
+                    stdin=source,
+                    capture_output=True,
+                    text=True,
                 ).stdout
             fields = dict(line.split(": ", 1) for line in header.splitlines() if ": " in line)
             run(["git", "-C", repository, "apply", "--cached", diff], env=index)
@@ -249,12 +300,12 @@ def commit_patches(repository: Path, base: str, patches: list[Path], environment
             text = fields.get("Subject", "") + ("\n\n" + body if body.strip() else "\n")
             identity = dict(
                 environment,
-                GIT_AUTHOR_NAME=fields.get("Author", ""),
-                GIT_AUTHOR_EMAIL=fields.get("Email", ""),
-                GIT_AUTHOR_DATE=fields.get("Date", ""),
-                GIT_COMMITTER_NAME="ports.py",
-                GIT_COMMITTER_EMAIL="ports@localhost",
-                GIT_COMMITTER_DATE=fields.get("Date", ""),
+                GIT_AUTHOR_NAME=PATCH_AUTHOR[0],
+                GIT_AUTHOR_EMAIL=PATCH_AUTHOR[1],
+                GIT_AUTHOR_DATE=PATCH_DATE,
+                GIT_COMMITTER_NAME=PATCH_AUTHOR[0],
+                GIT_COMMITTER_EMAIL=PATCH_AUTHOR[1],
+                GIT_COMMITTER_DATE=PATCH_DATE,
             )
             parent = run(
                 ["git", "-C", repository, "commit-tree", tree.strip(), "-p", parent],
@@ -510,10 +561,7 @@ def gclient_save(name: str) -> None:
         if git_output(repository, "status", "--porcelain", "--untracked-files=no", "--ignore-submodules"):
             fail(f"{repository.relative_to(ROOT)} has uncommitted changes; commit them first")
         output = directory / relative
-        output.mkdir(parents=True, exist_ok=True)
-        export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", output]
-        run(["git", "-C", repository, *export, f"{GCLIENT_UPSTREAM}..{GCLIENT_BRANCH}"])
-        count = len(list(output.glob("*.patch")))
+        count = write_patches(repository, f"{GCLIENT_UPSTREAM}..{GCLIENT_BRANCH}", output)
         if count:
             heads[relative] = git_output(repository, "rev-parse", GCLIENT_BRANCH)
         print(f"ports: wrote {count} patch(es) to {output.relative_to(ROOT)}")
@@ -1404,7 +1452,7 @@ def edit(options: argparse.Namespace) -> None:
         run(["git", "clone", "--quiet", "--no-checkout", source, tree])
         run(["git", "-C", tree, "checkout", "--quiet", "-b", "desktopos", pinned(source)])
         if found := patches(name):
-            run(["git", "-C", tree, "am", "--quiet", *found])
+            apply_patches(tree, found)
         print(f"ports: {tree.relative_to(ROOT)} holds {module.UPSTREAM} with {len(found)} patch(es) as commits")
 
 
@@ -1425,10 +1473,8 @@ def save(options: argparse.Namespace) -> None:
         directory = ROOT / name / "patches"
         for old in patches(name):
             old.unlink()
-        directory.mkdir(exist_ok=True)
-        base = pinned(upstream(name, module))
-        run(["git", "-C", tree, "format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", directory, base])
-        print(f"ports: wrote {len(patches(name))} patch(es) to {directory.relative_to(ROOT)}")
+        count = write_patches(tree, pinned(upstream(name, module)), directory)
+        print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")
 
 
 def pristine(crate: str) -> Path:
@@ -1454,7 +1500,7 @@ def crate_edit(options: argparse.Namespace) -> None:
         run([*git, "tag", "upstream"], env=environment)
         found = sorted((CRATE_PATCHES / crate).glob("*.patch"))
         if found:
-            run([*git, "am", "--quiet", *found], env=environment)
+            apply_patches(tree, found, environment)
         print(f"ports: {tree.relative_to(ROOT)} holds {crate} with {len(found)} patch(es) as commits")
 
 
@@ -1470,10 +1516,7 @@ def crate_save(options: argparse.Namespace) -> None:
         directory = CRATE_PATCHES / crate
         for old in directory.glob("*.patch"):
             old.unlink()
-        directory.mkdir(parents=True, exist_ok=True)
-        export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", directory, "upstream"]
-        run(["git", "-C", tree, *export], env=environment)
-        count = len(list(directory.glob("*.patch")))
+        count = write_patches(tree, "upstream", directory, environment)
         if not count:
             directory.rmdir()
         print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")
@@ -1506,7 +1549,7 @@ def module_edit(options: argparse.Namespace) -> None:
         run([*git, "tag", "upstream"], env=environment)
         found = sorted((MODULE_PATCHES / release).glob("*.patch"))
         if found:
-            run([*git, "am", "--quiet", *found], env=environment)
+            apply_patches(tree, found, environment)
         print(f"ports: {tree.relative_to(ROOT)} holds {release} with {len(found)} patch(es) as commits")
 
 
@@ -1522,10 +1565,7 @@ def module_save(options: argparse.Namespace) -> None:
         directory = MODULE_PATCHES / release
         for old in directory.glob("*.patch"):
             old.unlink()
-        directory.mkdir(parents=True, exist_ok=True)
-        export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "-o", directory, "upstream"]
-        run(["git", "-C", tree, *export], env=environment)
-        count = len(list(directory.glob("*.patch")))
+        count = write_patches(tree, "upstream", directory, environment)
         if not count:
             directory.rmdir()
         print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")

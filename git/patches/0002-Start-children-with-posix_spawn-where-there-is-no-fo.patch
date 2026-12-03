@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 15 Oct 2026 13:37:38 -0400
-Subject: [PATCH 2/2] Start children with posix_spawn() where there is no
- fork()
+Subject: Start children with posix_spawn() where there is no fork()
 
 With NO_FORK, start_command() starts the child with posix_spawn(), its
 standard streams arranged with file actions as the forked child arranges

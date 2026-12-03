@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 9 Nov 2026 19:15:40 -0500
-Subject: [PATCH 065/103] Confine Chromium's child processes on DesktopOS
+Subject: Confine Chromium's child processes on DesktopOS
 
 Each child is launched restricted, by a policy in sandbox/policy/desktopos
 that grants each sandbox type only what it uses, as Fuchsia's does. A

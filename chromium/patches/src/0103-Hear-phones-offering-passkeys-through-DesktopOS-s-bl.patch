@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 30 Nov 2026 23:06:59 -0500
-Subject: [PATCH 103/103] Hear phones offering passkeys through DesktopOS's
- bluetooth.passkeys
+Subject: Hear phones offering passkeys through DesktopOS's bluetooth.passkeys
 
 DesktopOS was not among the platforms BluetoothAdapterFactory supports,
 so caBLE's discovery never started, and WebAuthn's dialog never offered

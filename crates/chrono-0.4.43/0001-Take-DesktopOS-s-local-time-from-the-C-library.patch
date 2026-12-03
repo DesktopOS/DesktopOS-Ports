@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 17 Oct 2026 10:34:14 -0400
-Subject: [PATCH] Take DesktopOS's local time from the C library
+Subject: Take DesktopOS's local time from the C library
 
 DesktopOS keeps no /etc/localtime: the system's zone is the Time
 service's, which the C library follows when TZ is unset. So Local asks

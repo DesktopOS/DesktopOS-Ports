@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 17 Oct 2026 10:17:59 -0400
-Subject: [PATCH] Support DesktopOS
+Subject: Support DesktopOS
 
 DesktopOS's C library takes an ioctl request as an unsigned long, and
 has no terminal exclusive mode, so TIOCEXCL and TIOCNXCL are left out.

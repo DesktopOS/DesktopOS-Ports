@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sun, 4 Oct 2026 12:00:00 -0400
-Subject: [PATCH 3/6] Search the working directory, DOOMWADDIR and $HOME/Doom
- for IWADs
+Subject: Search the working directory, DOOMWADDIR and $HOME/Doom for IWADs
 
 ---
  doomgeneric/d_iwad.c | 7 ++++++-

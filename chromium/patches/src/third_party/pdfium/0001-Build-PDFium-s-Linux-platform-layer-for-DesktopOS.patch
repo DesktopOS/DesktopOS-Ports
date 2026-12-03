@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 12 Nov 2026 11:28:53 -0500
-Subject: [PATCH] Build PDFium's Linux platform layer for DesktopOS
+Subject: Build PDFium's Linux platform layer for DesktopOS
 
 DesktopOS takes the platform layer that finds system fonts by scanning
 folders, Linux's, with its own font folders: the person's in

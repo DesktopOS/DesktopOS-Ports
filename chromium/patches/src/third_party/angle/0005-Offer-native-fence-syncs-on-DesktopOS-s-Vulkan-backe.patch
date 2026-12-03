@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 11 Nov 2026 18:20:44 -0500
-Subject: [PATCH 5/5] Offer native fence syncs on DesktopOS's Vulkan backend
+Subject: Offer native fence syncs on DesktopOS's Vulkan backend
 
 EGL_ANDROID_native_fence_sync, which Chromium orders work on shared
 images with, is offered on DesktopOS as on Android and Linux, where the

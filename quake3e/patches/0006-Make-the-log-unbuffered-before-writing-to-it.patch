@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Fri, 6 Nov 2026 10:45:20 -0500
-Subject: [PATCH 6/7] Make the log unbuffered before writing to it
+Subject: Make the log unbuffered before writing to it
 
 setvbuf is undefined once a stream has been written to, and mlibc stops
 the program when it is called then. With logfile 2 or 4, the first line

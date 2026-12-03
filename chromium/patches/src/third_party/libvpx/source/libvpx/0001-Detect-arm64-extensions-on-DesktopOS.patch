@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 24 Oct 2026 01:52:41 -0400
-Subject: [PATCH] Detect arm64 extensions on DesktopOS
+Subject: Detect arm64 extensions on DesktopOS
 
 libvpx reads DesktopOS's auxiliary vector as Linux's, since the kernel
 gives AT_HWCAP and AT_HWCAP2 in Linux's encoding.

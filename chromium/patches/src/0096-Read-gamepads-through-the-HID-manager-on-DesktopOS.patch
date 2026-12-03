@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 28 Nov 2026 14:24:27 -0500
-Subject: [PATCH 096/103] Read gamepads through the HID manager on DesktopOS
+Subject: Read gamepads through the HID manager on DesktopOS
 
 DesktopOS had no gamepad data fetcher, so navigator.getGamepads() never
 listed a game controller. HidGamepadDataFetcher reaches them through the

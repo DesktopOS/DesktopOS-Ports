@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 22 Oct 2026 10:49:37 -0400
-Subject: [PATCH 002/103] Give Mojo's named channels //net's socket addresses
- alone
+Subject: Give Mojo's named channels //net's socket addresses alone
 
 //net:sockaddr holds SockaddrStorage and FillUnixAddress, which Mojo's
 POSIX named channels use, so mojo/public/cpp/platform depends on it

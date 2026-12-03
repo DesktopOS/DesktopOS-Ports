@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 12 Nov 2026 10:17:02 -0500
-Subject: [PATCH 074/103] Give every battery consumer the default status when
- none can be read
+Subject: Give every battery consumer the default status when none can be read
 
 When the battery fetcher cannot start, BatteryStatusService passed the
 default status to the first consumer only, and later ones waited for an

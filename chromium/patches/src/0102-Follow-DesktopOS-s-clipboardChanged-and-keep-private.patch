@@ -1,8 +1,5 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 30 Nov 2026 15:38:29 -0500
-Subject: [PATCH 102/103] Follow DesktopOS's clipboardChanged, and keep private
- copies out of its history
+Subject: Follow DesktopOS's clipboardChanged, and keep private copies out of
+ its history
 
 The compositor tells the focused window clipboardChanged as what the
 clipboard holds changes, or as a window takes the focus after a change

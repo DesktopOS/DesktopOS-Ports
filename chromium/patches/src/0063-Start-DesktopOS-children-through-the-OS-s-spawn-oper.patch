@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 9 Nov 2026 19:15:36 -0500
-Subject: [PATCH 063/103] Start DesktopOS children through the OS's spawn
- operations
+Subject: Start DesktopOS children through the OS's spawn operations
 
 posix_spawn cannot ask for a restricted launch, so base::LaunchProcess
 goes through the same spawn operations it does. LaunchOptions gains a

@@ -112,6 +112,11 @@ squashing and dropping commits in `work/<port>` carry over. Delete `work/<port>`
 afterwards. Updating an upstream is moving its submodule, then `edit`: `git am` stops on
 a patch that no longer applies.
 
+A patch holds its commit's subject, message and diff, without the author, date and place in
+the series `git format-patch` puts in its headers, so adding or changing a patch leaves the
+others' files as they were; this repository's history records who changed what. `ports.py`
+commits patches as its own at a fixed date, so the same patches make the same commits.
+
 ## Recipes
 
 `<port>/port.py` defines `UPSTREAM`, the submodule path, or `GCLIENT`, the solution of a

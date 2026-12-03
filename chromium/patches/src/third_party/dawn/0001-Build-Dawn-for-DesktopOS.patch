@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 24 Oct 2026 01:52:24 -0400
-Subject: [PATCH 1/2] Build Dawn for DesktopOS
+Subject: Build Dawn for DesktopOS
 
 DesktopOS is a POSIX platform of its own to Dawn. A program's path is
 the AT_EXECFN its auxiliary vector carries, and a module's, the one

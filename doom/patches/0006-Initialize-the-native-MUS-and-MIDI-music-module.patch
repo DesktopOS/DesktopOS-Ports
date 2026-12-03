@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 5 Oct 2026 08:30:01 -0400
-Subject: [PATCH 6/6] Initialize the native MUS and MIDI music module
+Subject: Initialize the native MUS and MIDI music module
 
 Honor the configured music device and initialize its native module once. I_InitSound owns music startup; the later I_InitMusic hook no longer reopens the stream.
 ---

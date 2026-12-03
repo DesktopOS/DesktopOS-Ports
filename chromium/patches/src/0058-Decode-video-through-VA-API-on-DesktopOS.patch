@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 7 Nov 2026 19:14:43 -0500
-Subject: [PATCH 058/103] Decode video through VA-API on DesktopOS
+Subject: Decode video through VA-API on DesktopOS
 
 Chromium's VA-API decoder is built for DesktopOS, as for Linux, with
 HEVC. The display is DesktopOS's own: libva-desktop's

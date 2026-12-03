@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 12 Oct 2026 09:06:23 -0400
-Subject: [PATCH 1/7] Name DesktopOS as a platform
+Subject: Name DesktopOS as a platform
 
 ---
  code/qcommon/q_platform.h | 11 +++++++++++

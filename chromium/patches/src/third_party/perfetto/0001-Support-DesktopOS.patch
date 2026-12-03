@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 22 Oct 2026 13:03:57 -0400
-Subject: [PATCH] Support DesktopOS
+Subject: Support DesktopOS
 
 PERFETTO_OS_DESKTOPOS is a POSIX platform without Perfetto's IPC, with
 gettid for thread IDs and no mincore in the test utilities.

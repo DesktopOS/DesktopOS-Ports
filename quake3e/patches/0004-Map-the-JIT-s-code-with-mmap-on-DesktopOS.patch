@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Mon, 12 Oct 2026 22:30:36 -0400
-Subject: [PATCH 4/7] Map the JIT's code with mmap on DesktopOS
+Subject: Map the JIT's code with mmap on DesktopOS
 
 DesktopOS's heap is not executable, so code compiled into malloc'd memory
 faults when the VM is entered. mmap and mprotect make the pages read and

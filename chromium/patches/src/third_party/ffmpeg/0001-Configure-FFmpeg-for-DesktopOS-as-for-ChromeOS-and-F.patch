@@ -1,7 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Sat, 24 Oct 2026 01:52:25 -0400
-Subject: [PATCH] Configure FFmpeg for DesktopOS as for ChromeOS and Fuchsia
+Subject: Configure FFmpeg for DesktopOS as for ChromeOS and Fuchsia
 
 FFmpeg's generated configuration is the Linux one, which DesktopOS
 shares.

@@ -1,8 +1,5 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 2 Dec 2026 10:30:04 -0500
-Subject: [PATCH 7/7] Name the geometry memory and capture image with their own
- object types
+Subject: Name the geometry memory and capture image with their own object
+ types
 
 The Vulkan renderer named its geometry buffer memory as a buffer and its
 capture image as an image view. Mesa's runtime asserts that a named

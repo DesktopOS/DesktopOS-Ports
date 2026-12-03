@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Thu, 19 Nov 2026 05:36:26 -0500
-Subject: [PATCH 087/103] Draw DesktopOS windows in the color space their
- output composes in
+Subject: Draw DesktopOS windows in the color space their output composes in
 
 Each window's configuration gives the primaries of the space its output
 composes in, with sRGB's curve (Configuration::colorPrimaries), which

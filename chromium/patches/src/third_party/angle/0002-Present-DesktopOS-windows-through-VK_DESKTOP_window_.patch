@@ -1,8 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Andrew Harper <andrew@harper.fm>
-Date: Wed, 4 Nov 2026 11:40:03 -0500
-Subject: [PATCH 2/5] Present DesktopOS windows through
- VK_DESKTOP_window_surface
+Subject: Present DesktopOS windows through VK_DESKTOP_window_surface
 
 A DesktopOS display, the default on DesktopOS (angle_vulkan_display_mode
 "desktopos"), has window surfaces whose native window is a channel to a
