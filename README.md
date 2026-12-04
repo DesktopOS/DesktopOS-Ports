@@ -41,6 +41,7 @@ external/<upstream>              one submodule per upstream, never modified
 <port>/README.md                 the port: building, running, how it is ported, what is unresolved
 crates/<name>-<version>/*.patch  changes to crates.io crates, for every Rust port that locks them
 modules/<module>@<version>/      changes to Go modules, for every Go port that locks them
+.githooks/pre-push               the check of what a push publishes (see Pushing)
 ```
 
 What `ports.py` makes, which is not tracked:
@@ -400,6 +401,19 @@ Staging compiles it with the SDK's `share/mkicons.py`
 on a 16-unit `viewBox`, the size the launcher draws, in the classic colors of the system's own
 app icons in `../DesktopOS/icons/apps`. Outline the icon or put it on a dark ground, so that it
 holds on a light face or a dark one.
+
+## Pushing
+
+`master` is public on GitHub. Before a push publishes anything, `.githooks/pre-push` runs the OS
+repository's [tools/pushcheck.py](https://github.com/desktopos/DesktopOS/blob/master/tools/pushcheck.py)
+over every object the push adds: it refuses private keys, access tokens, files GitHub refuses or
+warns about, and the strings on its private deny list, and says how to get past a finding. It
+needs the OS checkout beside this one, as `ports.py` does, and refuses the push without it. A clone
+enables the hook once:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## License
 

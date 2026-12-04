@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pre-push hook: refuse to publish private keys, access tokens, files GitHub
+# refuses or warns about, and strings on a private deny list. It runs the OS
+# checkout's tools/pushcheck.py, which says what it reads and how to get past
+# it, and looks for that checkout where ports.py does, beside this one. Without
+# it the push is refused, since nothing would check it.
+#
+# Enabled with `git config core.hooksPath .githooks` (README.md#pushing).
+root=$(git rev-parse --show-toplevel)
+check=$root/../DesktopOS/tools/pushcheck.py
+if [ ! -x "$check" ]; then
+    echo "pre-push: $check, which checks what a push publishes, is not there." >&2
+    echo "pre-push: check out DesktopOS beside this repository, or push with --no-verify." >&2
+    exit 1
+fi
+exec "$check" "$@"
