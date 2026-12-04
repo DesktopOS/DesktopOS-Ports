@@ -741,11 +741,16 @@ its own, apart from these:
   was released rather than the date its code is from, so one import is chosen by whether the trait
   is there instead ([patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit)).
   The build finds it through `crubit_root`, which `ports.py` sets, and runs no rustfmt over its
-  output, since the SDK has none (`0034`).
+  output, since the SDK has none (`0034`). Being outside the tree, its support library is named
+  from the build directory in `__FILE__`, panics and debug data, as the tree's own files are,
+  rather than by its absolute path (`0104`).
 - **The standard library** is compiled from the SDK's source with `//build/rust/std/rules`, for
   everything but the build machine's build tools, which take the SDK's prebuilt one, as with
   Chromium's toolchain (`rust_std_from_source`, `0033`). Crubit needs this, since it generates
-  bindings to `core`, `alloc` and `std` themselves. The rules are generated from the SDK's
+  bindings to `core`, `alloc` and `std` themselves. Its files are named `/rustc/<commit>/library/...`
+  in panics and debug data, as the SDK's prebuilt standard library names them, rather than by the
+  OS checkout's directory (`rust_std_source_name`, which `ports.py` reads from `rustc -vV`, `0104`;
+  [file names](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#file-names)). The rules are generated from the SDK's
   library, with its libc crate, by [std_rules.py](std_rules.py), which runs Chromium's gnrt as
   `tools/rust/gnrt_stdlib.py` does and names the files under `$rust_sysroot`. Run it after moving
   the SDK's Rust, with the checkout on its `desktopos` branch, and commit what it writes into
