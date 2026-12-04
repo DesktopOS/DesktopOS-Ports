@@ -749,7 +749,7 @@ its own, apart from these:
   Chromium's toolchain (`rust_std_from_source`, `0033`). Crubit needs this, since it generates
   bindings to `core`, `alloc` and `std` themselves. Its files are named `/rustc/<commit>/library/...`
   in panics and debug data, as the SDK's prebuilt standard library names them, rather than by the
-  OS checkout's directory (`rust_std_source_name`, which `ports.py` reads from `rustc -vV`, `0104`;
+  OS checkout's directory (`rust_std_source_name`, which `ports.py` takes from the SDK's description, `0104`;
   [file names](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#file-names)). The rules are generated from the SDK's
   library, with its libc crate, by [std_rules.py](std_rules.py), which runs Chromium's gnrt as
   `tools/rust/gnrt_stdlib.py` does and names the files under `$rust_sysroot`. Run it after moving

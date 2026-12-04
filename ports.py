@@ -79,15 +79,6 @@ def run(command: list[str], **keywords) -> subprocess.CompletedProcess:
     return result
 
 
-def rust_commit(rustc: str) -> str:
-    """The commit `rustc` was built from, which names the standard library's source in what it compiles."""
-    report = run([rustc, "-vV"], capture_output=True, text=True).stdout
-    for line in report.splitlines():
-        if line.startswith("commit-hash: "):
-            return line.removeprefix("commit-hash: ").strip()
-    fail(f"{rustc} -vV reports no commit")
-
-
 def find(name: str) -> str:
     found = shutil.which(name) or shutil.which(name, path="/opt/homebrew/bin:/usr/local/bin:/usr/bin")
     if not found:
@@ -998,7 +989,7 @@ class Port:
                 crubit_root=str(self.crubit()),
                 # The standard library compiled from the SDK's source names its files as the SDK's prebuilt one does,
                 # rather than by where the OS checkout keeps the source (../DesktopOS/library/sdk.md#file-names).
-                rust_std_source_name="/rustc/" + rust_commit(rust["rustc"]),
+                rust_std_source_name=rust["source"]["name"],
             )
         values.update(args or {})
         # Every compile through ccache when it is installed, which also turns off precompiled headers. ccache cannot
