@@ -17,13 +17,15 @@ def build(port):
             "--enable-cross-compile",
             "--target-os=desktopos",
             f"--arch={arch}",
-            f"--cc={port.tool('cc')}",
-            f"--cxx={port.tool('c++')}",
-            f"--ar={port.tool('ar')}",
-            f"--ranlib={port.tool('ranlib')}",
-            f"--nm={port.tool('nm')}",
-            f"--strip={port.tool('strip')}",
-            f"--pkg-config={port.tool('pkg-config')}",
+            # The tools by name, found on the PATH configure runs with: FFmpeg records its configuration in the
+            # libraries, where a path would name this machine's directories.
+            f"--cc={port.tool('cc').name}",
+            f"--cxx={port.tool('c++').name}",
+            f"--ar={port.tool('ar').name}",
+            f"--ranlib={port.tool('ranlib').name}",
+            f"--nm={port.tool('nm').name}",
+            f"--strip={port.tool('strip').name}",
+            f"--pkg-config={port.tool('pkg-config').name}",
             # Programs linked against static libraries of their own, as upstream builds by default. Only the LGPL
             # parts: nothing is enabled that would make the whole GPL.
             "--disable-shared",

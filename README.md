@@ -72,14 +72,20 @@ Ports build against the SDK in `../DesktopOS/out/<arch>/sdk`. Export it from the
 `ninja -C build/aarch64 sdk`; one SDK serves both of the OS build's modes. `--os` names another OS
 checkout, and `--sdk` names an SDK directory directly.
 
+`ports.py` names this checkout as the SDK's source root, so what the SDK's drivers compile names
+the port's files relative to it, and a bundle names no directory of the machine that built it
+([file names](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#file-names)). A
+Meson build's prefix is `/User/Apps/<Bundle>`, where the bundle is installed.
+
 Each build copies the upstream into `build/source/<port>` and applies the port's patches with
 `git apply`. Only files whose contents changed are rewritten, so an incremental build recompiles
 just what a patch or an upstream update reached. Files keep their modes, so upstream's build
 scripts still run.
 
 The port's build directory is configured once, with the SDK's cross file. It is configured again
-when the SDK path changes, and cleaned when the SDK's libraries or description change, because
-nothing in a port's own build tracks the base libraries the compiler driver adds to every link.
+when the SDK path changes, and cleaned when the SDK's libraries, programs or description change,
+because nothing in a port's own build tracks the base libraries the compiler driver adds to every
+link or the flags it adds to every compile.
 
 After an OS change, `./ports.py build --all --arch all` finds the ports it broke.
 
@@ -158,8 +164,9 @@ The `port` passed to `build` provides:
   `name` it builds in `build/<arch>/<port>-<name>/`, so the port's own code can then be built with
   `port.meson`, as ffmpeg-media's is. A new SDK export, new arguments or a changed script start
   the build over. `port.make(targets)` runs make again for the targets named.
-- `port.tool(name)` gives the SDK's `cc`, `c++`, `ar`, `ranlib`, `strip`, `objcopy` and
-  `pkg-config`, and the toolchain's `nm`.
+- `port.tool(name)` gives the SDK's `cc`, `c++`, `ar`, `ranlib`, `nm`, `strip`, `objcopy` and
+  `pkg-config`. `port.configure` and `port.make` run with the SDK's `bin` first on `PATH`, so a
+  build that records its configuration, as FFmpeg's does, can be given each tool's name alone.
 - `port.cmake(source, name, options=...)` builds an upstream CMake dependency with the SDK
   toolchain in `build/<arch>/<port>-<name>/` and returns that directory. An SDK change clears this
   build, as it does the port's.

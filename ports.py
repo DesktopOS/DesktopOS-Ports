@@ -641,10 +641,16 @@ class SDK:
         self.architecture = self.description["architecture"]
 
     def fingerprint(self) -> str:
-        """Changes whenever an export changes a library or the description. Nothing in a port's own build
-        tracks the base libraries the driver adds to every link, or libraries pkg-config names."""
+        """Changes whenever an export changes a library, a program or the description. Nothing in a port's own
+        build tracks the base libraries the driver adds to every link, libraries pkg-config names, or the flags the
+        driver adds to every compile."""
         digest = hashlib.sha256()
-        for path in sorted([*(self.path / "lib").rglob("*"), self.path / "share" / "desktop-sdk.json"]):
+        files = [
+            *(self.path / "lib").rglob("*"),
+            *(self.path / "bin").iterdir(),
+            self.path / "share" / "desktop-sdk.json",
+        ]
+        for path in sorted(files):
             if path.is_file():
                 status = path.stat()
                 digest.update(f"{path.relative_to(self.path)} {status.st_size} {status.st_mtime_ns}\n".encode())
@@ -730,6 +736,9 @@ class Port:
                     "setup",
                     "--cross-file",
                     self.sdk.path / "share" / "meson-cross.ini",
+                    # Where the bundle is installed, for the paths a build records, rather than the default prefix of
+                    # the Meson that runs it.
+                    f"--prefix=/User/Apps/{self.bundle.name}",
                     *[f"-D{key}={value}" for key, value in (options or {}).items()],
                     self.build,
                     source,
@@ -744,11 +753,14 @@ class Port:
 
     def tool(self, name: str) -> Path:
         """One of the SDK's tools, by the name a build system gives it: cc, c++, ar, ranlib, strip, objcopy, nm and
-        pkg-config. nm is the toolchain's, beside its ar; the SDK exports no nm of its own."""
+        pkg-config. configure() and make() run with the SDK's bin on PATH, so a build that records how it was
+        configured can be given the tool's name alone, which names no directory of this machine."""
         exported = {"cc": "desktop-cc", "c++": "desktop-c++", "pkg-config": "desktop-pkg-config"}
-        if name == "nm":
-            return Path(self.sdk.description["tools"]["ar"]["resolved"]).with_name("llvm-nm")
         return self.sdk.path / "bin" / exported.get(name, name)
+
+    def tool_environment(self) -> dict[str, str]:
+        """The environment configure() and make() run in: this process's, with the SDK's bin first on PATH."""
+        return dict(os.environ, PATH=f"{self.sdk.path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
 
     def configure(self, arguments: list[str], source: Path | None = None, name: str | None = None) -> Path:
         """Runs the configure script of `source` (upstream's by default) in the port's build directory with
@@ -774,7 +786,7 @@ class Port:
         if previous != current or not (directory / "Makefile").is_file():
             shutil.rmtree(directory, ignore_errors=True)
             directory.mkdir(parents=True)
-            run([source / "configure", *arguments], cwd=directory)
+            run([source / "configure", *arguments], cwd=directory, env=self.tool_environment())
             # Recorded before building, so a build that stops partway carries on from where it got to.
             marker.write_text(json.dumps(current))
         self.make(directory=directory)
@@ -782,7 +794,10 @@ class Port:
 
     def make(self, targets: list[str] = (), directory: Path | None = None) -> None:
         """Runs make in the port's build directory, or `directory`, one job per processor."""
-        run([find("make"), "-C", directory or self.build, f"-j{os.cpu_count() or 1}", *targets])
+        run(
+            [find("make"), "-C", directory or self.build, f"-j{os.cpu_count() or 1}", *targets],
+            env=self.tool_environment(),
+        )
 
     def cargo(
         self,
@@ -1572,6 +1587,10 @@ def module_save(options: argparse.Namespace) -> None:
 
 
 def main() -> int:
+    # Every compile through the SDK names this checkout's files relative to it, so a bundle names no directory of this
+    # machine. See ../DesktopOS/library/sdk.md#file-names.
+    os.environ["DESKTOP_SOURCE_ROOT"] = str(ROOT)
+
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
 
