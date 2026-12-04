@@ -38,4 +38,4 @@
 ## Commits
 - Commit changes to master once you're done, with a description. Prefer splitting larger work into phases that can be tested and committed separately.
 - `ruff format . && ruff check .` before committing Python.
-- This repository has no remote. Don't add or push to one unless asked.
+- `origin` is the public repository on GitHub, so a commit is published when `master` is pushed. Never force-push.
