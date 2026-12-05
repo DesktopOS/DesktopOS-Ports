@@ -268,7 +268,7 @@ Linux where it is a Unix:
   popups alike: the GPU process asks for another channel to the window, waiting for the browser's
   if it has not come yet, and ANGLE's DesktopOS window surface presents on it, through Mesa's
   `VK_DESKTOP_window_surface` ([windows](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#windows)), which
-  the OS offers where the compositor composes on the AMD GPU. An opaque window draws with an EGL
+  the OS offers where the compositor composes on the AMD or Intel GPU. An opaque window draws with an EGL
   config without alpha, and a translucent one, such as a menu with rounded corners, with one that
   has alpha, which ANGLE presents premultiplied for the compositor to blend. Viz draws only what
   changed since the back buffer was last shown and presents what changed since the last frame
@@ -299,9 +299,19 @@ Linux where it is a Unix:
   that composes in another space draws in the new one from its next configuration; a frame Viz drew
   before then is shown in the wrong colors. No window composited on the GPU has yet run on an
   output composing in a space other than sRGB, which needs the laptop.
+- **Frame rate.** A window's configuration also gives how often its output refreshes
+  ([window and buffer lifetime](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#window-and-buffer-lifetime)),
+  which the Ozone window reports through its `DesktopOSExtension`, and the tree host gives the
+  window's compositor (`0105`): the period of the output's fastest rate as Viz's vsync interval,
+  and where the output is lit with variable refresh, the period of its slowest as the longest
+  interval Viz may leave between frames, as ChromeOS does. Without a rate, Viz takes 60 Hz. The
+  screen's display takes the fastest rate as its frequency. Viz's begin frames are not in phase
+  with the output's refreshes, since the GPU surface's presentation feedback carries no vsync
+  times; the OS's window surface paces the presents. Pages have not yet been drawn faster than
+  60 Hz, which needs the laptop.
 - **The GPU.** GL is ANGLE, linked into Chromium, on its Vulkan backend over the system's Vulkan
-  loader and driver (the [Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md): RADV on the laptop's
-  AMD GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares
+  loader and driver (the [Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md): RADV on the HP laptop's
+  AMD GPU, ANV on the XPS 13's Intel GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares
   `devices:gpu`, which the review sheet asks for with its caution. The GPU process asks for OpenGL
   ES 3.0. Where it cannot have it, as with no Vulkan device or one on which ANGLE offers only ES 2,
   it ends at startup and Chromium carries on as it would with `--disable-gpu`: WebGL is unavailable
@@ -924,7 +934,7 @@ Then:
   Viz from turning GPU compositing off at startup, which takes the renderers' GPU channels with
   it;
 - checking on the laptop that translucent popups clear around their corners. The OS offers window
-  surfaces only where the compositor composes on the AMD GPU
+  surfaces only where the compositor composes on the AMD or Intel GPU
   ([buffers drawn on a GPU](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#buffers-drawn-on-a-gpu)), so under
   QEMU and UTM Viz goes on compositing in software;
 - WebGPU on the laptop: its adapter, a canvas shown through GPU compositing, and its images shared

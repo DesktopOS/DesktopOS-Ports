@@ -1,0 +1,263 @@
+Subject: Pace DesktopOS windows' frames by their output's refresh
+
+A DesktopOS window's configuration gives the fastest and slowest rates its
+output refreshes at. The Ozone window reports them through
+DesktopOSExtension::ObserveRefresh, and the tree host gives the window's
+compositor the fastest rate's period as its vsync interval and, where the
+output is lit with variable refresh, the slowest rate's period as the longest
+interval, as ChromeOS does. Without them Viz takes every window to refresh at
+60 Hz. The screen's display takes the fastest rate as its frequency.
+---
+ .../platform/desktopos/desktopos_screen.cc    | 16 ++++++---
+ .../platform/desktopos/desktopos_screen.h     |  6 ++--
+ .../platform/desktopos/desktopos_window.cc    | 35 ++++++++++++++++++-
+ .../platform/desktopos/desktopos_window.h     |  6 ++++
+ .../extensions/desktopos_extension.h          | 25 +++++++++++--
+ .../desktop_window_tree_host_platform.cc      | 28 +++++++++++++++
+ 6 files changed, 106 insertions(+), 10 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.cc b/ui/ozone/platform/desktopos/desktopos_screen.cc
+index 61c9d91373..6a9ec867e9 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.cc
++++ b/ui/ozone/platform/desktopos/desktopos_screen.cc
+@@ -24,11 +24,13 @@ DesktopOSScreen* g_screen = nullptr;
+ 
+ display::Display MakeDisplay(const gfx::Size& size,
+                              float scale,
+-                             const gfx::ColorSpace& color_space) {
++                             const gfx::ColorSpace& color_space,
++                             float frequency) {
+   display::Display display(kDisplayId, gfx::Rect(size));
+   display.set_device_scale_factor(scale);
+   display.set_work_area(gfx::Rect(size));
+   display.SetColorSpaces(gfx::DisplayColorSpaces(color_space));
++  display.set_display_frequency(frequency);
+   return display;
+ }
+ 
+@@ -36,7 +38,8 @@ display::Display MakeDisplay(const gfx::Size& size,
+ 
+ DesktopOSScreen::DesktopOSScreen() {
+   display_list_.AddDisplay(
+-      MakeDisplay(kInitialSize, kInitialScale, gfx::ColorSpace::CreateSRGB()),
++      MakeDisplay(kInitialSize, kInitialScale, gfx::ColorSpace::CreateSRGB(),
++                  /*frequency=*/0),
+       display::DisplayList::Type::PRIMARY);
+   g_screen = this;
+ }
+@@ -52,12 +55,15 @@ DesktopOSScreen* DesktopOSScreen::Get() {
+ 
+ void DesktopOSScreen::OnWindowConfigured(const gfx::Size& size,
+                                          float scale,
+-                                         const gfx::ColorSpace& color_space) {
+-  const display::Display display = MakeDisplay(size, scale, color_space);
++                                         const gfx::ColorSpace& color_space,
++                                         float frequency) {
++  const display::Display display =
++      MakeDisplay(size, scale, color_space, frequency);
+   const display::Display& current = *display_list_.GetPrimaryDisplayIterator();
+   if (display.bounds() != current.bounds() ||
+       display.device_scale_factor() != current.device_scale_factor() ||
+-      display.GetColorSpaces() != current.GetColorSpaces()) {
++      display.GetColorSpaces() != current.GetColorSpaces() ||
++      display.display_frequency() != current.display_frequency()) {
+     display_list_.UpdateDisplay(display);
+   }
+ }
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.h b/ui/ozone/platform/desktopos/desktopos_screen.h
+index 55d91a7540..cf76a09b56 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.h
++++ b/ui/ozone/platform/desktopos/desktopos_screen.h
+@@ -42,10 +42,12 @@ class DesktopOSScreen : public PlatformScreen {
+   static DesktopOSScreen* Get();
+ 
+   // A window was configured at `size` logical units and `scale` pixels per
+-  // unit, on an output that composes in `color_space`.
++  // unit, on an output that composes in `color_space` and refreshes at most
++  // `frequency` times a second, zero where it reports no rate.
+   void OnWindowConfigured(const gfx::Size& size,
+                           float scale,
+-                          const gfx::ColorSpace& color_space);
++                          const gfx::ColorSpace& color_space,
++                          float frequency);
+   // The pointer moved over a window, to `point` in DIPs.
+   void SetCursorScreenPoint(const gfx::Point& point);
+   // The pointer, or a drag, is over the top-level window `widget`, whose
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index d5705ae9f2..37d72e783d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -54,6 +54,22 @@ namespace ui {
+ 
+ namespace {
+ 
++// How often the window's output refreshes, from the fastest and slowest rates
++// the configuration gives in thousandths of a hertz: equal at a fixed rate, and
++// both zero where the output reports none.
++DesktopOSExtension::Refresh RefreshOf(
++    const desktop::window::Configuration& configuration) {
++  DesktopOSExtension::Refresh refresh;
++  if (configuration.refreshMillihertz) {
++    refresh.interval = base::Hertz(configuration.refreshMillihertz / 1000.0);
++    refresh.max_interval =
++        configuration.slowestRefreshMillihertz
++            ? base::Hertz(configuration.slowestRefreshMillihertz / 1000.0)
++            : refresh.interval;
++  }
++  return refresh;
++}
++
+ // The color space an output composes in, from its primaries, with sRGB's curve
+ // (Configuration::colorPrimaries), named where it is a standard space's.
+ gfx::ColorSpace ColorSpaceOf(const desktop::display::color::Primaries& from) {
+@@ -724,12 +740,21 @@ void DesktopOSWindow::OnConfigured(
+       return;
+     }
+   }
++  // Viz paces the window's frames by its output's refresh, and takes it to be
++  // 60 Hz until told.
++  const Refresh refresh = RefreshOf(configuration);
++  if (refresh_ != refresh) {
++    refresh_ = refresh;
++    if (refresh_changed_) {
++      refresh_changed_.Run(refresh_);
++    }
++  }
+   if (kind_ == Kind::kTiled) {
+     // The display's scale first, which Aura reads to take the bounds to DIPs.
+     if (auto* screen = DesktopOSScreen::Get()) {
+       screen->OnWindowConfigured(
+           gfx::Size(configuration.width, configuration.height), scale_,
+-          color_space);
++          color_space, configuration.refreshMillihertz / 1000.0f);
+     }
+     bounds_ =
+         gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
+@@ -1687,6 +1712,14 @@ bool DesktopOSWindow::IsShown() const {
+   return kind_ != Kind::kHidden;
+ }
+ 
++void DesktopOSWindow::ObserveRefresh(
++    base::RepeatingCallback<void(const Refresh&)> changed) {
++  refresh_changed_ = std::move(changed);
++  if (configured_ && refresh_changed_) {
++    refresh_changed_.Run(refresh_);
++  }
++}
++
+ void DesktopOSWindow::MoveCursorTo(const gfx::Point& location) {}
+ 
+ void DesktopOSWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index abdfd0f10a..0370157040 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -132,6 +132,8 @@ class DesktopOSWindow : public PlatformWindow,
+       base::OnceCallback<void(std::optional<base::FilePath>)> chosen) override;
+   void CancelFileDialog() override;
+   bool IsShown() const override;
++  void ObserveRefresh(
++      base::RepeatingCallback<void(const Refresh&)> changed) override;
+ 
+  private:
+   enum class Kind {
+@@ -242,6 +244,10 @@ class DesktopOSWindow : public PlatformWindow,
+   // The color space the window's output composes in, as Chromium was last
+   // told it, once a configuration has said.
+   std::optional<gfx::ColorSpace> color_space_;
++  // How often the window's output refreshes, as the last configuration said,
++  // and who is told when it changes.
++  Refresh refresh_;
++  base::RepeatingCallback<void(const Refresh&)> refresh_changed_;
+   bool configured_ = false;
+   bool visible_ = false;
+   // Whether Chromium was told the window is active, and whether it has the
+diff --git a/ui/platform_window/extensions/desktopos_extension.h b/ui/platform_window/extensions/desktopos_extension.h
+index 60e20daa91..80c76f313b 100644
+--- a/ui/platform_window/extensions/desktopos_extension.h
++++ b/ui/platform_window/extensions/desktopos_extension.h
+@@ -11,7 +11,8 @@
+ 
+ #include "base/component_export.h"
+ #include "base/files/file_path.h"
+-#include "base/functional/callback_forward.h"
++#include "base/functional/callback.h"
++#include "base/time/time.h"
+ 
+ namespace ui {
+ 
+@@ -21,7 +22,8 @@ class PlatformWindow;
+ // or save dialog over itself, which the OS's Open service draws in a dialog of
+ // the window (the powerbox; the OS checkout's services/open.md). The file the
+ // person chooses is added to what the process sees before its path is given.
+-// And it says whether the compositor shows it at all.
++// It says whether the compositor shows it at all, and how often the output it
++// is on refreshes.
+ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+  public:
+   // A kind of file the dialog offers: a name to show and the extensions it
+@@ -73,6 +75,25 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+   // no compositor window for Viz to draw it with on the GPU.
+   virtual bool IsShown() const = 0;
+ 
++  // How often the output the window is on refreshes, from the window's
++  // configuration (the OS checkout's services/windows.md): `interval`, the
++  // period of its fastest rate, and `max_interval`, the longest it goes
++  // between refreshes, which is `interval` at a fixed rate and the period of
++  // its slowest rate with variable refresh. Both are zero where the output
++  // reports no rate.
++  struct Refresh {
++    base::TimeDelta interval;
++    base::TimeDelta max_interval;
++
++    friend bool operator==(const Refresh&, const Refresh&) = default;
++  };
++
++  // Runs `changed` on the calling sequence with the window's refresh, at once
++  // if the window has been configured, and again whenever a configuration
++  // changes it, as when the window moves to another output.
++  virtual void ObserveRefresh(
++      base::RepeatingCallback<void(const Refresh&)> changed) = 0;
++
+  protected:
+   virtual ~DesktopOSExtension();
+ 
+diff --git a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+index 25fd5a4a80..ac7d2cb7b7 100644
+--- a/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
++++ b/ui/views/widget/desktop_aura/desktop_window_tree_host_platform.cc
+@@ -334,6 +334,34 @@ void DesktopWindowTreeHostPlatform::Init(const Widget::InitParams& params) {
+     // Prevents deadlocks when sinks join after frames are displayed.
+     compositor()->set_wait_for_all_frame_sinks(false);
+   }
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Viz paces the window's frames by its output's refresh, and with variable
++  // refresh may space them out as far as the output's slowest rate allows.
++  if (platform_window()) {
++    if (auto* extension = ui::GetDesktopOSExtension(*platform_window())) {
++      extension->ObserveRefresh(base::BindRepeating(
++          [](base::WeakPtr<DesktopWindowTreeHostPlatform> host,
++             const ui::DesktopOSExtension::Refresh& refresh) {
++            if (!host || !host->compositor()) {
++              return;
++            }
++            // A zero interval is taken as 60 Hz.
++            host->compositor()->SetDisplayVSyncParameters(base::TimeTicks(),
++                                                          refresh.interval);
++            if (refresh.max_interval > refresh.interval) {
++              host->compositor()->SetMaxVSyncAndVrr(
++                  refresh.max_interval,
++                  display::VariableRefreshRateState::kVrrEnabled);
++            } else {
++              host->compositor()->SetMaxVSyncAndVrr(
++                  std::nullopt,
++                  display::VariableRefreshRateState::kVrrDisabled);
++            }
++          },
++          weak_factory_.GetWeakPtr()));
++    }
++  }
++#endif
+ 
+   WindowTreeHost::OnAcceleratedWidgetAvailable();
+   InitHost();
