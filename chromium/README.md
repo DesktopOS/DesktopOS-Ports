@@ -305,10 +305,16 @@ Linux where it is a Unix:
   window's compositor (`0105`): the period of the output's fastest rate as Viz's vsync interval,
   and where the output is lit with variable refresh, the period of its slowest as the longest
   interval Viz may leave between frames, as ChromeOS does. Without a rate, Viz takes 60 Hz. The
-  screen's display takes the fastest rate as its frequency. Viz's begin frames are not in phase
-  with the output's refreshes, since the GPU surface's presentation feedback carries no vsync
-  times; the OS's window surface paces the presents. Pages have not yet been drawn faster than
-  60 Hz, which needs the laptop.
+  screen's display takes the fastest rate as its frequency. A vsync provider on the GPU surface
+  and the software canvas (`DesktopOSVSyncProvider`, `0106`) keeps Viz's begin frames in phase
+  with the output's refreshes. It gives the latest refresh the compositor knows the time of
+  ([keeping in step with the refreshes](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#keeping-in-step-with-the-refreshes))
+  and the fastest rate's period, as the window's presenter in the GPU process last asked them,
+  and has it ask again once that is half a second old. The GPU surface's presentation feedback
+  snaps each frame's time to the next refresh from them, which sets the phase; the software
+  canvas gives them to Viz after each frame. Where the compositor composes on the CPU, as under
+  QEMU, it knows no refresh, and the phase is arbitrary. Pages have not yet been drawn faster than
+  60 Hz, nor in phase, which needs the laptop.
 - **The GPU.** GL is ANGLE, linked into Chromium, on its Vulkan backend over the system's Vulkan
   loader and driver (the [Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md): RADV on the HP laptop's
   AMD GPU, ANV on the XPS 13's Intel GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares

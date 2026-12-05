@@ -1,0 +1,374 @@
+Subject: Keep DesktopOS windows' frames in phase with their output's refreshes
+
+A vsync provider for a DesktopOS window's GPU surface and its software canvas gives Viz the
+latest refresh of the window's output that the compositor knows the time of, with the period
+of the output's fastest rate. Viz asks for them for every frame on its own thread, so the
+provider answers from what the compositor said last and asks it again, through the window's
+presenter on the connection's thread, once that is half a second old. Where the compositor
+knows no refresh it gives the period with no time, and where the output reports no rate,
+neither; an ask that fails keeps what it had, since a period gone to zero is taken as 60 Hz.
+
+The GPU surface's presentation feedback snaps each frame's time to the next refresh from them,
+which sets the phase of Viz's begin frames; the software canvas gives them to Viz after each
+frame.
+---
+ ui/ozone/platform/desktopos/BUILD.gn          |   2 +
+ .../platform/desktopos/desktopos_presenter.cc |  21 +++
+ .../platform/desktopos/desktopos_presenter.h  |  11 ++
+ .../desktopos/desktopos_surface_factory.cc    |  16 +-
+ .../desktopos/desktopos_vsync_provider.cc     | 138 ++++++++++++++++++
+ .../desktopos/desktopos_vsync_provider.h      |  59 ++++++++
+ 6 files changed, 243 insertions(+), 4 deletions(-)
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_vsync_provider.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_vsync_provider.h
+
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index d319e55134..8ea48dff8e 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -32,6 +32,8 @@ source_set("desktopos") {
+     "desktopos_screen.h",
+     "desktopos_surface_factory.cc",
+     "desktopos_surface_factory.h",
++    "desktopos_vsync_provider.cc",
++    "desktopos_vsync_provider.h",
+     "desktopos_window.cc",
+     "desktopos_window.h",
+     "ozone_platform_desktopos.cc",
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.cc b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+index 64cbc2d950..df7186f4a4 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.cc
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.cc
+@@ -140,6 +140,16 @@ void DesktopOSPresenters::Detach(gfx::AcceleratedWidget widget) {
+   }
+ }
+ 
++void DesktopOSPresenters::Refreshed(gfx::AcceleratedWidget widget,
++                                    RefreshedCallback answer) {
++  auto found = presenters_.find(widget);
++  if (found == presenters_.end() || !found->second->ready()) {
++    std::move(answer).Run(std::nullopt);
++    return;
++  }
++  found->second->Refreshed(std::move(answer));
++}
++
+ void DesktopOSPresenters::Ready(DesktopOSPresenter* presenter) {
+   auto found = presenters_.find(presenter->widget());
+   if (found == presenters_.end() || found->second != presenter) {
+@@ -243,6 +253,17 @@ void DesktopOSPresenter::Connect(
+       }(this, std::move(request)));
+ }
+ 
++void DesktopOSPresenter::Refreshed(
++    DesktopOSPresenters::RefreshedCallback answer) {
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSPresenter* self,
++         DesktopOSPresenters::RefreshedCallback answer) -> desktop::base::Task {
++        std::move(answer).Run(co_await self->window_.refreshed());
++        --self->running_;
++      }(this, std::move(answer)));
++}
++
+ desktop::base::Task DesktopOSPresenter::Run(desktop::base::Channel channel) {
+   // Configuration comes with the channel: the window's size, scale and
+   // generation, shared with the browser's own channel to it.
+diff --git a/ui/ozone/platform/desktopos/desktopos_presenter.h b/ui/ozone/platform/desktopos/desktopos_presenter.h
+index 4cd584c6bc..a0af50b525 100644
+--- a/ui/ozone/platform/desktopos/desktopos_presenter.h
++++ b/ui/ozone/platform/desktopos/desktopos_presenter.h
+@@ -13,6 +13,7 @@
+ #include <deque>
+ #include <map>
+ #include <memory>
++#include <optional>
+ #include <vector>
+ 
+ #include "base/functional/callback.h"
+@@ -83,6 +84,14 @@ class DesktopOSPresenters {
+   // it, or asking for one from now on, gets none.
+   void Detach(gfx::AcceleratedWidget widget);
+ 
++  // Runs `answer` on the executor thread with when `widget`'s window's output
++  // last refreshed, as the compositor knows it, or with none where no channel
++  // reaches the window or the compositor did not answer
++  // (DesktopOSVSyncProvider).
++  using RefreshedCallback = base::OnceCallback<void(
++      std::optional<desktop::window::Window::Refreshed>)>;
++  void Refreshed(gfx::AcceleratedWidget widget, RefreshedCallback answer);
++
+  private:
+   friend class base::NoDestructor<DesktopOSPresenters>;
+   friend class DesktopOSPresenter;
+@@ -132,6 +141,8 @@ class DesktopOSPresenter {
+   void Present(DesktopOSPresentation presentation);
+   // Makes another channel to the window for `request`.
+   void Connect(std::shared_ptr<DesktopOSPresenters::ConnectRequest> request);
++  // Asks when the window's output last refreshed.
++  void Refreshed(DesktopOSPresenters::RefreshedCallback answer);
+ 
+   gfx::AcceleratedWidget widget() const { return widget_; }
+   bool translucent() const { return translucent_; }
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index 6a5f8ebadb..e83e90f617 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -43,6 +43,7 @@
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h"
+ #include "ui/ozone/platform/desktopos/desktopos_presenter.h"
++#include "ui/ozone/platform/desktopos/desktopos_vsync_provider.h"
+ #include "ui/ozone/public/surface_ozone_canvas.h"
+ 
+ namespace ui {
+@@ -96,7 +97,7 @@ class DesktopOSCanvas : public SurfaceOzoneCanvas {
+   }
+ 
+   std::unique_ptr<gfx::VSyncProvider> CreateVSyncProvider() override {
+-    return nullptr;
++    return std::make_unique<DesktopOSVSyncProvider>(widget_);
+   }
+ 
+   bool SupportsAsyncBufferSwap() const override { return true; }
+@@ -201,12 +202,19 @@ EGLConfig WindowConfig(EGLDisplay display, bool translucent) {
+ // space, so ANGLE's swapchain is in VK_COLOR_SPACE_PASS_THROUGH_EXT, which the
+ // OS's window surface takes to mean that space, and the compositor shows the
+ // window's pixels as they are rather than converting them from sRGB.
++//
++// Viz times its frames by the window's output's refreshes, which the
++// compositor tells the window's presenter (DesktopOSVSyncProvider).
+ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+  public:
+   DesktopOSGLSurface(gl::GLDisplayEGL* display,
++                     gfx::AcceleratedWidget widget,
+                      desktop::base::Channel channel,
+                      bool translucent)
+-      : NativeViewGLSurfaceEGL(display, NativeWindowOf(channel), nullptr),
++      : NativeViewGLSurfaceEGL(
++            display,
++            NativeWindowOf(channel),
++            std::make_unique<DesktopOSVSyncProvider>(widget)),
+         channel_(std::move(channel)),
+         translucent_(translucent) {
+     specify_color_space_ = false;
+@@ -333,8 +341,8 @@ class GLOzoneEGLDesktopOS : public GLOzoneEGL {
+       return nullptr;
+     }
+     return gl::InitializeGLSurface(base::MakeRefCounted<DesktopOSGLSurface>(
+-        display->GetAs<gl::GLDisplayEGL>(), std::move(connection.channel),
+-        connection.translucent));
++        display->GetAs<gl::GLDisplayEGL>(), window,
++        std::move(connection.channel), connection.translucent));
+   }
+   scoped_refptr<gl::GLSurface> CreateOffscreenGLSurface(
+       gl::GLDisplay* display,
+diff --git a/ui/ozone/platform/desktopos/desktopos_vsync_provider.cc b/ui/ozone/platform/desktopos/desktopos_vsync_provider.cc
+new file mode 100644
+index 0000000000..6c72d2efa3
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_vsync_provider.cc
+@@ -0,0 +1,138 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_vsync_provider.h"
++
++#include <window/window.h>
++
++#include <optional>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/memory/ref_counted.h"
++#include "base/synchronization/lock.h"
++#include "base/thread_annotations.h"
++#include "ui/ozone/platform/desktopos/desktopos_connection.h"
++#include "ui/ozone/platform/desktopos/desktopos_presenter.h"
++
++namespace ui {
++
++namespace {
++
++// How old what the compositor said may get before it is asked again. While the
++// window draws, its own frames keep the compositor's refresh recent, and times
++// a period apart from it stray from the real refreshes only as far as the
++// output's real rate is from the one it reports, which over this is far less
++// than a period.
++constexpr base::TimeDelta kRefetch = base::Milliseconds(500);
++
++}  // namespace
++
++class DesktopOSVSyncProvider::State : public base::RefCountedThreadSafe<State> {
++ public:
++  State() = default;
++
++  State(const State&) = delete;
++  State& operator=(const State&) = delete;
++
++  // Gives what the compositor said last, and whether to ask it again, which
++  // the caller then does: when nothing has been asked for kRefetch and no
++  // answer is outstanding.
++  bool Read(base::TimeTicks* timebase, base::TimeDelta* interval) {
++    base::AutoLock hold(lock_);
++    *timebase = timebase_;
++    *interval = interval_;
++    const base::TimeTicks now = base::TimeTicks::Now();
++    if (asking_ || (!asked_.is_null() && now - asked_ < kRefetch)) {
++      return false;
++    }
++    asking_ = true;
++    asked_ = now;
++    return true;
++  }
++
++  // The compositor's answer, or none where the window's channel could not
++  // ask, which keeps what it said before: a period that went to zero would
++  // have Viz take the output to be 60 Hz until the next answer.
++  void Answered(std::optional<desktop::window::Window::Refreshed> answer) {
++    base::AutoLock hold(lock_);
++    asking_ = false;
++    if (!answer) {
++      return;
++    }
++    timebase_ = answer->refresh
++                    ? base::TimeTicks() + base::Microseconds(answer->refresh)
++                    : base::TimeTicks();
++    interval_ = answer->refreshMillihertz
++                    ? base::Hertz(answer->refreshMillihertz / 1000.0)
++                    : base::TimeDelta();
++  }
++
++ private:
++  friend class base::RefCountedThreadSafe<State>;
++  ~State() = default;
++
++  base::Lock lock_;
++  base::TimeTicks timebase_ GUARDED_BY(lock_);
++  base::TimeDelta interval_ GUARDED_BY(lock_);
++  base::TimeTicks asked_ GUARDED_BY(lock_);
++  bool asking_ GUARDED_BY(lock_) = false;
++};
++
++DesktopOSVSyncProvider::DesktopOSVSyncProvider(gfx::AcceleratedWidget widget)
++    : widget_(widget), state_(base::MakeRefCounted<State>()) {
++  // Asked now, so that the answer is likely here by the first frame.
++  base::TimeTicks timebase;
++  base::TimeDelta interval;
++  Read(&timebase, &interval);
++}
++
++DesktopOSVSyncProvider::~DesktopOSVSyncProvider() = default;
++
++void DesktopOSVSyncProvider::Read(base::TimeTicks* timebase,
++                                  base::TimeDelta* interval) {
++  if (!state_->Read(timebase, interval)) {
++    return;
++  }
++  DesktopOSConnection::Get().Post([widget = widget_, state = state_] {
++    DesktopOSPresenters::Get().Refreshed(
++        widget, base::BindOnce(&State::Answered, state));
++  });
++}
++
++// For the software canvas, which asks after each frame. Answered at once, and
++// not at all while the period is unknown, which Viz would take as 60 Hz.
++void DesktopOSVSyncProvider::GetVSyncParameters(UpdateVSyncCallback callback) {
++  base::TimeTicks timebase;
++  base::TimeDelta interval;
++  Read(&timebase, &interval);
++  if (!interval.is_zero()) {
++    std::move(callback).Run(timebase, interval);
++  }
++}
++
++// For a GPU surface, whose presentation feedback snaps the time its frame was
++// drawn to the next refresh from these, and with that sets Viz's frames' phase
++// and period. Always available: with a period of zero, before the compositor
++// has answered or where the output reports no rate, a frame's time is left as
++// it is.
++bool DesktopOSVSyncProvider::GetVSyncParametersIfAvailable(
++    base::TimeTicks* timebase,
++    base::TimeDelta* interval) {
++  Read(timebase, interval);
++  return true;
++}
++
++bool DesktopOSVSyncProvider::SupportGetVSyncParametersIfAvailable() const {
++  return true;
++}
++
++// The compositor's refresh is a display's report snapped to the refresh it
++// predicted where they agree, and otherwise the report's own time, which runs
++// late by however long the compositor took to hear it.
++bool DesktopOSVSyncProvider::IsHWClock() const {
++  return false;
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_vsync_provider.h b/ui/ozone/platform/desktopos/desktopos_vsync_provider.h
+new file mode 100644
+index 0000000000..d07cddc952
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_vsync_provider.h
+@@ -0,0 +1,59 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_VSYNC_PROVIDER_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_VSYNC_PROVIDER_H_
++
++#include "base/memory/scoped_refptr.h"
++#include "base/time/time.h"
++#include "ui/gfx/native_ui_types.h"
++#include "ui/gfx/vsync_provider.h"
++
++namespace ui {
++
++// When a window's output refreshes, so that Viz starts each frame a fixed
++// time before a refresh rather than at an arbitrary point between two: the
++// latest refresh the compositor knows the time of, and the period of the
++// output's fastest rate, which the channel to the window this process
++// presents through asks for (DesktopOSPresenters; the OS checkout's
++// services/windows.md, Keeping in step with the refreshes). Viz asks on its
++// own thread for every frame, so the provider answers with what the
++// compositor said last, and asks it again on the connection's thread when
++// that is old.
++//
++// Where the compositor knows no refresh, as where it composes on the CPU, the
++// provider gives the period with no time, and where the output reports no
++// rate, neither. Its times are the compositor's, CLOCK_MONOTONIC's, which
++// base::TimeTicks also counts.
++class DesktopOSVSyncProvider : public gfx::VSyncProvider {
++ public:
++  explicit DesktopOSVSyncProvider(gfx::AcceleratedWidget widget);
++
++  DesktopOSVSyncProvider(const DesktopOSVSyncProvider&) = delete;
++  DesktopOSVSyncProvider& operator=(const DesktopOSVSyncProvider&) = delete;
++
++  ~DesktopOSVSyncProvider() override;
++
++  // gfx::VSyncProvider:
++  void GetVSyncParameters(UpdateVSyncCallback callback) override;
++  bool GetVSyncParametersIfAvailable(base::TimeTicks* timebase,
++                                     base::TimeDelta* interval) override;
++  bool SupportGetVSyncParametersIfAvailable() const override;
++  bool IsHWClock() const override;
++
++ private:
++  // What the compositor said last, shared with the connection's thread, which
++  // may answer after the provider has gone.
++  class State;
++
++  // Gives what the compositor said last, and asks it again if that is old.
++  void Read(base::TimeTicks* timebase, base::TimeDelta* interval);
++
++  const gfx::AcceleratedWidget widget_;
++  const scoped_refptr<State> state_;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_VSYNC_PROVIDER_H_
