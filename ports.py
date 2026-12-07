@@ -1632,7 +1632,10 @@ def release(options: argparse.Namespace) -> None:
     seen: set[str] = set()
     with tarball(source) as tar:
         add_commit(tar, ROOT, root, seen)
-        for line in git_output(ROOT, "submodule", "status").splitlines():
+        # Each line starts with the submodule's state, a space when it is at the commit pinned, so the text is taken
+        # as git wrote it.
+        status = run(["git", "-C", ROOT, "submodule", "status"], capture_output=True, text=True).stdout
+        for line in status.splitlines():
             state, path = line[0], line[1:].split()[1]
             if state != " " and not options.trial:
                 fail(f"{path} is not at the commit this checkout pins")
