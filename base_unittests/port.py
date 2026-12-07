@@ -4,6 +4,9 @@
 CHECKOUT = "chromium"
 BUNDLE = "base_unittests"
 
+# For work on the OS and the Chromium port, tests: no release holds it.
+RELEASE = False
+
 # Unit tests, run from Terminal.
 APPLICATION = None
 

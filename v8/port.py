@@ -4,6 +4,9 @@
 CHECKOUT = "chromium"
 BUNDLE = "d8"
 
+# For work on the OS and the Chromium port, a shell for trying the engine: no release holds it.
+RELEASE = False
+
 # V8 compiles JavaScript and WebAssembly to machine code.
 JIT = True
 

@@ -1,4 +1,4 @@
-"""Chromium's browser, //chrome:chrome, and the checkout the other Chromium ports build from. See README.md."""
+"""Chromium: the browser, //chrome:chrome, from the checkout the other Chromium ports build from too. See README.md."""
 
 import subprocess
 from pathlib import Path

@@ -4,6 +4,9 @@
 CHECKOUT = "chromium"
 BUNDLE = "angle_end2end_tests"
 
+# For work on the OS and the Chromium port, tests: no release holds it.
+RELEASE = False
+
 # Unit tests, run from Terminal.
 APPLICATION = None
 

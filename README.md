@@ -119,6 +119,54 @@ the volume with room to spare, and the image stays sparse.
 The OS build makes `Data.img` again only when the image's own inputs change, and that discards
 what was installed.
 
+## Releases
+
+A release is a set of bundles built for one OS release, because a bundle runs only on the OS build
+whose SDK it was built against. It is named for that OS release, such as `2026.12.07`, and a later
+set for the same OS release adds a count, `2026.12.07-2`. Its files are on this repository's
+[releases page](https://github.com/DesktopOS/DesktopOS-Ports/releases):
+
+| File | Contents |
+|---|---|
+| `<Bundle>-<OS release>-<arch>.tar.gz` | One bundle, as the folder `<Bundle>` |
+| `DesktopOS-Ports-<OS release>-source.tar.gz` | This repository at the release's commit, with every upstream that is a submodule. A gclient port's upstream is not in it; its recipe names the revision |
+| `index.json` | The OS release, the commits of the SDK and of this repository, and each bundle's port, upstream revision, files, sizes and SHA-256 digests |
+| `SHA256SUMS` | The digests of the other files, for `shasum -a 256 -c` |
+
+On DesktopOS, one line in Terminal installs a bundle of the running release, here Doom:
+
+```sh
+mkdir -p /User/Apps && curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
+```
+
+`uname -r` prints the OS release and `uname -m` the architecture, and a new user volume has no
+`/User/Apps` until something makes it. An application is in the launcher at once, and a command
+runs by name from the next prompt. Remove a bundle's folder before unpacking a newer copy over it.
+
+`./ports.py release` makes a release's files:
+
+```sh
+./ports.py release                         # out/release/<OS release>/ and out/release/<OS release>.md
+./ports.py release --name 2026.12.07-2     # a later set for the same OS release
+./ports.py release --trial --staged        # package what is in out/, whatever it was built against
+```
+
+It reads the OS release from the two SDKs' `share/desktop-sdk.json`, and refuses SDKs that are not
+both exported from one release's commit, as the OS's `tools/release.py` exports them
+([releases](https://github.com/desktopos/DesktopOS/blob/master/building.md#releases)), and a
+checkout with anything uncommitted. Then it
+
+1. builds every port for both architectures, except those whose recipe sets `RELEASE = False`;
+2. runs the OS's `tools/releasecheck.py` over the bundles, which refuses a secret or anything that
+   names the machine that built them;
+3. writes the files above, and the release's notes beside their directory. An archive's entries are
+   in name order, owned by nobody in particular and dated the checkout's commit, so the same bundle
+   packs to the same bytes;
+4. prints the commands that tag the commit and publish the files as a draft. It runs none of them.
+
+`--trial` skips the requirements on the SDKs and the checkout, for trying the packaging, and with
+it `--staged` skips the builds.
+
 ## Changing upstream
 
 ```sh
@@ -156,6 +204,7 @@ port:
 | `FILES` | No | The folders the program sees when the desktop opens it, beyond its own data directory, each `"read"` or `"write"`. See [opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs) |
 | `MEDIA` | No | For a [media extension](https://github.com/desktopos/DesktopOS/blob/master/library/media/extensions.md), the `reads` and `decodes` lists of its manifest's `media` section |
 | `ARCHITECTURES` | No | The architectures the port is built for. The default is all of them, and `--arch all` and `--all` skip a port on the others |
+| `RELEASE` | No | False for a port no [release](#releases) holds, such as a test program |
 
 The `port` passed to `build` provides:
 

@@ -9,6 +9,8 @@
     ports.py install doom --mode test          or the test media's
     ports.py install doom --entry /Home/Doom/doom1.wad doom1.wad
                                                and a file of its own
+    ports.py release                           build every released port against an OS release's SDKs and
+                                               package the bundles in out/release/<version>
     ports.py edit doom                         work/doom: upstream, with the patches as commits
     ports.py save doom                         work/doom's commits, written back as doom/patches
     ports.py crate-edit rustix-1.1.3           work/crates/rustix-1.1.3: the crate, crates/ as commits
@@ -25,8 +27,10 @@ from __future__ import annotations
 
 import argparse
 import ast
+import contextlib
 import filecmp
 import fnmatch
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -35,6 +39,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from pathlib import Path
 from types import ModuleType
@@ -1452,6 +1457,263 @@ def install(options: argparse.Namespace) -> None:
         print(f"ports: installed {', '.join(port.bundle.name for port in here)} in {image}")
 
 
+# Where a release's files are published, and the OS release they are for.
+REPOSITORY = "DesktopOS/DesktopOS-Ports"
+OS_REPOSITORY = "DesktopOS/DesktopOS"
+
+# An OS release's name: the UTC date it was cut, and a count after the first of a day.
+OS_RELEASE = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?")
+
+
+def released() -> list[str]:
+    """The ports a release holds: every one whose recipe does not set RELEASE to False."""
+    return [name for name in ports() if getattr(recipe(name), "RELEASE", True)]
+
+
+@contextlib.contextmanager
+def tarball(path: Path):
+    """A .tar.gz whose bytes depend only on its entries: the gzip header carries no name and no time."""
+    with (
+        open(path, "wb") as raw,
+        gzip.GzipFile(filename="", mode="wb", fileobj=raw, mtime=0) as packed,
+        tarfile.open(fileobj=packed, mode="w", format=tarfile.GNU_FORMAT) as tar,
+    ):
+        yield tar
+
+
+def add_tree(tar: tarfile.TarFile, directory: Path, root: str, when: int) -> None:
+    """Adds a directory as `root`, in name order, owned by nobody in particular and dated `when`. A file keeps only
+    whether it is a program, and a symbolic link its target."""
+    found = [directory]
+    for parent, directories, files in os.walk(directory):
+        found += [Path(parent) / name for name in (*directories, *files)]
+    for path in sorted(found):
+        entry = tarfile.TarInfo(str(Path(root) / path.relative_to(directory)))
+        entry.mtime = when
+        if path.is_symlink():
+            entry.type, entry.linkname, entry.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
+            tar.addfile(entry)
+        elif path.is_dir():
+            entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+            tar.addfile(entry)
+        else:
+            entry.size = path.stat().st_size
+            entry.mode = 0o755 if os.access(path, os.X_OK) else 0o644
+            with open(path, "rb") as file:
+                tar.addfile(entry, file)
+
+
+def add_commit(tar: tarfile.TarFile, repository: Path, root: str, seen: set[str]) -> None:
+    """Adds what the repository's HEAD holds under `root`, as `git archive` writes it."""
+    command = ["git", "-C", str(repository), "archive", "--format=tar", f"--prefix={root}/", "HEAD"]
+    with (
+        subprocess.Popen(command, stdout=subprocess.PIPE) as process,
+        tarfile.open(fileobj=process.stdout, mode="r|") as stream,
+    ):
+        for member in stream:
+            # A submodule's directory is in the archive of the repository that pins it, too.
+            if member.name.rstrip("/") in seen:
+                continue
+            seen.add(member.name.rstrip("/"))
+            tar.addfile(member, stream.extractfile(member) if member.isfile() else None)
+    if process.returncode != 0:
+        fail(f"git archive failed in {repository}")
+
+
+def digest(path: Path) -> str:
+    sha = hashlib.sha256()
+    with open(path, "rb") as file:
+        while block := file.read(1 << 20):
+            sha.update(block)
+    return sha.hexdigest()
+
+
+def summary(module: ModuleType) -> str:
+    """What a recipe says its port is: its docstring, without the pointer to its README."""
+    return " ".join((module.__doc__ or "").replace("See README.md.", "").split())
+
+
+def origin(name: str, module: ModuleType) -> dict[str, str]:
+    """Where a port's upstream is published and the commit the port builds."""
+    if solution := getattr(module, "GCLIENT", None):
+        return {"url": solution["url"], "revision": solution["revision"]}
+    path = upstream(name, module)
+    url = git_output(ROOT, "config", "--file", ".gitmodules", f"submodule.{module.UPSTREAM}.url")
+    return {"url": url, "revision": pinned(path)}
+
+
+def release(options: argparse.Namespace) -> None:
+    """Builds every released port for both architectures and writes what a release of them publishes to
+    out/release/<name>: a .tar.gz of each bundle, the source they were built from, index.json and SHA256SUMS, with
+    the release's notes beside the directory. The SDKs must be those of one OS release, exported from its commit,
+    and this checkout must have nothing uncommitted; --trial packages whatever is there. Nothing is tagged or
+    uploaded: the commands that do that are printed."""
+    system = Path(options.os)
+    sdks = {architecture: SDK(system / "out" / architecture / "sdk") for architecture in ARCHITECTURES}
+    described = [(sdk.description.get("version", ""), sdk.description["commit"]) for sdk in sdks.values()]
+    if len(set(described)) != 1 and not options.trial:
+        fail(f"the SDKs in {system / 'out'} are of different OS builds; export both from one commit")
+    version, built_from = described[0]
+    name = options.name or version
+    if options.staged and not options.trial:
+        fail("--staged packages bundles nothing has checked against the SDKs, so it goes with --trial")
+    if not options.trial:
+        if not OS_RELEASE.fullmatch(version):
+            fail(f"the SDKs are of DesktopOS {version or 'without a version'}, which is not a release; --trial")
+        if built_from.endswith("-dirty"):
+            fail(f"the SDKs were exported from a checkout with changes ({built_from}); export them from the release")
+        if not name.startswith(version):
+            fail(f"a release for DesktopOS {version} is named {version}, or {version}-2 for a later set")
+        if git_output(ROOT, "status", "--porcelain"):
+            fail("this checkout has changes that are not committed")
+    head = git_output(ROOT, "rev-parse", "HEAD")
+    tagged = subprocess.run(
+        ["git", "-C", str(ROOT), "rev-parse", "--verify", "--quiet", f"refs/tags/{name}^{{commit}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout.strip()
+    if tagged and tagged != head:
+        fail(f"the tag {name} names {tagged[:12]}, not this checkout's {head[:12]}")
+
+    names = released()
+    if not options.staged:
+        options.ports, options.all, options.arch, options.sdk = names, False, "all", None
+        build(options)
+
+    bundles: dict[str, dict[str, Path]] = {}
+    for port in names:
+        module = recipe(port)
+        for architecture in getattr(module, "ARCHITECTURES", ARCHITECTURES):
+            bundle = ROOT / "out" / architecture / module.BUNDLE
+            if not bundle.is_dir():
+                fail(f"{bundle.relative_to(ROOT)} is not staged; build {port}")
+            bundles.setdefault(port, {})[architecture] = bundle
+
+    # The same check the OS's release media pass: no secret, and nothing that names this machine.
+    check = system / "tools" / "releasecheck.py"
+    run([sys.executable, check, *[bundle for staged in bundles.values() for bundle in staged.values()]])
+
+    output = ROOT / "out" / "release" / name
+    shutil.rmtree(output, ignore_errors=True)
+    output.mkdir(parents=True)
+    when = int(git_output(ROOT, "log", "-1", "--format=%ct"))
+
+    def asset(path: Path) -> dict[str, object]:
+        return {"name": path.name, "size": path.stat().st_size, "sha256": digest(path)}
+
+    listed = []
+    for port, staged in bundles.items():
+        module = recipe(port)
+        files = {}
+        for architecture, bundle in staged.items():
+            packed = output / f"{module.BUNDLE}-{version}-{architecture}.tar.gz"
+            with tarball(packed) as tar:
+                add_tree(tar, bundle, module.BUNDLE, when)
+            files[architecture] = asset(packed)
+            print(f"ports: wrote {packed.relative_to(ROOT)}")
+        listed.append(
+            {
+                "port": port,
+                "bundle": module.BUNDLE,
+                "summary": summary(module),
+                # How a person starts it: from the launcher, or from Terminal by name. A media extension is neither.
+                "launcher": bool(getattr(module, "APPLICATION", None)),
+                "extension": bool(getattr(module, "MEDIA", None)),
+                "upstream": origin(port, module),
+                "files": files,
+            }
+        )
+
+    # The recipes, the patches and every upstream that is a submodule, as committed. A gclient port's upstream is
+    # not here: its recipe names the revision gclient fetches.
+    source = output / f"DesktopOS-Ports-{version}-source.tar.gz"
+    root = f"DesktopOS-Ports-{version}"
+    seen: set[str] = set()
+    with tarball(source) as tar:
+        add_commit(tar, ROOT, root, seen)
+        for line in git_output(ROOT, "submodule", "status").splitlines():
+            state, path = line[0], line[1:].split()[1]
+            if state != " " and not options.trial:
+                fail(f"{path} is not at the commit this checkout pins")
+            add_commit(tar, ROOT / path, f"{root}/{path}", seen)
+    print(f"ports: wrote {source.relative_to(ROOT)}")
+
+    index = {"os": version, "sdk": built_from, "commit": head, "bundles": listed, "source": asset(source)}
+    (output / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+    sums = "".join(f"{digest(path)}  {path.name}\n" for path in sorted(output.iterdir()))
+    (output / "SHA256SUMS").write_text(sums)
+
+    notes = output.with_name(f"{name}.md")
+    notes.write_text(release_notes(name, version, listed, source.name))
+
+    where = output.relative_to(ROOT)
+    title = f"Ports for DesktopOS {version}"
+    print(f"\nports: {name} is in {where}, built at {head[:12]} against the SDK of {built_from}.")
+    if options.trial:
+        print(f"The notes are {notes.relative_to(ROOT)}. This is a trial, which is not for publishing.")
+        return
+    print(f"The notes are {notes.relative_to(ROOT)}. To publish, once the bundles have been tried:\n")
+    print(f"  git tag -a {name} -m '{title}'")
+    print(f"  git push origin {name}")
+    print(
+        f"  gh release create {name} -R {REPOSITORY} --verify-tag --draft --title '{title}' "
+        f"--notes-file {notes.relative_to(ROOT)} {where}/*"
+    )
+    print(f"  gh release edit {name} -R {REPOSITORY} --draft=false --latest")
+
+
+def release_notes(name: str, version: str, listed: list[dict], source: str) -> str:
+    """The text a release is published with: what it is for, how to install a bundle, and what each one is."""
+    base = f"https://github.com/{REPOSITORY}/releases/download/{name}"
+    lines = [
+        f"Third-party software built for [DesktopOS {version}](https://github.com/{OS_REPOSITORY}/releases/tag/"
+        f"{version}). A bundle runs only on the release it was built for.",
+        "",
+        "## Installing",
+        "",
+        f"In Terminal on DesktopOS {version}, with the bundle's name in place of `Doom`:",
+        "",
+        "```sh",
+        f"mkdir -p /User/Apps && curl -L {base}/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps",
+        "```",
+        "",
+        "`uname -r` is the OS release and `uname -m` the architecture. An application is in the launcher at once, and "
+        "a command runs by name from the next prompt. To replace a bundle, remove its folder in `/User/Apps` first.",
+        "",
+        "## Bundles",
+        "",
+        "Each name links to the port's notes: what it needs, such as a game's data, and what does not work.",
+        "",
+        "| Bundle | What it is | Upstream |",
+        "|---|---|---|",
+    ]
+    for entry in listed:
+        upstream_of = entry["upstream"]
+        kind = "" if entry["launcher"] or entry["extension"] else " Run it from Terminal."
+        readme = f"https://github.com/{REPOSITORY}/blob/{name}/{entry['port']}/README.md"
+        lines.append(
+            f"| [`{entry['bundle']}`]({readme}) | {entry['summary']}{kind} | "
+            f"[{upstream_of['revision'][:12]}]({upstream_of['url']}) |"
+        )
+    lines += [
+        "",
+        "## Source",
+        "",
+        f"`{source}` holds this repository at the release's commit with each upstream it pins as a submodule: the "
+        "recipes, the patches and the code they apply to. Chromium's source is not in it: `chromium/port.py` names "
+        "the revision `gclient` fetches, and `chromium/patches` what is changed.",
+        "",
+        "## Checking a download",
+        "",
+        "```sh",
+        "shasum -a 256 -c SHA256SUMS --ignore-missing",
+        "```",
+        "",
+    ]
+    return "\n".join(lines)
+
+
 def work(name: str) -> Path:
     return ROOT / "work" / name
 
@@ -1627,6 +1889,18 @@ def main() -> int:
                 help="also place FILE at IMAGE_PATH, such as game data under /Home",
             )
 
+    release_parser = commands.add_parser("release", help="build and package the released ports for an OS release")
+    release_parser.add_argument("--os", default=str(ROOT.parent / "DesktopOS"), help="the DesktopOS checkout")
+    release_parser.add_argument(
+        "--name", help="the release's name, when it is not the first set for its OS release: 2026.12.07-2"
+    )
+    release_parser.add_argument(
+        "--trial", action="store_true", help="package without requiring a clean checkout and an OS release's SDKs"
+    )
+    release_parser.add_argument(
+        "--staged", action="store_true", help="with --trial, package the bundles in out/ without building them"
+    )
+
     edit_parser = commands.add_parser("edit", help="check out upstream with the patches as commits")
     edit_parser.add_argument("ports", nargs="+")
     edit_parser.add_argument(
@@ -1657,6 +1931,7 @@ def main() -> int:
         commands_by_name = {
             "test": test,
             "install": install,
+            "release": release,
             "edit": edit,
             "save": save,
             "crate-edit": crate_edit,
