@@ -47,11 +47,12 @@ Put a conventionally named WAD, such as `doom1.wad`, `doom.wad` or `doom2.wad`, 
 it under **Apps**. Names are case-insensitive
 when identifying the game, but filesystem lookup uses the actual filename.
 
-zsh does not search bundles, so from Terminal the program is named by path:
+From Terminal the program is `Doom`, on the path as
+[every installed bundle is](../README.md#installing):
 
 ```sh
-/User/Apps/Doom/Doom -iwad /Home/Doom/doom1.wad
-/User/Apps/Doom/Doom -iwad /Home/Doom/doom2.wad -warp 1
+Doom -iwad /Home/Doom/doom1.wad
+Doom -iwad /Home/Doom/doom2.wad -warp 1
 ```
 
 Automatic discovery searches the current directory, `DOOMWADDIR` if set, then

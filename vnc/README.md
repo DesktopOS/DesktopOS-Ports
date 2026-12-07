@@ -52,15 +52,15 @@ host followed by a number after a colon. A number below 5900 is a display, addin
 any other is a port; without one the port is 5900. `host::port` is not understood. If the
 connection fails or later ends, the form comes back with the reason and the host.
 
-zsh does not search bundles, so from Terminal the program is named by path, and may be
-given the host and libvncclient's own options before it, such as `-encodings`, and
-`-compress` and `-quality` for Tight:
+From Terminal the program is `VNC`, on the path as
+[every installed bundle is](../README.md#installing), and may be given the host and libvncclient's
+own options before it, such as `-encodings`, and `-compress` and `-quality` for Tight:
 
 ```sh
-/User/Apps/VNC/VNC                          # ask for the server in the window
-/User/Apps/VNC/VNC 10.0.2.2:7               # display 7, port 5907
-/User/Apps/VNC/VNC 10.0.2.2:5908            # port 5908
-/User/Apps/VNC/VNC -encodings "zrle copyrect" host
+VNC                          # ask for the server in the window
+VNC 10.0.2.2:7               # display 7, port 5907
+VNC 10.0.2.2:5908            # port 5908
+VNC -encodings "zrle copyrect" host
 ```
 
 `--help` prints usage. Given a host, the viewer writes libvncclient's log to the terminal,

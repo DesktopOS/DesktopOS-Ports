@@ -18,8 +18,8 @@ eza/Licenses/eza.txt     upstream's LICENSE.txt
 ```
 
 For a QEMU run, with the machine stopped, `./ports.py install eza` puts it in the production
-build's data volume as `/User/Apps/eza`. In Terminal, run it as `/User/Apps/eza/eza`, since zsh
-does not search bundles.
+build's data volume as `/User/Apps/eza`. In Terminal it is `eza`, on the path as
+[every installed bundle is](../README.md#installing).
 
 It is built without upstream's default `git` feature, which builds libgit2 and nothing here
 ports yet, so the `--git` column and `--git-ignore` are not there. Its crates need the patches in

@@ -19,8 +19,8 @@ fzf/Licenses/fzf.txt     upstream's LICENSE
 ```
 
 For a QEMU run, with the machine stopped, `./ports.py install fzf` puts it in the production
-build's data volume as `/User/Apps/fzf`. In Terminal, run it as `/User/Apps/fzf/fzf`, since zsh
-does not search bundles; for example `ls /Desktop/Tools | /User/Apps/fzf/fzf`.
+build's data volume as `/User/Apps/fzf`. In Terminal it is `fzf`, on the path as
+[every installed bundle is](../README.md#installing); for example `ls /Desktop/Tools | fzf`.
 
 ## How it is ported
 
@@ -42,8 +42,10 @@ does not search bundles; for example `ls /Desktop/Tools | /User/Apps/fzf/fzf`.
 - `--tmux` and the popups of other terminal multiplexers: there is no multiplexer, and fzf's proxy
   for them needs a named pipe, which DesktopOS does not have.
 - Its shell integration, the key bindings and completion in `shell/`, is not installed as files.
-  `fzf --zsh` prints it, which `eval "$(fzf --zsh)"` or oh-my-zsh's `fzf` plugin loads with
-  `/User/Apps/fzf` in `path`. Ctrl-R, Ctrl-T, Alt-C and `**` path and directory completion work.
+  `fzf --zsh` prints it, which `eval "$(fzf --zsh)"` or oh-my-zsh's `fzf` plugin loads. A `.zshrc`
+  that loads it before the first prompt, when the system's zshrc has not yet put the bundle on the
+  path, names `/User/Apps/fzf/fzf` or adds `/User/Apps/fzf` to `path` itself. Ctrl-R, Ctrl-T, Alt-C
+  and `**` path and directory completion work.
   The completions built on `_fzf_complete`, for `kill`, `ssh`, `telnet`, `export`, `unset` and
   `unalias`, feed fzf through a named pipe made with `mkfifo`, which DesktopOS does not have, so
   they fail with `command not found: mkfifo`.

@@ -79,12 +79,13 @@ volume under `/Volumes` should work; it has not been tried.
 ## Running
 
 Open the launcher (Super+Space), type `Quake` and press Enter, or choose **Quake 3** under
-**Apps**. zsh does not search bundles, so from Terminal the
-program is named by path, and takes Quake3e's usual `+set` and `+` commands:
+**Apps**. From Terminal the program is `Quake3`, on the path as
+[every installed bundle is](../README.md#installing), and takes Quake3e's usual `+set` and `+`
+commands:
 
 ```sh
-/User/Apps/Quake3/Quake3
-/User/Apps/Quake3/Quake3 +set dedicated 1 +set bot_minplayers 3 +map q3dm17
+Quake3
+Quake3 +set dedicated 1 +set bot_minplayers 3 +map q3dm17
 ```
 
 Quake3e's console output goes to standard error: the Terminal's when started from one, and the

@@ -23,8 +23,8 @@ ffmpeg/Licenses/FFmpeg.txt               the LGPL 2.1
 ```
 
 For a QEMU run, with the machine stopped, `./ports.py install ffmpeg` puts it in the production
-build's data volume as `/User/Apps/ffmpeg`. zsh does not search bundles, so run it by its path or
-put `/User/Apps/ffmpeg` on the path.
+build's data volume as `/User/Apps/ffmpeg`. In Terminal its programs are `ffmpeg` and `ffprobe`,
+on the path as [every installed bundle's are](../README.md#installing).
 
 ## How it is ported
 

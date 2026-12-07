@@ -93,7 +93,12 @@ After an OS change, `./ports.py build --all --arch all` finds the ports it broke
 ## Installing
 
 To install a bundle, copy it from `out/<arch>` into `/User/Apps`. A bundle anywhere else on a
-volume runs by its path. For a QEMU machine, `install` puts the bundle in the data volume image.
+volume runs by its path. In Terminal an installed bundle's programs run by name: before every
+prompt, the system's
+[zshrc](https://github.com/desktopos/DesktopOS/blob/master/ports/zsh/README.md#persistent-state)
+puts each bundle's folder on the path, after the system's own programs. A running system can fetch
+a [released](#releases) bundle itself. For a QEMU machine, `install` puts the bundle in the data
+volume image.
 Stop the machine first:
 
 ```sh

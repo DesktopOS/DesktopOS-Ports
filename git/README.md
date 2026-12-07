@@ -61,20 +61,15 @@ Two [patches](patches) change Git:
 
 ## Running
 
-zsh does not search bundles, so put the bundle on the path, in `/Home/.zshrc` to keep it:
-
-```sh
-path=(/User/Apps/git $path)
-```
-
-Then `git` works from Terminal. A symbolic link to the program in another directory on the path,
-such as `/Home/bin/git` made by `ln -s /User/Apps/git/git /Home/bin/git`, works as well, since Git
-follows it to the bundle. A copy of the program does not: Git looks for `libexec/git-core` and
-`share/git-core` beside the program it was started as, so a copy cannot find its remote helpers
-(`git: 'remote-https' is not a git command`), its shell scripts or its templates. Other programs
-can start it as `git` without the bundle on the path, since the Loader resolves a bare name to
-`/User/Apps/git/git` first. It has no launcher entry: `APPLICATION` is `None`, since a command run
-without arguments from the launcher would only print its usage.
+`git` works from Terminal: the bundle is on the path, as
+[every installed bundle is](../README.md#installing). A symbolic link to the program in another
+directory on the path, such as `/Home/bin/git` made by `ln -s /User/Apps/git/git /Home/bin/git`,
+works as well, since Git follows it to the bundle. A copy of the program does not: Git looks for
+`libexec/git-core` and `share/git-core` beside the program it was started as, so a copy cannot find
+its remote helpers (`git: 'remote-https' is not a git command`), its shell scripts or its
+templates. Other programs can start it as `git` without the bundle on their path, since the Loader
+resolves a bare name to `/User/Apps/git/git` first. It has no launcher entry: `APPLICATION` is
+`None`, since a command run without arguments from the launcher would only print its usage.
 
 Git starts more Git as it works: `git` itself for subcommands, maintenance and aliases, the
 helpers in `libexec/git-core`, and zsh for its shell-script commands, hooks, shell aliases and the
