@@ -59,8 +59,8 @@ fail:
     standard streams (`FDRemapping`, `FDRemappingIncludesStdio`);
   - a missing program fails the launch instead of the child
     (`GetAppOutputWithInvalidExecutableShouldFail`);
-  - a child's working directory reads back as its full path under `/Volumes/Data`
-    (`CurrentDirectory`);
+  - a working directory set to `/Home`, the home directory, reads back as `/User/Home`, which it
+    links to (`CurrentDirectory`);
   - there's no pre-exec hook (`PreExecHook`), and no `fork`, which
     `CheckCausesDistinctBreakpoints` calls.
 - **Sockets:** there's no `SCM_CREDENTIALS` (`RecvPid`, `RecvPidWithMaxDescriptors`).
