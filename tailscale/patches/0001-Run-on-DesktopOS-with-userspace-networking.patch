@@ -1,0 +1,81 @@
+Subject: Run on DesktopOS with userspace networking
+
+Nothing on DesktopOS makes a tunnel device yet, so tailscaled runs with its own network stack by default, as on AIX and
+Solaris. Its state is where the Loader gives an installed bundle room for it, and its socket is in /tmp.
+---
+ cmd/tailscaled/tailscaled.go | 2 +-
+ net/tstun/tstun_stub.go      | 2 +-
+ net/tstun/tun.go             | 2 +-
+ paths/paths.go               | 5 +++++
+ paths/paths_unix.go          | 3 +++
+ 5 files changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/cmd/tailscaled/tailscaled.go b/cmd/tailscaled/tailscaled.go
+index 2df7ed8..f2d7b0d 100644
+--- a/cmd/tailscaled/tailscaled.go
++++ b/cmd/tailscaled/tailscaled.go
+@@ -82,7 +82,7 @@ func defaultTunName() string {
+ 		return "utun"
+ 	case "plan9":
+ 		return "auto"
+-	case "aix", "solaris", "illumos":
++	case "aix", "solaris", "illumos", "desktopos":
+ 		return "userspace-networking"
+ 	case "linux":
+ 		if buildfeatures.HasSynology && buildfeatures.HasNetstack && distro.Get() == distro.Synology {
+diff --git a/net/tstun/tstun_stub.go b/net/tstun/tstun_stub.go
+index 27d530b..8175d70 100644
+--- a/net/tstun/tstun_stub.go
++++ b/net/tstun/tstun_stub.go
+@@ -1,7 +1,7 @@
+ // Copyright (c) Tailscale Inc & contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+-//go:build aix || solaris || illumos
++//go:build aix || solaris || illumos || desktopos
+ 
+ package tstun
+ 
+diff --git a/net/tstun/tun.go b/net/tstun/tun.go
+index 3e2fbba..0651e33 100644
+--- a/net/tstun/tun.go
++++ b/net/tstun/tun.go
+@@ -1,7 +1,7 @@
+ // Copyright (c) Tailscale Inc & contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+-//go:build !wasm && !tamago && !aix && !solaris && !illumos
++//go:build !wasm && !tamago && !aix && !solaris && !illumos && !desktopos
+ 
+ // Package tstun creates a tuntap device, working around OS-specific quirks if
+ // necessary.
+diff --git a/paths/paths.go b/paths/paths.go
+index 77605a1..26bd598 100644
+--- a/paths/paths.go
++++ b/paths/paths.go
+@@ -62,6 +62,11 @@ func DefaultTailscaledSocket() string {
+ 	if runtime.GOOS == "plan9" {
+ 		return "/srv/tailscaled.sock"
+ 	}
++	if runtime.GOOS == "desktopos" {
++		// There is no /var. /tmp is the sandbox's own, so the CLI reaches
++		// a tailscaled started in the same sandbox.
++		return "/tmp/tailscaled.sock"
++	}
+ 	if runtime.GOOS == "android" {
+ 		// Android (e.g. a userspace tailscaled under Termux) has no /var,
+ 		// and the cwd-relative fallback below only works when the daemon
+diff --git a/paths/paths_unix.go b/paths/paths_unix.go
+index b1556b2..6e30dce 100644
+--- a/paths/paths_unix.go
++++ b/paths/paths_unix.go
+@@ -33,6 +33,9 @@ func statePath() string {
+ 		return "/Library/Tailscale/tailscaled.state"
+ 	case "aix":
+ 		return "/var/tailscale/tailscaled.state"
++	case "desktopos":
++		// What the Loader gives an opened bundle to keep its state in.
++		return "/User/State/tailscale/tailscaled.state"
+ 	default:
+ 		return ""
+ 	}

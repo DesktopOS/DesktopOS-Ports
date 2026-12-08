@@ -1,0 +1,88 @@
+# Tailscale
+
+This port builds [Tailscale 1.106.4](../external/tailscale), a mesh VPN client built on WireGuard and
+written in Go, as the `tailscale` bundle for aarch64 and x86_64, with the SDK's `desktop-go` and cgo
+(see [Go ports](../README.md#go-ports)). It connects to a tailnet with Tailscale's own network stack,
+its userspace networking mode. Programs reach other devices through a proxy `tailscaled` offers, not
+through ordinary sockets.
+
+## Building and installing
+
+```sh
+./ports.py build tailscale --arch all
+```
+
+stages `out/<arch>/tailscale`:
+
+```
+tailscale/tailscale                the daemon and the command
+tailscale/tailscaled               a link to it
+tailscale/Licenses/Tailscale.txt   upstream's LICENSE
+```
+
+It is one program, as upstream's `build_dist.sh --box` builds it: the command when it is run as
+`tailscale`, and the daemon otherwise.
+
+For a QEMU run, with the machine stopped, `./ports.py install tailscale` puts it in the production
+build's data volume as `/User/Apps/tailscale`.
+
+## Running it
+
+In a Terminal:
+
+```sh
+/User/Apps/tailscale/tailscaled --no-logs-no-support --socks5-server=localhost:1055 > /tmp/tailscaled.log 2>&1 &
+/User/Apps/tailscale/tailscale up
+curl --proxy socks5h://localhost:1055 http://<device>/
+```
+
+`tailscale up` prints the address of a page to sign in on. `--no-logs-no-support` tells the
+coordination server that this device sends Tailscale no logs. The code that sends them is not in the
+build either way.
+
+The daemon's socket is `/tmp/tailscaled.sock`, and `/tmp` and loopback belong to one
+[sandbox](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#reach), so the command
+and the proxy serve programs in the sandbox the daemon was started in. Its state, with the
+device's keys in the clear, is in `/User/State/tailscale`.
+
+## How it is ported
+
+- [patches](patches): `tailscaled` defaults to userspace networking, as on AIX and Solaris, and has
+  default paths for its state and its socket.
+- The patch in [modules](../modules) for `github.com/tailscale/wireguard-go` gives it the stand-in for
+  the error codes of a configuration socket, which Tailscale does not use.
+- `OMITTED` in [port.py](port.py) lists the optional features left out, with upstream's `ts_omit_` build
+  tags. They are log uploads, what is for other systems, updating itself, exit nodes, and everything
+  that serves other devices, such as the SSH server, Taildrop, `serve` and advertising routes.
+- `tailscaled` learns of the machine's addresses from Go's `net.Interfaces`, and of changes to them by
+  reading it again every 10 seconds.
+
+## What doesn't work
+
+- There is no tunnel device, so a program that does not use the proxy cannot reach the tailnet.
+- The system's resolver does not know the tailnet's names. The proxy does, which is why curl is
+  given `socks5h`, which leaves the lookup to the proxy.
+- Nothing starts the daemon with the system.
+
+## A tailnet to test on
+
+[testnet.py](testnet.py) boots a small Linux machine with a coordination server
+([Headscale](https://github.com/juanfont/headscale)), a relay and a Tailscale device named `peer`, on
+a network with nothing else on it. DesktopOS joins that network in place of QEMU's usual one, through
+which a guest reaches this computer's networks, including a tailnet this computer is on. Try the port
+there rather than on a real tailnet:
+
+```sh
+tailscale/testnet.py start
+../DesktopOS/tools/drive.py start aarch64 --no-build --private-network build/testnet/network
+```
+
+and in the guest:
+
+```sh
+/User/Apps/tailscale/tailscale up --login-server=http://control.test:8080 --auth-key=$(curl -s http://control.test/key)
+curl --proxy socks5h://localhost:1055 http://peer/
+```
+
+Its own description, at the top of the script, has the rest. It needs QEMU and an Apple silicon Mac,
+and builds with the Go in the OS checkout's toolchain.

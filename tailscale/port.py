@@ -1,0 +1,86 @@
+"""Tailscale: a mesh VPN client built on WireGuard, written in Go. See README.md."""
+
+UPSTREAM = "external/tailscale"
+BUNDLE = "tailscale"
+
+# Peers are on the local network and the internet, and other devices' packets arrive at a port it opens.
+USES = ["network:local", "network:internet"]
+
+# A daemon and a command for Terminal, which the launcher has no use for.
+APPLICATION = None
+
+VERSION = "1.106.4"
+
+# Upstream's optional features the port leaves out, each a ts_omit_<name> build tag (feature/featuretags).
+OMITTED = [
+    # Sending logs to Tailscale, and network flow logs, which go the same way.
+    "logtail",
+    "netlog",
+    # For other systems, clouds and appliances.
+    "androidbin",
+    "androiddns",
+    "aws",
+    "bird",
+    "cloud",
+    "dbus",
+    "desktop_sessions",
+    "flashappliance",
+    "iptables",
+    "kube",
+    "linkspeed",
+    "linuxdnsfight",
+    "listenrawdisco",
+    "networkmanager",
+    "resolved",
+    "sdnotify",
+    "synology",
+    "syslog",
+    "systray",
+    "tap",
+    "tpm",
+    "tundevstats",
+    # Serving other devices, rather than reaching them.
+    "acme",
+    "advertiseexitnode",
+    "advertiseroutes",
+    "appconnectors",
+    "conn25",
+    "drive",
+    "relayserver",
+    "serve",
+    "ssh",
+    "taildrop",
+    "wakeonlan",
+    "webclient",
+    # Telling apart who uses the daemon's socket: a peer's credentials are always the one user's here.
+    "unixsocketidentity",
+    # Telling the tailnet's administrator the machine's serial numbers, which nothing here reads.
+    "posture",
+    # Updating itself, and being configured by the tailnet's administrator.
+    "clientupdate",
+    "remoteconfig",
+    # Exit nodes.
+    "exitnodehealth",
+    "useexitnode",
+]
+
+
+def build(port):
+    # As upstream's build_dist.sh --box builds it: one program, which is the command when it is run as `tailscale` and
+    # the daemon otherwise, with the version in it.
+    revision = port.upstream_revision()[:9]
+    port.go(
+        {"tailscale": "./cmd/tailscaled"},
+        tags=["ts_include_cli", *(f"ts_omit_{feature}" for feature in OMITTED)],
+        ldflags=[
+            "-s",
+            "-w",
+            f"-X tailscale.com/version.longStamp={VERSION}-t{revision}",
+            f"-X tailscale.com/version.shortStamp={VERSION}",
+        ],
+    )
+    port.stage(
+        "tailscale",
+        links={"tailscaled": "tailscale"},
+        files={"Licenses/Tailscale.txt": port.source / "LICENSE"},
+    )

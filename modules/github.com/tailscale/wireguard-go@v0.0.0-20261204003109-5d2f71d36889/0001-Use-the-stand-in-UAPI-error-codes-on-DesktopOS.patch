@@ -1,0 +1,17 @@
+Subject: Use the stand-in UAPI error codes on DesktopOS
+
+The UAPI socket configures wireguard-go from another process, which nothing here does.
+---
+ ipc/uapi_fake.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/ipc/uapi_fake.go b/ipc/uapi_fake.go
+index a2e0f85..ea20227 100644
+--- a/ipc/uapi_fake.go
++++ b/ipc/uapi_fake.go
+@@ -1,4 +1,4 @@
+-//go:build wasm || plan9 || aix || solaris || illumos
++//go:build wasm || plan9 || aix || solaris || illumos || desktopos
+ 
+ /* SPDX-License-Identifier: MIT
+  *

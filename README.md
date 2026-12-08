@@ -22,6 +22,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [fzf](fzf/README.md) | `fzf` | [fzf](external/fzf) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
+| [tailscale](tailscale/README.md) | `tailscale` | [Tailscale](external/tailscale) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 
@@ -328,6 +329,7 @@ the `go.sum` upstream ships, and offline:
 | Module | Change |
 |---|---|
 | [github.com/mattn/go-isatty@v0.0.24](modules/github.com/mattn/go-isatty@v0.0.24) | A terminal is what answers `TIOCGWINSZ`, as on Linux |
+| [github.com/tailscale/wireguard-go@v0.0.0-20261204003109-5d2f71d36889](modules/github.com/tailscale/wireguard-go@v0.0.0-20261204003109-5d2f71d36889) | The stand-in for the configuration socket's error codes, as on Solaris |
 | [golang.org/x/term@v0.34.0](modules/golang.org/x/term@v0.34.0) | Terminal modes through `TCGETS` and `TCSETS`, as on Linux |
 
 ## gclient ports
