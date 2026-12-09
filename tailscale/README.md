@@ -19,6 +19,7 @@ stages `out/<arch>/tailscale`:
 ```
 tailscale/tailscale                the daemon and the command
 tailscale/tailscaled               a link to it
+tailscale/Icons.icons              its pictures on the bar, from icons.json
 tailscale/Licenses/Tailscale.txt   upstream's LICENSE
 ```
 
@@ -76,6 +77,24 @@ them for the daemon. `keys application-keys` lists them:
 The node key, which encrypts traffic between devices, is in the state file and in the daemon's memory. The
 agent's keys are in software, so the daemon does not offer the coordination server a hardware attestation key.
 
+### On the bar
+
+While the daemon runs, Tailscale's dots are on the bar, faint until it is connected. Its menu says
+whether it is connected, connects and disconnects, and has these, each opening a menu of its own:
+
+- **This Device**, with its first address beside it, whose menu copies its IPv4 and IPv6 addresses
+  and its MagicDNS name.
+- **Network Devices**, with how many are online: the person's own, then other people's by owner,
+  then tagged ones, each saying whether it is online and copying its addresses and name as This
+  Device does. It lists at most 100, so that the item stays within one message.
+- **Account**, the accounts signed in, which switches to another.
+
+Below them are **Use Tailscale DNS** and **Use Tailscale Subnets**, the settings `tailscale set
+--accept-dns` and `--accept-routes` change, the **Admin Console**, which opens the coordination server's
+admin page in the browser, and **VPN Settings**, the page in Settings. Signed out, the menu has **Sign
+In** in place of Connect, which opens that page too. The daemon reads all of this through `/dev/tailscale`,
+as the command does, after each change it reports, at most once a second.
+
 ### In a Terminal
 
 A daemon started in a Terminal, with the one in Settings turned off, reaches the tailnet only for itself
@@ -114,6 +133,9 @@ and the proxy serve programs in the sandbox the daemon was started in.
     not name, such as a deleted profile's.
   - `util/desktopkeys` is the key agent through cgo. `types/key` and `control/controlclient` have it make the
     machine key and the Tailnet Lock key.
+  - `util/desktopbar` is an [item on the bar](https://github.com/desktopos/DesktopOS/blob/master/library/bar/README.md#items-of-applications)
+    through cgo, published from a thread of its own, and put back on the bar when the Shell lets go of it.
+    `cmd/tailscaled` has the extension that builds Tailscale's menu.
 - Nothing keeps the daemon's own packets out of the tunnel, because the service does.
 - [patches](patches) leaves those files room with build tags, gives `tailscaled` default paths for its state
   and its socket, has it try a tunnel and then userspace networking, has one route cover the tailnet's

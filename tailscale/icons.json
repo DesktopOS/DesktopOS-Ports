@@ -1,0 +1,7 @@
+{
+  "colors": { "#000000": "text" },
+  "icons": {
+    "connected": { "source": "icons/connected.svg" },
+    "disconnected": { "source": "icons/disconnected.svg" }
+  }
+}

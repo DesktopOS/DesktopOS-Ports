@@ -7,7 +7,7 @@ BUNDLE = "tailscale"
 
 # Peers are on the local network and the internet, and other devices' packets arrive at a port it opens. The tailnet
 # is an interface of the machine's. The daemon listens on /dev/tailscale, where the command finds it. The key agent has
-# the secret its state is encrypted under, and two of its keys.
+# the secret its state is encrypted under, and two of its keys. The daemon puts its menu on the bar.
 USES = [
     "network:local",
     "network:internet",
@@ -15,6 +15,7 @@ USES = [
     "sockets:dev/tailscale",
     "keys:secret/state",
     "keys:own",
+    "windows:bar",
 ]
 
 # The daemon, which ends if it cannot have the tunnel rather than do without, and whose device sends Tailscale no logs.
