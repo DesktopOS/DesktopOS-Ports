@@ -1873,6 +1873,10 @@ def main() -> int:
     # Every compile through the SDK names this checkout's files relative to it, so a bundle names no directory of this
     # machine. See ../DesktopOS/library/sdk.md#file-names.
     os.environ["DESKTOP_SOURCE_ROOT"] = str(ROOT)
+    # Upstream scripts that ask git for their version, such as FFmpeg's, run in copies under build/ that have no
+    # repository of their own, and would otherwise be answered with this checkout's tag and commit.
+    ceilings = [str(ROOT / "build"), *filter(None, os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep))]
+    os.environ["GIT_CEILING_DIRECTORIES"] = os.pathsep.join(ceilings)
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
