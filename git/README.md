@@ -1,6 +1,6 @@
 # git
 
-This port builds [Git 2.56.0](../external/git), the command line, as the `git` bundle for
+This port builds [Git 2.56.1](../external/git), the command line, as the `git` bundle for
 aarch64 and x86_64, with upstream's own Meson build.
 
 ## Building and installing
