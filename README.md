@@ -199,6 +199,7 @@ port:
 | `GCLIENT`, `CHECKOUT` | For a gclient port | The gclient solution, or the port whose checkout this one builds from |
 | `BUNDLE` | Yes | The bundle's name |
 | `APPLICATION` | Yes | The bundle's [launcher entries](#launcher-entries), or `None` |
+| `NAME` | No | What the desktop calls the program where its first launcher entry's name is not that, or it has none: its manifest's [`application` name](https://github.com/desktopos/DesktopOS/blob/master/apps/shell/launcher.md#application-entries) |
 | `PATCHES` | No | Another port whose patches this one applies to the same upstream, for two ports that build it differently. `edit` and `save` refuse such a port and name the other |
 | `USES` | No | The services the program opens beyond the OS's baseline, out of those [a bundle may use](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#what-a-bundle-may-use). See [declared use](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#declared-use) |
 | `JIT` | No | True for a program that makes memory executable, as a JIT compiler does. See [executable memory](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#executable-memory) |

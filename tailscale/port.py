@@ -21,8 +21,10 @@ USES = [
 # The daemon, which ends if it cannot have the tunnel rather than do without, and whose device sends Tailscale no logs.
 TUNNEL = ["daemon", "--tun=tunnel", "--no-logs-no-support"]
 
-# A daemon and a command for Terminal, which the launcher has no use for.
+# A daemon and a command for Terminal, which the launcher has no use for. The desktop calls it by its name rather
+# than its program's, on the bar and on the VPN page.
 APPLICATION = None
+NAME = "Tailscale"
 
 VERSION = "1.106.4"
 

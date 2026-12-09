@@ -1337,13 +1337,21 @@ class Port:
     def application(self) -> dict | None:
         """The recipe's APPLICATION, the manifest's launcher entries, how many instances run and what it opens,
         checked for what the OS's parser would leave the bundle unlisted over and for icons the port's icons.json
-        does not hold. Every recipe declares it, as None for a program the launcher should not list, so a port is
-        not left out by omission."""
+        does not hold, with the recipe's NAME. Every recipe declares APPLICATION, as None for a program the
+        launcher should not list, so a port is not left out by omission."""
         if not hasattr(self.recipe, "APPLICATION"):
             fail(f"{self.name}/port.py declares no APPLICATION; see README.md#launcher-entries")
+        name = getattr(self.recipe, "NAME", None)
+        if name is not None and (
+            not isinstance(name, str)
+            or not name
+            or len(name.encode()) > 64
+            or any(ord(character) < 0x20 or ord(character) == 0x7F for character in name)
+        ):
+            fail(f"{self.name}: NAME is a name of at most 64 bytes, without control characters")
         application = self.recipe.APPLICATION
         if application is None:
-            return None
+            return {"name": name} if name else None
         launch = application.get("launch") if isinstance(application, dict) else None
         if not set(application) <= {"launch", "instances", "opens"} or not isinstance(launch, list) or not launch:
             fail(f"{self.name}: APPLICATION is {{'launch': [entries]}}, and may say 'instances' and 'opens'")
@@ -1371,7 +1379,7 @@ class Port:
             names.add(entry["name"])
             if "icon" in entry and entry["icon"] not in held:
                 fail(f"{self.name}: {entry['name']}'s icon {entry['icon']} is not in {self.name}/icons.json")
-        return application
+        return {"name": name, **application} if name else application
 
     def icons(self, output: Path) -> None:
         """Compiles the port's icons.json, in the format of the OS's icons/README.md, into the bundle's
