@@ -1,0 +1,244 @@
+Subject: Keep the device's keys in DesktopOS's key agent
+
+The machine key and the tailnet-lock key may be ones the key agent holds. The private key types then have the public
+half, and ask the agent to agree or sign. What uses such a key's bytes panics, since they are not the key. A device's
+new keys are made there, and the state file is encrypted under a secret the agent keeps. The rest is the port's own
+files, which the build adds to these.
+---
+ cmd/tailscaled/tailscaled.go     |  7 +++++++
+ control/controlbase/handshake.go |  3 +--
+ control/controlclient/direct.go  |  4 +++-
+ ipn/ipnlocal/local.go            |  4 +++-
+ types/key/machine.go             | 21 +++++++++++++++++++--
+ types/key/tl.go                  | 28 +++++++++++++++++++++++++---
+ 6 files changed, 58 insertions(+), 9 deletions(-)
+
+diff --git a/cmd/tailscaled/tailscaled.go b/cmd/tailscaled/tailscaled.go
+index c6fd808..0e6259d 100644
+--- a/cmd/tailscaled/tailscaled.go
++++ b/cmd/tailscaled/tailscaled.go
+@@ -416,6 +416,10 @@ func trySynologyMigration(p string) error {
+ 	return nil
+ }
+ 
++// hookStatePrefix is the prefix of the store that a state file is kept in, when
++// the platform has one to encrypt it.
++var hookStatePrefix feature.Hook[string]
++
+ func statePathOrDefault() string {
+ 	var path string
+ 	if args.statepath != "" {
+@@ -427,6 +431,9 @@ func statePathOrDefault() string {
+ 	if path != "" && !store.HasKnownProviderPrefix(path) && args.encryptState.v {
+ 		path = store.TPMPrefix + path
+ 	}
++	if prefix, ok := hookStatePrefix.GetOk(); ok && path != "" && !store.HasKnownProviderPrefix(path) {
++		path = prefix + path
++	}
+ 	return path
+ }
+ 
+diff --git a/control/controlbase/handshake.go b/control/controlbase/handshake.go
+index 919920c..437b40c 100644
+--- a/control/controlbase/handshake.go
++++ b/control/controlbase/handshake.go
+@@ -18,7 +18,6 @@
+ 	"go4.org/mem"
+ 	"golang.org/x/crypto/blake2s"
+ 	chp "golang.org/x/crypto/chacha20poly1305"
+-	"golang.org/x/crypto/curve25519"
+ 	"golang.org/x/crypto/hkdf"
+ 	"tailscale.com/types/key"
+ )
+@@ -368,7 +367,7 @@ func (s *symmetricState) MixHash(data []byte) {
+ // calculation.
+ func (s *symmetricState) MixDH(priv key.MachinePrivate, pub key.MachinePublic) (*singleUseCHP, error) {
+ 	s.checkFinished()
+-	keyData, err := curve25519.X25519(priv.UntypedBytes(), pub.UntypedBytes())
++	keyData, err := priv.X25519(pub)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("computing X25519: %w", err)
+ 	}
+diff --git a/control/controlclient/direct.go b/control/controlclient/direct.go
+index a6ef105..ea65a98 100644
+--- a/control/controlclient/direct.go
++++ b/control/controlclient/direct.go
+@@ -726,7 +726,9 @@ func (c *Direct) doLogin(ctx context.Context, opt loginOpt) (mustRegen bool, new
+ 		oldNodeKey = persist.OldPrivateNodeKey.Public()
+ 	}
+ 	if persist.NetworkLockKey.IsZero() {
+-		persist.NetworkLockKey = key.NewTLPrivate()
++		if persist.NetworkLockKey, err = c.newLockKey(); err != nil {
++			return false, "", nil, fmt.Errorf("making a tailnet-lock key: %w", err)
++		}
+ 	}
+ 
+ 	nlPub := persist.NetworkLockKey.Public()
+diff --git a/ipn/ipnlocal/local.go b/ipn/ipnlocal/local.go
+index cd994e4..92a19d0 100644
+--- a/ipn/ipnlocal/local.go
++++ b/ipn/ipnlocal/local.go
+@@ -4843,7 +4843,9 @@ func (b *LocalBackend) initMachineKeyLocked() (err error) {
+ 	// have a legacy machine key, use that. Otherwise generate a
+ 	// new one.
+ 	b.logf("generating new machine key")
+-	b.machinePrivKey = key.NewMachine()
++	if b.machinePrivKey, err = key.NewDeviceMachine(); err != nil {
++		return err
++	}
+ 
+ 	keyText, _ = b.machinePrivKey.MarshalText()
+ 	if err := ipn.WriteState(b.store, ipn.MachineKeyStateKey, keyText); err != nil {
+diff --git a/types/key/machine.go b/types/key/machine.go
+index c609b48..6b3604e 100644
+--- a/types/key/machine.go
++++ b/types/key/machine.go
+@@ -36,6 +36,10 @@
+ type MachinePrivate struct {
+ 	_ structs.Incomparable // == isn't constant-time
+ 	k [32]byte
++
++	// held is whether DesktopOS's key agent holds the key, and k is its
++	// public half.
++	held bool
+ }
+ 
+ // NewMachine creates and returns a new machine private key.
+@@ -53,7 +57,7 @@ func (k MachinePrivate) IsZero() bool {
+ 
+ // Equal reports whether k and other are the same key.
+ func (k MachinePrivate) Equal(other MachinePrivate) bool {
+-	return subtle.ConstantTimeCompare(k.k[:], other.k[:]) == 1
++	return k.held == other.held && subtle.ConstantTimeCompare(k.k[:], other.k[:]) == 1
+ }
+ 
+ // Public returns the MachinePublic for k.
+@@ -62,6 +66,9 @@ func (k MachinePrivate) Public() MachinePublic {
+ 	if k.IsZero() {
+ 		panic("can't take the public key of a zero MachinePrivate")
+ 	}
++	if k.held {
++		return MachinePublic{k: k.k}
++	}
+ 	var ret MachinePublic
+ 	curve25519.ScalarBaseMult(&ret.k, &k.k)
+ 	return ret
+@@ -69,6 +76,9 @@ func (k MachinePrivate) Public() MachinePublic {
+ 
+ // AppendText implements encoding.TextAppender.
+ func (k MachinePrivate) AppendText(b []byte) ([]byte, error) {
++	if k.held {
++		return appendHexKey(b, heldHexPrefix, k.k[:]), nil
++	}
+ 	return appendHexKey(b, machinePrivateHexPrefix, k.k[:]), nil
+ }
+ 
+@@ -78,7 +88,10 @@ func (k MachinePrivate) MarshalText() ([]byte, error) {
+ }
+ 
+ // MarshalText implements encoding.TextUnmarshaler.
+-func (k *MachinePrivate) UnmarshalText(b []byte) error {
++func (k *MachinePrivate) UnmarshalText(b []byte) (err error) {
++	if k.held, err = parseHeld(k.k[:], b); k.held {
++		return err
++	}
+ 	return parseHex(k.k[:], mem.B(b), mem.S(machinePrivateHexPrefix))
+ }
+ 
+@@ -92,6 +105,7 @@ func (k *MachinePrivate) UnmarshalText(b []byte) error {
+ // specific raw byte serialization, please use
+ // MarshalText/UnmarshalText.
+ func (k MachinePrivate) UntypedBytes() []byte {
++	k.mustHave()
+ 	return bytes.Clone(k.k[:])
+ }
+ 
+@@ -102,6 +116,7 @@ func (k MachinePrivate) UntypedBytes() []byte {
+ // The returned ciphertext is a 24-byte nonce concatenated with the
+ // box value.
+ func (k MachinePrivate) SealTo(p MachinePublic, cleartext []byte) (ciphertext []byte) {
++	k.mustHave()
+ 	if k.IsZero() || p.IsZero() {
+ 		panic("can't seal with zero keys")
+ 	}
+@@ -112,6 +127,7 @@ func (k MachinePrivate) SealTo(p MachinePublic, cleartext []byte) (ciphertext []
+ 
+ // SharedKey returns the precomputed Nacl box shared key between k and p.
+ func (k MachinePrivate) SharedKey(p MachinePublic) MachinePrecomputedSharedKey {
++	k.mustHave()
+ 	var shared MachinePrecomputedSharedKey
+ 	box.Precompute(&shared.k, &p.k, &k.k)
+ 	return shared
+@@ -156,6 +172,7 @@ func (k MachinePrecomputedSharedKey) Open(ciphertext []byte) (cleartext []byte,
+ // created by SealTo, and returns the inner cleartext if ciphertext is
+ // a valid box from p to k.
+ func (k MachinePrivate) OpenFrom(p MachinePublic, ciphertext []byte) (cleartext []byte, ok bool) {
++	k.mustHave()
+ 	if k.IsZero() || p.IsZero() {
+ 		panic("can't open with zero keys")
+ 	}
+diff --git a/types/key/tl.go b/types/key/tl.go
+index eae07d2..5c895f9 100644
+--- a/types/key/tl.go
++++ b/types/key/tl.go
+@@ -40,6 +40,10 @@
+ type TLPrivate struct {
+ 	_ structs.Incomparable // because == isn't constant-time
+ 	k [ed25519.PrivateKeySize]byte
++
++	// held is whether DesktopOS's key agent holds the key, and k has only
++	// its public half, in its usual place.
++	held bool
+ }
+ 
+ // Deprecated: use [TLPrivate] instead.
+@@ -71,12 +75,19 @@ func NewNLPrivate() TLPrivate {
+ }
+ 
+ // MarshalText implements encoding.TextUnmarshaler.
+-func (k *TLPrivate) UnmarshalText(b []byte) error {
++func (k *TLPrivate) UnmarshalText(b []byte) (err error) {
++	k.k = [ed25519.PrivateKeySize]byte{}
++	if k.held, err = parseHeld(k.public(), b); k.held {
++		return err
++	}
+ 	return parseHex(k.k[:], mem.B(b), mem.S(tlPrivateHexPrefix))
+ }
+ 
+ // AppendText implements encoding.TextAppender.
+ func (k TLPrivate) AppendText(b []byte) ([]byte, error) {
++	if k.held {
++		return appendHexKey(b, heldHexPrefix, k.public()), nil
++	}
+ 	return appendHexKey(b, tlPrivateHexPrefix, k.k[:]), nil
+ }
+ 
+@@ -114,15 +125,26 @@ func (k TLPrivate) KeyID() tkatype.KeyID {
+ 
+ // SignAUM implements tka.Signer.
+ func (k TLPrivate) SignAUM(sigHash tkatype.AUMSigHash) ([]tkatype.Signature, error) {
++	signature, err := k.sign(sigHash[:])
++	if err != nil {
++		return nil, err
++	}
+ 	return []tkatype.Signature{{
+ 		KeyID:     k.KeyID(),
+-		Signature: ed25519.Sign(ed25519.PrivateKey(k.k[:]), sigHash[:]),
++		Signature: signature,
+ 	}}, nil
+ }
+ 
+ // SignNKS signs the tka.NodeKeySignature identified by sigHash.
+ func (k TLPrivate) SignNKS(sigHash tkatype.NKSSigHash) ([]byte, error) {
+-	return ed25519.Sign(ed25519.PrivateKey(k.k[:]), sigHash[:]), nil
++	return k.sign(sigHash[:])
++}
++
++func (k TLPrivate) sign(data []byte) ([]byte, error) {
++	if k.held {
++		return k.signHeld(data)
++	}
++	return ed25519.Sign(ed25519.PrivateKey(k.k[:]), data), nil
+ }
+ 
+ // TLPublic is the public portion of a [TLPrivate].

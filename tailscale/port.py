@@ -6,8 +6,16 @@ UPSTREAM = "external/tailscale"
 BUNDLE = "tailscale"
 
 # Peers are on the local network and the internet, and other devices' packets arrive at a port it opens. The tailnet
-# is an interface of the machine's. The daemon listens on /dev/tailscale, where the command finds it.
-USES = ["network:local", "network:internet", "network:tunnel", "sockets:dev/tailscale"]
+# is an interface of the machine's. The daemon listens on /dev/tailscale, where the command finds it. The key agent has
+# the secret its state is encrypted under, and two of its keys.
+USES = [
+    "network:local",
+    "network:internet",
+    "network:tunnel",
+    "sockets:dev/tailscale",
+    "keys:secret/state",
+    "keys:own",
+]
 
 # The daemon, which ends if it cannot have the tunnel rather than do without, and whose device sends Tailscale no logs.
 TUNNEL = ["daemon", "--tun=tunnel", "--no-logs-no-support"]
@@ -43,8 +51,9 @@ OMITTED = [
     "syslog",
     "systray",
     "tap",
-    "tpm",
     "tundevstats",
+    # Telling the tailnet's administrator of a key in the machine's hardware. The key agent's are not in hardware.
+    "tpm",
     # Serving other devices, rather than reaching them.
     "acme",
     "advertiseexitnode",

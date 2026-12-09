@@ -58,17 +58,33 @@ logout` forgets.
 The daemon is started with `--no-logs-no-support`, which tells the coordination server that this device
 sends Tailscale no logs. The code that sends them is not in the build either way.
 
-Its state, with the device's keys in the clear, is in `/User/State/tailscale`. Only one daemon may use it
-at a time, and nothing checks that.
+Its state is in `/User/State/tailscale`, in a file encrypted under a
+[secret](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md#secrets) that the key agent
+keeps for the installed bundle. A state file that cannot be decrypted, or was never encrypted, is set aside
+as `tailscaled.state.unread`, and the device has to sign in again. Only one daemon may use the state at a
+time, and nothing checks that.
+
+Two of the device's private keys are not in it, or in the daemon's memory, because the agent
+[holds them](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md#application-keys) and uses
+them for the daemon. `keys application-keys` lists them:
+
+| Key | What it is for |
+|---|---|
+| `machine` | Identifies the device to the coordination server |
+| `tailnet-lock` | Signs other devices' keys, in a tailnet that uses Tailnet Lock and trusts this device to |
+
+The node key, which encrypts traffic between devices, is in the state file and in the daemon's memory. The
+agent's keys are in software, so the daemon does not offer the coordination server a hardware attestation key.
 
 ### In a Terminal
 
 A daemon started in a Terminal, with the one in Settings turned off, reaches the tailnet only for itself
 and what uses its proxy. It may not listen in `/dev`, so both it and the command are told of another
-socket:
+socket. The key agent keeps nothing for it, so it keeps no state: with `--state=mem:` its keys are in its
+memory alone, and each start signs in as a new device. Without that it says so and ends.
 
 ```sh
-/User/Apps/tailscale/tailscaled --no-logs-no-support --socket=/tmp/tailscaled.sock --socks5-server=localhost:1055 > /tmp/tailscaled.log 2>&1 &
+/User/Apps/tailscale/tailscaled --no-logs-no-support --state=mem: --socket=/tmp/tailscaled.sock --socks5-server=localhost:1055 > /tmp/tailscaled.log 2>&1 &
 /User/Apps/tailscale/tailscale --socket=/tmp/tailscaled.sock up
 curl --proxy socks5h://localhost:1055 http://<device>/
 ```
@@ -93,12 +109,17 @@ and the proxy serve programs in the sandbox the daemon was started in.
     program, and leaves out of what it prints the messages meant for `--verbose`. Its extension of the
     daemon starts signing in when the device has to, without waiting for `tailscale up`, and gives the
     service the page to do it on. After `tailscale up --auth-key` it leaves signing in again to the
-    command until the daemon restarts, since the daemon would use the same key with no one asking.
+    command until the daemon restarts, since the daemon would use the same key with no one asking. It also
+    has the encrypted state file, and as it opens that it has the key agent forget the keys the state does
+    not name, such as a deleted profile's.
+  - `util/desktopkeys` is the key agent through cgo. `types/key` and `control/controlclient` have it make the
+    machine key and the Tailnet Lock key.
 - Nothing keeps the daemon's own packets out of the tunnel, because the service does.
 - [patches](patches) leaves those files room with build tags, gives `tailscaled` default paths for its state
   and its socket, has it try a tunnel and then userspace networking, has one route cover the tailnet's
   IPv4 addresses, as on macOS, and has the daemon look names up through the system's resolver, which
-  asks the machine's own DNS servers for it.
+  asks the machine's own DNS servers for it. A second patch lets upstream's types for those two private keys
+  stand for one the key agent holds. They then have only the public half, and using one as bytes panics.
 - The patch in [modules](../modules) for `github.com/tailscale/wireguard-go` gives it the stand-in for
   the error codes of a configuration socket, which Tailscale does not use.
 - `OMITTED` in [port.py](port.py) lists the optional features left out, with upstream's `ts_omit_` build
