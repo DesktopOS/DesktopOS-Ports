@@ -6,6 +6,7 @@ package desktopnet
 #cgo CXXFLAGS: -std=c++23
 #cgo pkg-config: base-cpp capnp-network
 #include "desktopnet.h"
+#include <stdlib.h>
 */
 import "C"
 
@@ -14,7 +15,11 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"runtime"
+	"slices"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 
@@ -37,27 +42,51 @@ type Tunnel struct {
 	using  sync.RWMutex
 	tunnel *C.DesktopTunnel // nil once closed
 
-	mu    sync.Mutex
-	name  string
-	index int
+	// mu is also held while the network service is told of a change, so that
+	// the last told is the last made.
+	mu     sync.Mutex
+	name   string
+	index  int
+	addrs  []netip.Addr
+	routes []netip.Prefix
+	dns    DNS
 }
 
 var _ tun.Device = (*Tunnel)(nil)
+
+// DNS is what a tunnel says of names.
+type DNS struct {
+	// Servers are asked about the names in Domains, or about every name
+	// when there are no domains.
+	Servers []netip.Addr
+	Domains []string
+	// Search are the domains a name without a dot is looked up in.
+	Search []string
+}
+
+// opened is the program's tunnel, while it has one.
+var opened atomic.Pointer[Tunnel]
+
+// Opened returns the tunnel that [OpenTunnel] last opened, or nil when it has
+// opened none or the tunnel is closed. It is for what Tailscale gives no more
+// than the interface's name, which a tunnel lacks at first.
+func Opened() *Tunnel { return opened.Load() }
 
 // OpenTunnel opens a tunnel for packets of up to mtu bytes. The error is
 // [syscall.EACCES] when the program may not provide one, as nothing started
 // from a Terminal may.
 func OpenTunnel(mtu int) (*Tunnel, error) {
-	var opened *C.DesktopTunnel
-	if err := errorOf(C.desktopTunnelOpen(&opened)); err != nil {
+	var tunnel *C.DesktopTunnel
+	if err := errorOf(C.desktopTunnelOpen(&tunnel)); err != nil {
 		return nil, fmt.Errorf("opening a tunnel: %w", err)
 	}
 	t := &Tunnel{
 		mtu:    mtu,
 		events: make(chan tun.Event, 1),
-		tunnel: opened,
+		tunnel: tunnel,
 	}
 	t.events <- tun.EventUp
+	opened.Store(t)
 	return t, nil
 }
 
@@ -65,32 +94,74 @@ func OpenTunnel(mtu int) (*Tunnel, error) {
 // its routes, each of a family with an address. With no address the machine has
 // no interface for the tunnel.
 func (t *Tunnel) Configure(addrs []netip.Addr, routes []netip.Prefix) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.apply(addrs, routes, t.dns); err != nil {
+		return err
+	}
+	t.addrs, t.routes = slices.Clone(addrs), slices.Clone(routes)
+	return nil
+}
+
+// SetDNS replaces what the tunnel says of names, which counts while it has an
+// address.
+func (t *Tunnel) SetDNS(dns DNS) error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if err := t.apply(t.addrs, t.routes, dns); err != nil {
+		return err
+	}
+	t.dns = dns
+	return nil
+}
+
+// apply gives the network service a whole configuration, which is the only kind
+// it takes. t.mu is held.
+func (t *Tunnel) apply(addrs []netip.Addr, routes []netip.Prefix, dns DNS) error {
 	t.using.RLock()
 	defer t.using.RUnlock()
 	if t.tunnel == nil {
 		return os.ErrClosed
 	}
-
-	caddrs := make([]C.DesktopPrefix, 0, len(addrs))
-	for _, addr := range addrs {
-		caddrs = append(caddrs, prefixOf(netip.PrefixFrom(addr, addr.BitLen())))
+	if len(addrs) == 0 {
+		dns = DNS{}
 	}
-	croutes := make([]C.DesktopPrefix, 0, len(routes))
+
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	prefixes := func(list []C.DesktopPrefix) (*C.DesktopPrefix, C.size_t) {
+		if len(list) == 0 {
+			return nil, 0
+		}
+		pinner.Pin(&list[0])
+		return &list[0], C.size_t(len(list))
+	}
+	lines := func(list []string) *C.char {
+		var text strings.Builder
+		for _, each := range list {
+			text.WriteString(each + "\n")
+		}
+		return C.CString(text.String())
+	}
+
+	configuration := C.DesktopTunnelConfiguration{mtu: C.uint32_t(t.mtu)}
+	configuration.addresses, configuration.addressCount = prefixes(hosts(addrs))
+	configuration.dnsServers, configuration.dnsServerCount = prefixes(hosts(dns.Servers))
+	var croutes []C.DesktopPrefix
 	for _, route := range routes {
 		croutes = append(croutes, prefixOf(route))
 	}
+	configuration.routes, configuration.routeCount = prefixes(croutes)
+	configuration.dnsDomains = lines(dns.Domains)
+	defer C.free(unsafe.Pointer(configuration.dnsDomains))
+	configuration.searchDomains = lines(dns.Search)
+	defer C.free(unsafe.Pointer(configuration.searchDomains))
 
 	var name [C.kDesktopNameSize]C.char
 	var index C.uint32_t
-	if err := errorOf(C.desktopTunnelConfigure(t.tunnel, C.uint32_t(t.mtu),
-		unsafe.SliceData(caddrs), C.size_t(len(caddrs)),
-		unsafe.SliceData(croutes), C.size_t(len(croutes)),
-		&name[0], &index)); err != nil {
+	if err := errorOf(C.desktopTunnelConfigure(t.tunnel, &configuration, &name[0], &index)); err != nil {
 		return err
 	}
-
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	t.name, t.index = C.GoString(&name[0]), int(index)
 	return nil
 }
@@ -195,6 +266,7 @@ func (t *Tunnel) BatchSize() int { return batchSize }
 // that waits.
 func (t *Tunnel) Close() error {
 	t.closeOnce.Do(func() {
+		opened.CompareAndSwap(t, nil)
 		C.desktopTunnelClose(t.tunnel)
 		close(t.events)
 
@@ -211,6 +283,13 @@ func errorOf(code C.int) error {
 		return nil
 	}
 	return syscall.Errno(code)
+}
+
+func hosts(addrs []netip.Addr) (prefixes []C.DesktopPrefix) {
+	for _, addr := range addrs {
+		prefixes = append(prefixes, prefixOf(netip.PrefixFrom(addr, addr.BitLen())))
+	}
+	return prefixes
 }
 
 func prefixOf(prefix netip.Prefix) (p C.DesktopPrefix) {

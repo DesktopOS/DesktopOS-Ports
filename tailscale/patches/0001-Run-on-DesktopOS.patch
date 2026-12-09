@@ -1,18 +1,21 @@
 Subject: Run on DesktopOS
 
 tailscaled has a tunnel of the network service's where the system starts it, and its own network stack elsewhere. The
-tunnel device, the router and the network monitor are the port's own files, which the build adds to these. One route
-covers the tailnet's IPv4 addresses, as on macOS, since the service limits how many it has. Its state is where the
+tunnel device, the router, the DNS configurator and the network monitor are the port's own files, which the build adds
+to these. One route covers the tailnet's IPv4 addresses, as on macOS, since the service limits how many it has. What
+tailscaled looks up itself goes through the system's resolver, which keeps it out of the tunnel. Its state is where the
 Loader gives an installed bundle room for it, and its socket is in /tmp.
 ---
  cmd/tailscaled/tailscaled.go                 | 3 +++
  ipn/ipnlocal/local.go                        | 4 +++-
+ net/dns/manager_default.go                   | 2 +-
+ net/dnscache/dnscache.go                     | 6 ++++++
  net/netmon/interfaces_defaultrouteif_todo.go | 2 +-
  net/netmon/netmon_polling.go                 | 2 +-
  net/tstun/tun.go                             | 2 +-
  paths/paths.go                               | 5 +++++
  paths/paths_unix.go                          | 3 +++
- 7 files changed, 17 insertions(+), 4 deletions(-)
+ 9 files changed, 24 insertions(+), 5 deletions(-)
 
 diff --git a/cmd/tailscaled/tailscaled.go b/cmd/tailscaled/tailscaled.go
 index 2df7ed8..c6fd808 100644
@@ -43,6 +46,36 @@ index 014611a..cd994e4 100644
  		hasCGNATInterface, err := mon.HasCGNATInterface()
  		if err != nil {
  			logf("shouldUseOneCGNATRoute: Could not determine if any interfaces use CGNAT: %v", err)
+diff --git a/net/dns/manager_default.go b/net/dns/manager_default.go
+index b514a74..d3c3288 100644
+--- a/net/dns/manager_default.go
++++ b/net/dns/manager_default.go
+@@ -1,7 +1,7 @@
+ // Copyright (c) Tailscale Inc & contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+-//go:build (!linux || android) && !freebsd && !openbsd && !windows && !darwin && !illumos && !solaris && !plan9
++//go:build (!linux || android) && !freebsd && !openbsd && !windows && !darwin && !illumos && !solaris && !plan9 && !desktopos
+ 
+ package dns
+ 
+diff --git a/net/dnscache/dnscache.go b/net/dnscache/dnscache.go
+index 067c377..8fa34a4 100644
+--- a/net/dnscache/dnscache.go
++++ b/net/dnscache/dnscache.go
+@@ -108,6 +108,12 @@ func preferGoResolver() bool {
+ 		return false
+ 	}
+ 
++	// DesktopOS's resolver asks the machine's own DNS servers for a program
++	// with a tunnel. /etc/resolv.conf may name this program's.
++	if runtime.GOOS == "desktopos" {
++		return false
++	}
++
+ 	// Otherwise, the Go resolver is fine and slightly preferred
+ 	// since it's lighter, not using cgo calls & threads.
+ 	return true
 diff --git a/net/netmon/interfaces_defaultrouteif_todo.go b/net/netmon/interfaces_defaultrouteif_todo.go
 index 55d2841..1129a1e 100644
 --- a/net/netmon/interfaces_defaultrouteif_todo.go

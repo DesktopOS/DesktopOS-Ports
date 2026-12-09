@@ -90,7 +90,7 @@ echo "root:x:0:" > /etc/group
 
 dnsmasq --user=root --no-resolv --no-hosts --interface=eth0 --interface=lo --bind-dynamic \\
   --address=/control.test/192.168.77.1 --dhcp-range=192.168.77.50,192.168.77.99,12h \\
-  --dhcp-leasefile=/run/leases --log-facility=/run/dnsmasq.log --log-dhcp
+  --dhcp-leasefile=/run/leases --log-facility=/run/dnsmasq.log --log-dhcp --log-queries
 
 derper --hostname=192.168.77.1 --certmode=manual --certdir=/run/derper --a=:443 --http-port=-1 \\
   -c /run/derper.key > /run/derper.log 2>&1 &

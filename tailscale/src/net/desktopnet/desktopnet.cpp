@@ -46,6 +46,14 @@ network::Prefix prefixOf(const DesktopPrefix &prefix) {
   return result;
 }
 
+std::vector<std::string> linesOf(std::string_view text) {
+  std::vector<std::string> lines;
+  for (size_t end = 0; (end = text.find('\n')) != text.npos; text.remove_prefix(end + 1)) {
+    lines.emplace_back(text.substr(0, end));
+  }
+  return lines;
+}
+
 void setName(char (&destination)[kDesktopNameSize], std::string_view name) {
   auto length = std::min(name.size(), sizeof(destination) - 1);
   memcpy(destination, name.data(), length);
@@ -69,18 +77,22 @@ int desktopTunnelOpen(DesktopTunnel **tunnel) {
 void desktopTunnelClose(DesktopTunnel *tunnel) { tunnel->provider.close(); }
 void desktopTunnelFree(DesktopTunnel *tunnel) { delete tunnel; }
 
-int desktopTunnelConfigure(DesktopTunnel *tunnel, uint32_t mtu, const DesktopPrefix *addresses,
-                           size_t addressCount, const DesktopPrefix *routes, size_t routeCount,
+int desktopTunnelConfigure(DesktopTunnel *tunnel, const DesktopTunnelConfiguration *given,
                            char *name, uint32_t *index) {
   return guarded([&] {
     network::TunnelConfiguration configuration;
-    configuration.mtu = mtu;
-    for (size_t at = 0; at < addressCount; ++at) {
-      configuration.addresses.push_back(prefixOf(addresses[at]).address);
+    configuration.mtu = given->mtu;
+    for (size_t at = 0; at < given->addressCount; ++at) {
+      configuration.addresses.push_back(prefixOf(given->addresses[at]).address);
     }
-    for (size_t at = 0; at < routeCount; ++at) {
-      configuration.routes.push_back(prefixOf(routes[at]));
+    for (size_t at = 0; at < given->routeCount; ++at) {
+      configuration.routes.push_back(prefixOf(given->routes[at]));
     }
+    for (size_t at = 0; at < given->dnsServerCount; ++at) {
+      configuration.dnsServers.push_back(prefixOf(given->dnsServers[at]).address);
+    }
+    configuration.dnsDomains = linesOf(given->dnsDomains);
+    configuration.searchDomains = linesOf(given->searchDomains);
     if (auto error = tunnel->provider.configure(configuration)) {
       return error;
     }

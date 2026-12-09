@@ -41,6 +41,12 @@ settings set system.network.tunnels '["/User/Apps/tailscale/tailscale"]'
 The first time, the system asks whether it may route the computer's traffic. What the daemon prints goes
 to the system's log.
 
+Programs then reach the tailnet's devices by name, in full or by the first part alone. Other names are
+looked up as they are without Tailscale, unless the tailnet's DNS settings name global nameservers and
+say to use them in place of the device's own. Tailscale then answers every lookup. A program with its
+own resolver in place of the C library's finds the tailnet's names only in that second case; see
+[names in tunnels](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#names-in-tunnels).
+
 It has to be signed in before that, because the command cannot reach a daemon the system started (see
 [what doesn't work](#what-doesnt-work)). The two share their state, so sign in with a daemon
 started in a Terminal, and stop it before turning the provider on:
@@ -62,6 +68,9 @@ The daemon in a Terminal reaches the tailnet only for itself and what uses its p
 curl --proxy socks5h://localhost:1055 http://<device>/
 ```
 
+The system's resolver does not know the tailnet's names then. The proxy does, and `socks5h` leaves the
+lookup to it.
+
 Its socket is `/tmp/tailscaled.sock`, and `/tmp` and loopback belong to one
 [sandbox](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#reach), so the command
 and the proxy serve programs in the sandbox the daemon was started in. The state, with the device's keys
@@ -75,14 +84,17 @@ that.
     `TunnelProvider`, and the machine's default route.
   - `net/tstun` opens the tunnel, and `wgengine/router/osrouter` gives it its addresses and routes. The
     interface has no name until then, so the router tells the rest of Tailscale what it is called.
+  - `net/dns` gives the tunnel its DNS servers, which are Tailscale's own resolver at 100.100.100.100 and
+    its IPv6 address, and the domains they answer for.
   - `net/netmon` has the default route, the home router that port mapping asks, and changes to the
     machine's network, which the service reports as they happen.
   - `cmd/tailscaled` makes `tailscale daemon` the daemon, since a provider is started by the bundle's
     program, and leaves out of what it prints the messages meant for `--verbose`.
 - Nothing keeps the daemon's own packets out of the tunnel, because the service does.
 - [patches](patches) leaves those files room with build tags, gives `tailscaled` default paths for its state
-  and its socket, has it try a tunnel and then userspace networking, and has one route cover the tailnet's
-  IPv4 addresses, as on macOS.
+  and its socket, has it try a tunnel and then userspace networking, has one route cover the tailnet's
+  IPv4 addresses, as on macOS, and has the daemon look names up through the system's resolver, which
+  asks the machine's own DNS servers for it.
 - The patch in [modules](../modules) for `github.com/tailscale/wireguard-go` gives it the stand-in for
   the error codes of a configuration socket, which Tailscale does not use.
 - `OMITTED` in [port.py](port.py) lists the optional features left out, with upstream's `ts_omit_` build
@@ -92,8 +104,6 @@ that.
 ## What doesn't work
 
 - The command cannot reach a daemon the system started, whose `/tmp` is its own.
-- The system's resolver does not know the tailnet's names, so programs reach other devices by address. The
-  proxy does know them, which is why curl is given `socks5h`, which leaves the lookup to the proxy.
 
 ## A tailnet to test on
 
@@ -114,8 +124,9 @@ and in the guest, with a daemon started in the Terminal:
 /User/Apps/tailscale/tailscale up --login-server=http://control.test:8080 --auth-key=$(curl -s http://control.test/key)
 ```
 
-Once the provider is on, `curl http://<address>/` reaches the peer at the address that
-`tailscale/testnet.py run peer-address` prints.
+Once the provider is on, `curl http://peer/` reaches the peer, as does the address that
+`tailscale/testnet.py run peer-address` prints. `tailscale/testnet.py run 'cat /run/dnsmasq.log'` shows
+which names the network's ordinary DNS server was asked about.
 
 Its own description, at the top of the script, has the rest. It needs QEMU and an Apple silicon Mac,
 and builds with the Go in the OS checkout's toolchain.

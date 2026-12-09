@@ -19,6 +19,20 @@ typedef struct {
 
 enum { kDesktopNameSize = 64 };
 
+// What a tunnel is to be: desktop::network::TunnelConfiguration.
+typedef struct {
+  uint32_t mtu;
+  const DesktopPrefix *addresses;
+  size_t addressCount;
+  const DesktopPrefix *routes;
+  size_t routeCount;
+  const DesktopPrefix *dnsServers;
+  size_t dnsServerCount;
+  // Domains, each with a newline after it.
+  const char *dnsDomains;
+  const char *searchDomains;
+} DesktopTunnelConfiguration;
+
 // A tunnel: desktop::network::TunnelProvider in <network/tunnel.h>, which says what each call does.
 // One thread may receive while another sends and a third configures or closes. Nothing may be using
 // a tunnel that is freed.
@@ -30,8 +44,7 @@ void desktopTunnelFree(DesktopTunnel *tunnel);
 
 // `name` has room for kDesktopNameSize bytes. It is empty, and `index` zero, when the tunnel has no
 // addresses and so no interface.
-int desktopTunnelConfigure(DesktopTunnel *tunnel, uint32_t mtu, const DesktopPrefix *addresses,
-                           size_t addressCount, const DesktopPrefix *routes, size_t routeCount,
+int desktopTunnelConfigure(DesktopTunnel *tunnel, const DesktopTunnelConfiguration *configuration,
                            char *name, uint32_t *index);
 
 // ETIMEDOUT when there is no packet and `wait` is false.
