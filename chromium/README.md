@@ -20,11 +20,11 @@ desktop integration a browser expects;
 [next steps](#next-steps) is the plan for those. Its optional features are off, but for the
 patented codecs and the PDF viewer and printing to PDF.
 
-Chromium is 156.0.8078.88 (`chromium/src` at `8954d18543712dc11b97c3aca0a6e714aa2d7dcd`), an
+Chromium is 156.0.8078.149 (`chromium/src` at `9f3bdf990179fe1c34dbeb23fef51d8b854c6410`), an
 Extended Stable release, checked out as a [gclient port](../README.md#gclient-ports).
 The port follows the Extended Stable channel's milestones. Its
-[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/DEPS) pins the
-rest, V8 15.6.75.36 among them. Upstream links are to the pinned release.
+[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.149/DEPS) pins the
+rest, V8 15.6.75.103 among them. Upstream links are to the pinned release.
 
 ## Building and installing
 
@@ -157,7 +157,7 @@ a Unix and its C library gives Chromium what it expects:
 | Windows | A native Ozone platform, under desktop Aura ([how it is ported](#how-it-is-ported)) | Fuchsia's use of desktop Aura |
 | Fonts | The OS's font manager, through Skia alone | Fuchsia |
 | Crash capture | The OS's [crash reporter](https://github.com/desktopos/DesktopOS/blob/master/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
-| Sandbox | A [restricted launch](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.88/sandbox/policy/fuchsia/), which grants each child only the services it may use |
+| Sandbox | A [restricted launch](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.149/sandbox/policy/fuchsia/), which grants each child only the services it may use |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the compositor and Cap'n Proto services replace them.
@@ -755,7 +755,8 @@ its own, apart from these:
   `build/crubit` (`Port.crubit`), again whenever the SDK's Rust or Crubit changes. Crubit picks
   between rustc's API versions by the compiler's commit date, and a release reports the date it
   was released rather than the date its code is from, so one import is chosen by whether the trait
-  is there instead ([patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit)).
+  is there instead, as is one the SDK's rustc needs and Crubit's revision does not make
+  ([patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit)).
   The build finds it through `crubit_root`, which `ports.py` sets, and runs no rustfmt over its
   output, since the SDK has none (`0034`). Being outside the tree, its support library is named
   from the build directory in `__FILE__`, panics and debug data, as the tree's own files are,

@@ -493,10 +493,10 @@ index 0000000000..5f05094cbf
 +
 +}  // namespace content
 diff --git a/content/test/BUILD.gn b/content/test/BUILD.gn
-index cc0e7c2f7d..5ecf254074 100644
+index 097c6fcd3f..aef59f9a5e 100644
 --- a/content/test/BUILD.gn
 +++ b/content/test/BUILD.gn
-@@ -3218,7 +3218,8 @@ test("content_unittests") {
+@@ -3221,7 +3221,8 @@ test("content_unittests") {
      sources += [ "../services/isolated_xr_device/xr_sandbox_hook_linux_unittest.cc" ]
    }
  

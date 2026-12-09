@@ -22,7 +22,7 @@ index 0538b28741..fa3f664983 100644
  
    if (is_fuchsia) {
 diff --git a/net/BUILD.gn b/net/BUILD.gn
-index ba081007c6..e71ef4cdff 100644
+index 6ad8b9e419..bfd9e88bfe 100644
 --- a/net/BUILD.gn
 +++ b/net/BUILD.gn
 @@ -172,6 +172,26 @@ source_set("chrome_root_store_data") {

@@ -1,0 +1,24 @@
+Subject: Import ConstExt wherever rustc has it
+
+rustc's Const methods such as try_to_target_usize are now those of
+ConstExt, an extension trait in rustc_middle::ty::consts, which Rust
+1.100 has and the ty module does not re-export. Import it where it is
+there, as the RegionExt and RegionUtilitiesExt imports are.
+---
+ cc_bindings_from_rs/generate_bindings/format_type.rs | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/cc_bindings_from_rs/generate_bindings/format_type.rs b/cc_bindings_from_rs/generate_bindings/format_type.rs
+index f891a23..1154224 100644
+--- a/cc_bindings_from_rs/generate_bindings/format_type.rs
++++ b/cc_bindings_from_rs/generate_bindings/format_type.rs
+@@ -52,6 +52,9 @@ use rustc_middle::ty::RegionExt as _;
+ #[cfg_accessible(rustc_middle::ty::RegionUtilitiesExt)]
+ use rustc_middle::ty::RegionUtilitiesExt as _;
+ 
++#[cfg_accessible(rustc_middle::ty::consts::ConstExt)]
++use rustc_middle::ty::consts::ConstExt as _;
++
+ /// Returns true if `did` is the struct `::ctor::RvalueReference`.
+ fn is_rvalue_reference(db: &BindingsGenerator<'_>, did: DefId) -> bool {
+     matches_qualified_name(db, did, &["ctor", "RvalueReference"])

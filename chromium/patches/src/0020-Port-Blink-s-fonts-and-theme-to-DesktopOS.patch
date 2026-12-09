@@ -185,10 +185,10 @@ index 11f9a7e8fc..063d2578d9 100644
      // the descent part of the glyph may be truncated when displayed in a
      // 'overflow: hidden' container.  To avoid that, borrow 1 unit from the
 diff --git a/third_party/blink/renderer/platform/fonts/font_platform_data.cc b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
-index a1db0415e0..b7be887dea 100644
+index 0e169232a1..fd5f65adb4 100644
 --- a/third_party/blink/renderer/platform/fonts/font_platform_data.cc
 +++ b/third_party/blink/renderer/platform/fonts/font_platform_data.cc
-@@ -226,7 +226,8 @@ WebFontRenderStyle FontPlatformData::QuerySystemRenderStyle(
+@@ -229,7 +229,8 @@ WebFontRenderStyle FontPlatformData::QuerySystemRenderStyle(
      TextRenderingMode text_rendering) {
    WebFontRenderStyle result;
  
@@ -198,7 +198,7 @@ index a1db0415e0..b7be887dea 100644
    // If the font name is missing (i.e. probably a web font) or the sandbox is
    // disabled, use the system defaults.
    if (family.length() && Platform::Current()->GetSandboxSupport()) {
-@@ -251,7 +252,7 @@ WebFontRenderStyle FontPlatformData::QuerySystemRenderStyle(
+@@ -254,7 +255,7 @@ WebFontRenderStyle FontPlatformData::QuerySystemRenderStyle(
      result.hint_style = 0;
    }
  #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA) &&

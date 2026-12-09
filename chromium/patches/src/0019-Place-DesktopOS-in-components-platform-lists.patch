@@ -476,7 +476,7 @@ index b865f09a02..cb1d31c903 100644
  #error "unknown os"
  #endif
 diff --git a/components/variations/service/variations_service.cc b/components/variations/service/variations_service.cc
-index cb4ef4fb86..8aeea63329 100644
+index bf27a95ab1..9ab6de0772 100644
 --- a/components/variations/service/variations_service.cc
 +++ b/components/variations/service/variations_service.cc
 @@ -149,9 +149,10 @@ std::string GetPlatformString() {

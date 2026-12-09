@@ -865,7 +865,7 @@ index 378e1a6f0c..484020a2ac 100644
      RegisterWebUIControllerInterfaceBinder<
          history_sync_optin::mojom::PageHandlerFactory, HistorySyncOptinUI>(map);
 diff --git a/chrome/browser/chrome_content_browser_client.cc b/chrome/browser/chrome_content_browser_client.cc
-index aa8b16f467..d0744c4e84 100644
+index 212d29972c..76384bcda4 100644
 --- a/chrome/browser/chrome_content_browser_client.cc
 +++ b/chrome/browser/chrome_content_browser_client.cc
 @@ -655,12 +655,12 @@
@@ -901,7 +901,7 @@ index aa8b16f467..d0744c4e84 100644
  bool IsIsolatedWebAppUrl(const GURL& url) {
    return url.SchemeIs(webapps::kIsolatedAppScheme);
  }
-@@ -2936,7 +2936,8 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
+@@ -2950,7 +2950,8 @@ void ChromeContentBrowserClient::AppendExtraCommandLineSwitches(
                                      client_info->client_id);
    }
  #elif BUILDFLAG(IS_POSIX)
@@ -911,7 +911,7 @@ index aa8b16f467..d0744c4e84 100644
    pid_t pid;
    if (crash_reporter::GetHandlerSocket(nullptr, &pid)) {
      command_line->AppendSwitchASCII(
-@@ -5232,10 +5233,10 @@ void ChromeContentBrowserClient::GetAdditionalAllowedSchemesForFileSystem(
+@@ -5246,10 +5247,10 @@ void ChromeContentBrowserClient::GetAdditionalAllowedSchemesForFileSystem(
    additional_allowed_schemes->push_back(content::kChromeUIScheme);
    additional_allowed_schemes->push_back(content::kChromeUIUntrustedScheme);
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -924,7 +924,7 @@ index aa8b16f467..d0744c4e84 100644
    for (auto& extra_part : extra_parts_) {
      extra_part->GetAdditionalAllowedSchemesForFileSystem(
          additional_allowed_schemes);
-@@ -6304,7 +6305,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
+@@ -6318,7 +6319,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
    }
  #endif  // BUILDFLAG(IS_CHROMEOS)
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -933,7 +933,7 @@ index aa8b16f467..d0744c4e84 100644
    if (scheme == webapps::kIsolatedAppScheme) {
      if (content::AreIsolatedWebAppsEnabled(browser_context) &&
          !browser_context->ShutdownStarted()) {
-@@ -6316,7 +6317,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
+@@ -6330,7 +6331,7 @@ ChromeContentBrowserClient::CreateNonNetworkNavigationURLLoaderFactory(
      return {};
    }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
@@ -942,7 +942,7 @@ index aa8b16f467..d0744c4e84 100644
  #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE) || BUILDFLAG(IS_CHROMEOS) ||
          // !BUILDFLAG(IS_ANDROID)
  
-@@ -8225,7 +8226,7 @@ void ChromeContentBrowserClient::
+@@ -8251,7 +8252,7 @@ void ChromeContentBrowserClient::
      GrantAdditionalRequestPrivilegesToWorkerProcess(int child_id,
                                                      const GURL& script_url) {
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -951,7 +951,7 @@ index aa8b16f467..d0744c4e84 100644
    // IWA Service Workers need to be explicitly granted access to their origin
    // because isolated-app: isn't a web-safe scheme that can be accessed by
    // default.
-@@ -8234,7 +8235,7 @@ void ChromeContentBrowserClient::
+@@ -8260,7 +8261,7 @@ void ChromeContentBrowserClient::
          child_id, url::Origin::Create(script_url));
    }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
@@ -960,7 +960,7 @@ index aa8b16f467..d0744c4e84 100644
  
  #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
    if (base::FeatureList::IsEnabled(
-@@ -8750,7 +8751,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
+@@ -8776,7 +8777,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
    }
  
  #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
@@ -969,7 +969,7 @@ index aa8b16f467..d0744c4e84 100644
    if (navigation_handle.IsInPrimaryMainFrame() &&
        content::AreIsolatedWebAppsEnabled(browser_context) &&
        IsIsolatedWebAppUrl(url)) {
-@@ -8765,7 +8766,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
+@@ -8791,7 +8792,7 @@ ChromeContentBrowserClient::GetAlternativeErrorPageOverrideInfo(
      }
    }
  #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
@@ -1265,7 +1265,7 @@ index e29e307353..3053d1db35 100644
  #include "base/memory/raw_ptr.h"
  #include "base/scoped_observation.h"
 diff --git a/chrome/browser/extensions/BUILD.gn b/chrome/browser/extensions/BUILD.gn
-index bd3a172183..f5b08e22e7 100644
+index 5b07cf6c6d..612fc667bc 100644
 --- a/chrome/browser/extensions/BUILD.gn
 +++ b/chrome/browser/extensions/BUILD.gn
 @@ -1162,6 +1162,11 @@ source_set("extensions") {
@@ -1855,7 +1855,7 @@ index 0000000000..04ae0e0e60
 +  return false;
 +}
 diff --git a/chrome/browser/optimization_guide/BUILD.gn b/chrome/browser/optimization_guide/BUILD.gn
-index 4729e1faed..d8df549ea8 100644
+index cb158beb66..5cdeb2a726 100644
 --- a/chrome/browser/optimization_guide/BUILD.gn
 +++ b/chrome/browser/optimization_guide/BUILD.gn
 @@ -2,7 +2,8 @@
@@ -2813,7 +2813,7 @@ index 11ec8327b0..2f72f39b10 100644
        web_contents, frame_id, navigation_id);
  #endif
 diff --git a/chrome/browser/sync/BUILD.gn b/chrome/browser/sync/BUILD.gn
-index 28605d54c3..6d935e23ef 100644
+index e8ffc83bdb..cb4558c6df 100644
 --- a/chrome/browser/sync/BUILD.gn
 +++ b/chrome/browser/sync/BUILD.gn
 @@ -7,7 +7,8 @@ import("//components/spellcheck/spellcheck_build_features.gni")
@@ -3268,7 +3268,7 @@ index aae6797770..73a8cd2033 100644
  source_set("commerce") {
    sources = [
 diff --git a/chrome/browser/ui/content_settings/BUILD.gn b/chrome/browser/ui/content_settings/BUILD.gn
-index 938a6a3f6c..5f389a85fe 100644
+index 900ef2dd8a..4e20771a67 100644
 --- a/chrome/browser/ui/content_settings/BUILD.gn
 +++ b/chrome/browser/ui/content_settings/BUILD.gn
 @@ -2,7 +2,7 @@
@@ -4652,7 +4652,7 @@ index 6e1f856375..5397861cc5 100644
    // kIPHLensOverlayFeature:
    registry.RegisterFeature(std::move(
 diff --git a/chrome/browser/ui/views/web_apps/BUILD.gn b/chrome/browser/ui/views/web_apps/BUILD.gn
-index 007cd11800..76eee2f67a 100644
+index 95fa619a2f..10a81a1962 100644
 --- a/chrome/browser/ui/views/web_apps/BUILD.gn
 +++ b/chrome/browser/ui/views/web_apps/BUILD.gn
 @@ -62,7 +62,7 @@ source_set("web_apps") {
@@ -5026,10 +5026,10 @@ index 4af9036064..21372cb671 100644
    content::HostZoomMap* host_zoom_map =
        content::HostZoomMap::GetDefaultForBrowserContext(profile_);
 diff --git a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
-index f371744286..8963f1244b 100644
+index c6a4a9cbb9..7182f44499 100644
 --- a/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
 +++ b/chrome/browser/ui/webui/side_panel/read_anything/read_anything_untrusted_page_handler.cc
-@@ -287,10 +287,14 @@ bool IsPdfContents(content::WebContents* contents, bool has_pdf_observer) {
+@@ -291,10 +291,14 @@ bool IsPdfContents(content::WebContents* contents, bool has_pdf_observer) {
    if (!contents) {
      return false;
    }
@@ -5044,7 +5044,7 @@ index f371744286..8963f1244b 100644
  }
  
  // Returns the frame hosting the PDF's contents, or nullptr if `contents` is
-@@ -304,6 +308,7 @@ bool IsPdfContents(content::WebContents* contents, bool has_pdf_observer) {
+@@ -308,6 +312,7 @@ bool IsPdfContents(content::WebContents* contents, bool has_pdf_observer) {
  // frame is the child of the embedder host. This mirrors the resolution used by
  // printing (printing::GetRenderFrameHostToUse) and Mahi
  // (mahi::GetPDFRenderFrameHost).
@@ -5052,7 +5052,7 @@ index f371744286..8963f1244b 100644
  content::RenderFrameHost* FindPdfContentFrame(content::WebContents* contents) {
    content::RenderFrameHost* embedder_host =
        chrome_pdf::features::IsOopifPdfEnabled()
-@@ -312,6 +317,7 @@ content::RenderFrameHost* FindPdfContentFrame(content::WebContents* contents) {
+@@ -316,6 +321,7 @@ content::RenderFrameHost* FindPdfContentFrame(content::WebContents* contents) {
    return embedder_host ? pdf_frame_util::FindPdfChildFrame(embedder_host)
                         : nullptr;
  }
@@ -5060,7 +5060,7 @@ index f371744286..8963f1244b 100644
  
  // Returns whether `rfh` is a subframe of the primary page that the primary main
  // frame can already script, i.e. it is same-origin with it. Opaque main frame
-@@ -925,6 +931,7 @@ bool ReadAnythingUntrustedPageHandler::IsObservingTree(
+@@ -940,6 +946,7 @@ bool ReadAnythingUntrustedPageHandler::IsObservingTree(
             IsWhatsNewEmbeddedContentFrame(rfh, main_frame);
    }
  
@@ -5068,7 +5068,7 @@ index f371744286..8963f1244b 100644
    content::RenderFrameHost* pdf_rfh =
        chrome_pdf::features::IsOopifPdfEnabled()
            ? pdf_frame_util::FindFullPagePdfExtensionHost(contents)
-@@ -941,6 +948,9 @@ bool ReadAnythingUntrustedPageHandler::IsObservingTree(
+@@ -956,6 +963,9 @@ bool ReadAnythingUntrustedPageHandler::IsObservingTree(
    // host or the content frame succeed.
    return chrome_pdf::features::IsOopifPdfEnabled() &&
           rfh == pdf_frame_util::FindPdfChildFrame(pdf_rfh);

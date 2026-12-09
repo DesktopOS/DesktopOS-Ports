@@ -31,10 +31,10 @@ drag-link and drag-move.
  create mode 100644 ui/ozone/platform/desktopos/desktopos_drag.h
 
 diff --git a/content/browser/web_contents/web_contents_view_aura.cc b/content/browser/web_contents/web_contents_view_aura.cc
-index 9f402051a0..bfceb9962b 100644
+index 1a89c26b34..7889d3d689 100644
 --- a/content/browser/web_contents/web_contents_view_aura.cc
 +++ b/content/browser/web_contents/web_contents_view_aura.cc
-@@ -1807,6 +1807,20 @@ void WebContentsViewAura::PerformDropCallback(
+@@ -1812,6 +1812,20 @@ void WebContentsViewAura::PerformDropCallback(
      return;
    }
  

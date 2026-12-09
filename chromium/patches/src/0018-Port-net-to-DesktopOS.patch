@@ -31,7 +31,7 @@ Subject: Port net to DesktopOS
  create mode 100644 net/dns/dns_config_service_desktopos.h
 
 diff --git a/net/BUILD.gn b/net/BUILD.gn
-index e71ef4cdff..00d65c18cb 100644
+index bfd9e88bfe..77210b15c3 100644
 --- a/net/BUILD.gn
 +++ b/net/BUILD.gn
 @@ -1626,7 +1626,7 @@ component("net") {

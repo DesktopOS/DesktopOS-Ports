@@ -17,10 +17,10 @@ dropped, as they are for a prerendering page's new document.
  1 file changed, 11 insertions(+)
 
 diff --git a/content/browser/renderer_host/render_frame_host_impl.cc b/content/browser/renderer_host/render_frame_host_impl.cc
-index 410948963a..8f42434563 100644
+index 99c8c89bff..978764441c 100644
 --- a/content/browser/renderer_host/render_frame_host_impl.cc
 +++ b/content/browser/renderer_host/render_frame_host_impl.cc
-@@ -13944,6 +13944,17 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
+@@ -13959,6 +13959,17 @@ void RenderFrameHostImpl::CreateBrokerHolder() {
              base::Unretained(this)));
      broker_holder_->broker().ApplyMojoBinderPolicies(
          mojo_binder_policy_applier_.get());

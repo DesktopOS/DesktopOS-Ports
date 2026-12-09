@@ -45,10 +45,10 @@ index dfd4182a87..34ecfce844 100644
          "shared_image/dawn_ozone_image_representation.cc",
          "shared_image/dawn_ozone_image_representation.h",
 diff --git a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
-index 3ff097abae..44dc48664b 100644
+index 782a5182e0..35df7d13c2 100644
 --- a/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
 +++ b/gpu/command_buffer/service/shared_image/gl_texture_image_backing.cc
-@@ -424,10 +424,14 @@ std::unique_ptr<DawnImageRepresentation> GLTextureImageBacking::ProduceDawn(
+@@ -425,10 +425,14 @@ std::unique_ptr<DawnImageRepresentation> GLTextureImageBacking::ProduceDawn(
  
    // TODO (crbug.com/1434885) - Delete this code path if it's not used.
    // Otherwise optimize this path with a GPU copy.

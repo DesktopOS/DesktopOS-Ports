@@ -23,10 +23,10 @@ edge goes back or forward. A wheel's scrolling stays a MouseWheelEvent.
  3 files changed, 110 insertions(+), 7 deletions(-)
 
 diff --git a/content/common/features.cc b/content/common/features.cc
-index 27f7314ba2..a75932ebac 100644
+index f67f87ba83..b8fc8f19ad 100644
 --- a/content/common/features.cc
 +++ b/content/common/features.cc
-@@ -845,7 +845,8 @@ BASE_FEATURE(kStrictHighRankProcessLRU, base::FEATURE_ENABLED_BY_DEFAULT);
+@@ -853,7 +853,8 @@ BASE_FEATURE(kStrictHighRankProcessLRU, base::FEATURE_ENABLED_BY_DEFAULT);
  // is handled at a different level and not through the interpretation of scroll
  // events.
  BASE_FEATURE(kTouchpadOverscrollHistoryNavigation,

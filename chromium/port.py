@@ -3,11 +3,11 @@
 import subprocess
 from pathlib import Path
 
-# Chromium 156.0.8078.88, checked out with gclient.
+# Chromium 156.0.8078.149, checked out with gclient.
 GCLIENT = {
     "name": "src",
     "url": "https://chromium.googlesource.com/chromium/src.git",
-    "revision": "8954d18543712dc11b97c3aca0a6e714aa2d7dcd",
+    "revision": "9f3bdf990179fe1c34dbeb23fef51d8b854c6410",
     # What DEPS pins that is not fetched: toolchains the SDK's replace or that build only for Apple systems,
     # prebuilt Google programs, and benchmarks and their data.
     "exclude": [

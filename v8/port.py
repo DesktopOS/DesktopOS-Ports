@@ -1,6 +1,6 @@
 """V8's d8 shell, the first step of the Chromium port. See README.md."""
 
-# V8 at the revision Chromium 156.0.8078.88 pins, built from the chromium port's checkout, where its patches are.
+# V8 at the revision Chromium 156.0.8078.149 pins, built from the chromium port's checkout, where its patches are.
 CHECKOUT = "chromium"
 BUNDLE = "d8"
 
