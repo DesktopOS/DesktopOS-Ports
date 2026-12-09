@@ -47,6 +47,9 @@ void desktopTunnelFree(DesktopTunnel *tunnel);
 int desktopTunnelConfigure(DesktopTunnel *tunnel, const DesktopTunnelConfiguration *configuration,
                            char *name, uint32_t *index);
 
+// `url` is empty once no one has to sign in.
+int desktopTunnelSignIn(DesktopTunnel *tunnel, const char *url);
+
 // ETIMEDOUT when there is no packet and `wait` is false.
 int desktopTunnelReceive(DesktopTunnel *tunnel, uint8_t *packet, size_t capacity, bool wait,
                          size_t *length);

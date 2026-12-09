@@ -6,8 +6,8 @@ UPSTREAM = "external/tailscale"
 BUNDLE = "tailscale"
 
 # Peers are on the local network and the internet, and other devices' packets arrive at a port it opens. The tailnet
-# is an interface of the machine's.
-USES = ["network:local", "network:internet", "network:tunnel"]
+# is an interface of the machine's. The daemon listens on /dev/tailscale, where the command finds it.
+USES = ["network:local", "network:internet", "network:tunnel", "sockets:dev/tailscale"]
 
 # The daemon, which ends if it cannot have the tunnel rather than do without, and whose device sends Tailscale no logs.
 TUNNEL = ["daemon", "--tun=tunnel", "--no-logs-no-support"]

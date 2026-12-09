@@ -166,6 +166,19 @@ func (t *Tunnel) apply(addrs []netip.Addr, routes []netip.Prefix, dns DNS) error
 	return nil
 }
 
+// SignIn says at which page a person signs in to the tunnel's network, for
+// Settings to open, or with "" that no one has to.
+func (t *Tunnel) SignIn(page string) error {
+	t.using.RLock()
+	defer t.using.RUnlock()
+	if t.tunnel == nil {
+		return os.ErrClosed
+	}
+	cpage := C.CString(page)
+	defer C.free(unsafe.Pointer(cpage))
+	return errorOf(C.desktopTunnelSignIn(t.tunnel, cpage))
+}
+
 // Interface returns the name and index of the tunnel's interface, which are ""
 // and 0 while it has none.
 func (t *Tunnel) Interface() (name string, index int) {

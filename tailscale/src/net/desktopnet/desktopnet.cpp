@@ -102,6 +102,10 @@ int desktopTunnelConfigure(DesktopTunnel *tunnel, const DesktopTunnelConfigurati
   });
 }
 
+int desktopTunnelSignIn(DesktopTunnel *tunnel, const char *url) {
+  return guarded([&] { return tunnel->provider.signIn(url); });
+}
+
 int desktopTunnelReceive(DesktopTunnel *tunnel, uint8_t *packet, size_t capacity, bool wait,
                          size_t *length) {
   return guarded([&] {

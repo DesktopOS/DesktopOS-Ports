@@ -30,16 +30,11 @@ build's data volume as `/User/Apps/tailscale`.
 
 ## Running it
 
-The network service keeps Tailscale running as a
-[tunnel provider](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#providers) while
-the setting `system.network.tunnels` names its program. In a Terminal:
-
-```sh
-settings set system.network.tunnels '["/User/Apps/tailscale/tailscale"]'
-```
-
-The first time, the system asks whether it may route the computer's traffic. What the daemon prints goes
-to the system's log.
+Turn it on in Settings, on the VPN page. The network service then keeps it running as a
+[tunnel provider](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#providers). The
+first time, the system asks whether it may route the computer's traffic. Until the device is signed in,
+the page has a Sign In button, which opens Tailscale's page in the browser. What the daemon prints goes to
+the system's log.
 
 Programs then reach the tailnet's devices by name, in full or by the first part alone. Other names are
 looked up as they are without Tailscale, unless the tailnet's DNS settings name global nameservers and
@@ -47,35 +42,41 @@ say to use them in place of the device's own. Tailscale then answers every looku
 own resolver in place of the C library's finds the tailnet's names only in that second case; see
 [names in tunnels](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#names-in-tunnels).
 
-It has to be signed in before that, because the command cannot reach a daemon the system started (see
-[what doesn't work](#what-doesnt-work)). The two share their state, so sign in with a daemon
-started in a Terminal, and stop it before turning the provider on:
+While it is on, the command works from a Terminal:
 
 ```sh
-/User/Apps/tailscale/tailscaled --no-logs-no-support > /tmp/tailscaled.log 2>&1 &
-/User/Apps/tailscale/tailscale up
-kill %1
+/User/Apps/tailscale/tailscale status
 ```
 
-`tailscale up` prints the address of a page to sign in on. `--no-logs-no-support` tells the
-coordination server that this device sends Tailscale no logs, as the provider is started too. The
-code that sends them is not in the build either way.
+They meet at `/dev/tailscale`, a
+[socket](https://github.com/desktopos/DesktopOS/blob/master/services/local-sockets.md) only the
+installed bundle may listen on. Whoever may connect to it may also change Tailscale's settings. `tailscale
+down` disconnects and leaves the daemon running, and `tailscale up` connects again. `tailscale up
+--login-server=<address>` signs in to a coordination server other than Tailscale's, which `tailscale
+logout` forgets.
 
-The daemon in a Terminal reaches the tailnet only for itself and what uses its proxy:
+The daemon is started with `--no-logs-no-support`, which tells the coordination server that this device
+sends Tailscale no logs. The code that sends them is not in the build either way.
+
+Its state, with the device's keys in the clear, is in `/User/State/tailscale`. Only one daemon may use it
+at a time, and nothing checks that.
+
+### In a Terminal
+
+A daemon started in a Terminal, with the one in Settings turned off, reaches the tailnet only for itself
+and what uses its proxy. It may not listen in `/dev`, so both it and the command are told of another
+socket:
 
 ```sh
-/User/Apps/tailscale/tailscaled --no-logs-no-support --socks5-server=localhost:1055 > /tmp/tailscaled.log 2>&1 &
+/User/Apps/tailscale/tailscaled --no-logs-no-support --socket=/tmp/tailscaled.sock --socks5-server=localhost:1055 > /tmp/tailscaled.log 2>&1 &
+/User/Apps/tailscale/tailscale --socket=/tmp/tailscaled.sock up
 curl --proxy socks5h://localhost:1055 http://<device>/
 ```
 
 The system's resolver does not know the tailnet's names then. The proxy does, and `socks5h` leaves the
-lookup to it.
-
-Its socket is `/tmp/tailscaled.sock`, and `/tmp` and loopback belong to one
+lookup to it. `/tmp` and loopback belong to one
 [sandbox](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#reach), so the command
-and the proxy serve programs in the sandbox the daemon was started in. The state, with the device's keys
-in the clear, is in `/User/State/tailscale`. Only one daemon may use it at a time, and nothing checks
-that.
+and the proxy serve programs in the sandbox the daemon was started in.
 
 ## How it is ported
 
@@ -89,7 +90,10 @@ that.
   - `net/netmon` has the default route, the home router that port mapping asks, and changes to the
     machine's network, which the service reports as they happen.
   - `cmd/tailscaled` makes `tailscale daemon` the daemon, since a provider is started by the bundle's
-    program, and leaves out of what it prints the messages meant for `--verbose`.
+    program, and leaves out of what it prints the messages meant for `--verbose`. Its extension of the
+    daemon starts signing in when the device has to, without waiting for `tailscale up`, and gives the
+    service the page to do it on. After `tailscale up --auth-key` it leaves signing in again to the
+    command until the daemon restarts, since the daemon would use the same key with no one asking.
 - Nothing keeps the daemon's own packets out of the tunnel, because the service does.
 - [patches](patches) leaves those files room with build tags, gives `tailscaled` default paths for its state
   and its socket, has it try a tunnel and then userspace networking, has one route cover the tailnet's
@@ -100,10 +104,6 @@ that.
 - `OMITTED` in [port.py](port.py) lists the optional features left out, with upstream's `ts_omit_` build
   tags. They are log uploads, what is for other systems, updating itself, exit nodes, and everything
   that serves other devices, such as the SSH server, Taildrop, `serve` and advertising routes.
-
-## What doesn't work
-
-- The command cannot reach a daemon the system started, whose `/tmp` is its own.
 
 ## A tailnet to test on
 
@@ -118,15 +118,20 @@ tailscale/testnet.py start
 ../DesktopOS/tools/drive.py start aarch64 --no-build --private-network build/testnet/network
 ```
 
-and in the guest, with a daemon started in the Terminal:
+and in the guest, with Tailscale turned on in Settings:
 
 ```sh
 /User/Apps/tailscale/tailscale up --login-server=http://control.test:8080 --auth-key=$(curl -s http://control.test/key)
 ```
 
-Once the provider is on, `curl http://peer/` reaches the peer, as does the address that
+`curl http://peer/` then reaches the peer, as does the address that
 `tailscale/testnet.py run peer-address` prints. `tailscale/testnet.py run 'cat /run/dnsmasq.log'` shows
 which names the network's ordinary DNS server was asked about.
+
+To try the Sign In button, leave out `--auth-key`, and approve the device with the command that the page
+shows, through `tailscale/testnet.py run`. Headscale answers there only on port 8080. The daemon asks only
+port 443 within two minutes of its last connection to the server, so signing in again that soon fails.
+To start over, turn Tailscale off, remove `/User/State/tailscale` and turn it on again.
 
 Its own description, at the top of the script, has the rest. It needs QEMU and an Apple silicon Mac,
 and builds with the Go in the OS checkout's toolchain.

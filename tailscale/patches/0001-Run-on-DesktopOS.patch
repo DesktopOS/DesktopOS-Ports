@@ -4,7 +4,7 @@ tailscaled has a tunnel of the network service's where the system starts it, and
 tunnel device, the router, the DNS configurator and the network monitor are the port's own files, which the build adds
 to these. One route covers the tailnet's IPv4 addresses, as on macOS, since the service limits how many it has. What
 tailscaled looks up itself goes through the system's resolver, which keeps it out of the tunnel. Its state is where the
-Loader gives an installed bundle room for it, and its socket is in /tmp.
+Loader gives an installed bundle room for it, and its socket is the one a bundle may have in /dev.
 ---
  cmd/tailscaled/tailscaled.go                 | 3 +++
  ipn/ipnlocal/local.go                        | 4 +++-
@@ -116,7 +116,7 @@ index 3e2fbba..0651e33 100644
  // Package tstun creates a tuntap device, working around OS-specific quirks if
  // necessary.
 diff --git a/paths/paths.go b/paths/paths.go
-index 77605a1..26bd598 100644
+index 77605a1..5b30d7e 100644
 --- a/paths/paths.go
 +++ b/paths/paths.go
 @@ -62,6 +62,11 @@ func DefaultTailscaledSocket() string {
@@ -124,9 +124,9 @@ index 77605a1..26bd598 100644
  		return "/srv/tailscaled.sock"
  	}
 +	if runtime.GOOS == "desktopos" {
-+		// There is no /var. /tmp is the sandbox's own, so the CLI reaches
-+		// a tailscaled started in the same sandbox.
-+		return "/tmp/tailscaled.sock"
++		// The bundle's own socket, which only tailscaled as the system
++		// starts it may listen on. /tmp would be that tailscaled's own.
++		return "/dev/tailscale"
 +	}
  	if runtime.GOOS == "android" {
  		// Android (e.g. a userspace tailscaled under Termux) has no /var,
