@@ -204,6 +204,7 @@ port:
 | `JIT` | No | True for a program that makes memory executable, as a JIT compiler does. See [executable memory](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#executable-memory) |
 | `FILES` | No | The folders the program sees when the desktop opens it, beyond its own data directory, each `"read"` or `"write"`. See [opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs) |
 | `MEDIA` | No | For a [media extension](https://github.com/desktopos/DesktopOS/blob/master/library/media/extensions.md), the `reads` and `decodes` lists of its manifest's `media` section |
+| `TUNNEL` | No | For a [tunnel provider](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#providers), the arguments the system starts it with, a list that may be empty. `USES` then has `network:tunnel` |
 | `ARCHITECTURES` | No | The architectures the port is built for. The default is all of them, and `--arch all` and `--all` skip a port on the others |
 | `RELEASE` | No | False for a port no [release](#releases) holds, such as a test program |
 
@@ -246,8 +247,8 @@ The `port` passed to `build` provides:
   - Each library goes in `Libraries` under its soname. A library whose soname the SDK exports
     would replace the system's copy for the whole process, so staging refuses it unless `shadows`
     names it.
-  - `Manifest.json` is written when the recipe gives any of `USES`, `JIT`, `FILES`, `APPLICATION`
-    and `MEDIA`, and `Icons.icons` when the port has an `icons.json`.
+  - `Manifest.json` is written when the recipe gives any of `USES`, `JIT`, `FILES`, `APPLICATION`,
+    `MEDIA` and `TUNNEL`, and `Icons.icons` when the port has an `icons.json`.
   - `files` maps bundle-relative paths to source files, for data, license notices or other
     programs. They are copied with their modes.
   - `links` maps bundle-relative paths to symbolic link targets, each relative to the link and

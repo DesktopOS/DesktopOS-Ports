@@ -1235,11 +1235,11 @@ class Port:
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
         USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT),
         FILES, what it sees beyond its own data when the desktop opens it, its APPLICATION, its
-        launcher entries, and MEDIA, what it reads and decodes as a media extension, and Icons.icons
-        compiled from the port's icons.json. A
-        library whose soname the SDK exports would replace the system's copy in this bundle, so it is
-        refused unless `shadows` names it. `files` are copied in with their modes, and `links` are
-        symbolic links, each naming a target relative to the link that stays inside the bundle."""
+        launcher entries, MEDIA, what it reads and decodes as a media extension, and TUNNEL, what it is
+        started with as a tunnel provider, and Icons.icons compiled from the port's icons.json. A library
+        whose soname the SDK exports would replace the system's copy in this bundle, so it is refused
+        unless `shadows` names it. `files` are copied in with their modes, and `links` are symbolic links,
+        each naming a target relative to the link that stays inside the bundle."""
         staged = self.bundle.with_name(self.bundle.name + ".new")
         shutil.rmtree(staged, ignore_errors=True)
         staged.mkdir(parents=True)
@@ -1261,6 +1261,10 @@ class Port:
             if set(media) - {"reads", "decodes"}:
                 fail(f"{self.name}: MEDIA names lists of 'reads' and 'decodes'")
             manifest["media"] = {key: list(names) for key, names in media.items()}
+        if (tunnel := getattr(self.recipe, "TUNNEL", None)) is not None:
+            if "network:tunnel" not in manifest.get("uses", []):
+                fail(f"{self.name}: TUNNEL needs 'network:tunnel' in USES")
+            manifest["tunnel"] = {"arguments": list(tunnel)}
         if len(manifest) > 1:
             (staged / "Manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         if (self.directory / "icons.json").is_file():

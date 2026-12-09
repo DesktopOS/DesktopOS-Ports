@@ -19,7 +19,7 @@ and gets an address by DHCP. On that network:
     http://control.test/key     a reusable key that joins a node to the tailnet, for `tailscale up --auth-key`
 
 On the tailnet, http://peer/ is a page the peer serves only at its tailnet address, which `testnet.py run peer-address`
-prints.
+prints. Nothing reaches that address except through the tailnet.
 
 Nothing is kept: each start is a new tailnet with new keys. Alpine's packages are pinned by digest, and Headscale by
 commit; the peer and the relay are built from external/tailscale. All of it is for aarch64, as this computer is.
@@ -75,6 +75,14 @@ hostname peer
 ip link set lo up
 ip address add 192.168.77.1/24 dev eth0
 ip link set eth0 up
+# Linux answers for any of its addresses on every interface. Tailnet addresses are to be reached only through the
+# tailnet, so packets for them that arrive here are dropped, before the table of the machine's own addresses is read.
+for family in "-4 100.64.0.0/10" "-6 fd7a:115c:a1e0::/48"; do
+  set -- $family
+  ip $1 rule add iif eth0 to $2 pref 5 type blackhole
+  ip $1 rule add pref 10 lookup local
+  ip $1 rule del pref 0
+done
 echo "127.0.0.1 localhost" > /etc/hosts
 echo "nameserver 127.0.0.1" > /etc/resolv.conf
 echo "root:x:0:0::/root:/bin/sh" > /etc/passwd

@@ -1,0 +1,114 @@
+Subject: Run on DesktopOS
+
+tailscaled has a tunnel of the network service's where the system starts it, and its own network stack elsewhere. The
+tunnel device, the router and the network monitor are the port's own files, which the build adds to these. One route
+covers the tailnet's IPv4 addresses, as on macOS, since the service limits how many it has. Its state is where the
+Loader gives an installed bundle room for it, and its socket is in /tmp.
+---
+ cmd/tailscaled/tailscaled.go                 | 3 +++
+ ipn/ipnlocal/local.go                        | 4 +++-
+ net/netmon/interfaces_defaultrouteif_todo.go | 2 +-
+ net/netmon/netmon_polling.go                 | 2 +-
+ net/tstun/tun.go                             | 2 +-
+ paths/paths.go                               | 5 +++++
+ paths/paths_unix.go                          | 3 +++
+ 7 files changed, 17 insertions(+), 4 deletions(-)
+
+diff --git a/cmd/tailscaled/tailscaled.go b/cmd/tailscaled/tailscaled.go
+index 2df7ed8..c6fd808 100644
+--- a/cmd/tailscaled/tailscaled.go
++++ b/cmd/tailscaled/tailscaled.go
+@@ -84,6 +84,9 @@ func defaultTunName() string {
+ 		return "auto"
+ 	case "aix", "solaris", "illumos":
+ 		return "userspace-networking"
++	case "desktopos":
++		// Only a tailscaled the system starts may have a tunnel.
++		return "tunnel,userspace-networking"
+ 	case "linux":
+ 		if buildfeatures.HasSynology && buildfeatures.HasNetstack && distro.Get() == distro.Synology {
+ 			// Try TUN, but fall back to userspace networking if needed.
+diff --git a/ipn/ipnlocal/local.go b/ipn/ipnlocal/local.go
+index 014611a..cd994e4 100644
+--- a/ipn/ipnlocal/local.go
++++ b/ipn/ipnlocal/local.go
+@@ -6615,7 +6615,9 @@ func shouldUseOneCGNATRoute(logf logger.Logf, mon *netmon.Monitor, controlKnobs
+ 	//
+ 	// Only use fine-grained routes if another interfaces is also using the CGNAT
+ 	// IP range.
+-	if versionOS == "macOS" || versionOS == "android" {
++	//
++	// DesktopOS has room for 512 routes in all its tunnels.
++	if versionOS == "macOS" || versionOS == "android" || versionOS == "desktopos" {
+ 		hasCGNATInterface, err := mon.HasCGNATInterface()
+ 		if err != nil {
+ 			logf("shouldUseOneCGNATRoute: Could not determine if any interfaces use CGNAT: %v", err)
+diff --git a/net/netmon/interfaces_defaultrouteif_todo.go b/net/netmon/interfaces_defaultrouteif_todo.go
+index 55d2841..1129a1e 100644
+--- a/net/netmon/interfaces_defaultrouteif_todo.go
++++ b/net/netmon/interfaces_defaultrouteif_todo.go
+@@ -1,7 +1,7 @@
+ // Copyright (c) Tailscale Inc & contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+-//go:build !linux && !windows && !darwin && !freebsd && !android && !openbsd
++//go:build !linux && !windows && !darwin && !freebsd && !android && !openbsd && !desktopos
+ 
+ package netmon
+ 
+diff --git a/net/netmon/netmon_polling.go b/net/netmon/netmon_polling.go
+index bdeb430..19b5b99 100644
+--- a/net/netmon/netmon_polling.go
++++ b/net/netmon/netmon_polling.go
+@@ -1,7 +1,7 @@
+ // Copyright (c) Tailscale Inc & contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+-//go:build (!linux && !freebsd && !windows && !darwin) || android
++//go:build (!linux && !freebsd && !windows && !darwin && !desktopos) || android
+ 
+ package netmon
+ 
+diff --git a/net/tstun/tun.go b/net/tstun/tun.go
+index 3e2fbba..0651e33 100644
+--- a/net/tstun/tun.go
++++ b/net/tstun/tun.go
+@@ -1,7 +1,7 @@
+ // Copyright (c) Tailscale Inc & contributors
+ // SPDX-License-Identifier: BSD-3-Clause
+ 
+-//go:build !wasm && !tamago && !aix && !solaris && !illumos
++//go:build !wasm && !tamago && !aix && !solaris && !illumos && !desktopos
+ 
+ // Package tstun creates a tuntap device, working around OS-specific quirks if
+ // necessary.
+diff --git a/paths/paths.go b/paths/paths.go
+index 77605a1..26bd598 100644
+--- a/paths/paths.go
++++ b/paths/paths.go
+@@ -62,6 +62,11 @@ func DefaultTailscaledSocket() string {
+ 	if runtime.GOOS == "plan9" {
+ 		return "/srv/tailscaled.sock"
+ 	}
++	if runtime.GOOS == "desktopos" {
++		// There is no /var. /tmp is the sandbox's own, so the CLI reaches
++		// a tailscaled started in the same sandbox.
++		return "/tmp/tailscaled.sock"
++	}
+ 	if runtime.GOOS == "android" {
+ 		// Android (e.g. a userspace tailscaled under Termux) has no /var,
+ 		// and the cwd-relative fallback below only works when the daemon
+diff --git a/paths/paths_unix.go b/paths/paths_unix.go
+index b1556b2..6e30dce 100644
+--- a/paths/paths_unix.go
++++ b/paths/paths_unix.go
+@@ -33,6 +33,9 @@ func statePath() string {
+ 		return "/Library/Tailscale/tailscaled.state"
+ 	case "aix":
+ 		return "/var/tailscale/tailscaled.state"
++	case "desktopos":
++		// What the Loader gives an opened bundle to keep its state in.
++		return "/User/State/tailscale/tailscaled.state"
+ 	default:
+ 		return ""
+ 	}

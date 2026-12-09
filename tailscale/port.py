@@ -1,10 +1,16 @@
 """Tailscale: a mesh VPN client built on WireGuard, written in Go. See README.md."""
 
+import shutil
+
 UPSTREAM = "external/tailscale"
 BUNDLE = "tailscale"
 
-# Peers are on the local network and the internet, and other devices' packets arrive at a port it opens.
-USES = ["network:local", "network:internet"]
+# Peers are on the local network and the internet, and other devices' packets arrive at a port it opens. The tailnet
+# is an interface of the machine's.
+USES = ["network:local", "network:internet", "network:tunnel"]
+
+# The daemon, which ends if it cannot have the tunnel rather than do without, and whose device sends Tailscale no logs.
+TUNNEL = ["daemon", "--tun=tunnel", "--no-logs-no-support"]
 
 # A daemon and a command for Terminal, which the launcher has no use for.
 APPLICATION = None
@@ -66,6 +72,9 @@ OMITTED = [
 
 
 def build(port):
+    # DesktopOS's own files, each in the package it belongs to.
+    shutil.copytree(port.directory / "src", port.source, dirs_exist_ok=True)
+
     # As upstream's build_dist.sh --box builds it: one program, which is the command when it is run as `tailscale` and
     # the daemon otherwise, with the version in it.
     revision = port.upstream_revision()[:9]
