@@ -37,6 +37,11 @@ first time, the system asks whether it may route the computer's traffic. Until t
 the page has a Sign In button, which opens Tailscale's page in the browser. What the daemon prints goes to
 the system's log.
 
+The tailnet names the device after the computer's
+[host name](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#the-host-name), Host
+name on Settings' Network page, which the daemon reads as it starts. After changing it, turn Tailscale off
+and on again for the tailnet to hear it.
+
 Programs then reach the tailnet's devices by name, in full or by the first part alone. Other names are
 looked up as they are without Tailscale, unless the tailnet's DNS settings name global nameservers and
 say to use them in place of the device's own. Tailscale then answers every lookup. A program with its
