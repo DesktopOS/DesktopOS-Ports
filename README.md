@@ -21,6 +21,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [ffmpeg-media](ffmpeg-media/README.md) | `FFmpegMedia` | [FFmpeg](external/ffmpeg), as a media extension |
 | [fzf](fzf/README.md) | `fzf` | [fzf](external/fzf) |
 | [git](git/README.md) | `git` | [Git](external/git) |
+| [linux](linux/README.md) | `Linux` | [Linux](https://kernel.org), a release archive, and [Alpine Linux](https://alpinelinux.org)'s root file system |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [tailscale](tailscale/README.md) | `tailscale` | [Tailscale](external/tailscale) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
@@ -195,7 +196,9 @@ port:
 
 | Name | Required | Meaning |
 |---|---|---|
-| `UPSTREAM` | Yes, unless the port is a [gclient port](#gclient-ports) | The upstream's submodule path |
+| `UPSTREAM` | Yes, unless the port is a [gclient port](#gclient-ports) or names an `ARCHIVE` | The upstream's submodule path |
+| `ARCHIVE` | No | An upstream that is a release archive rather than a submodule: its `url` and `sha256`. It is downloaded once to `build/downloads` and unpacked; `edit` makes its work tree a repository of the archive's files |
+| `CASE_SENSITIVE` | No | True for an upstream with files whose names differ only in case. On a Mac its source, build and work tree are then on a case-sensitive disk image, `build/case-sensitive.sparseimage`, which `ports.py` makes and attaches at `/Volumes/DesktopOS-Ports` |
 | `GCLIENT`, `CHECKOUT` | For a gclient port | The gclient solution, or the port whose checkout this one builds from |
 | `BUNDLE` | Yes | The bundle's name |
 | `APPLICATION` | Yes | The bundle's [launcher entries](#launcher-entries), or `None` |
@@ -234,7 +237,10 @@ The `port` passed to `build` provides:
 - `port.go({name: package, ...}, tags=[...], ldflags=[...], cgo=True)` builds each Go program
   named, from the package path given relative to upstream's module, with the SDK's `desktop-go`
   in `build/<arch>/<port>`, and returns that directory. See [Go ports](#go-ports).
-- `port.upstream_revision()` is the upstream commit, for a build that records it.
+- `port.upstream_revision()` is the upstream commit, for a build that records it, or an
+  `ARCHIVE`'s SHA-256.
+- `port.download(url, sha256)` fetches a file the build needs besides its upstream to
+  `build/downloads`, once, and fails if its SHA-256 is not the one given.
 - `port.gn(targets, args={...}, labels=[...])` builds a gclient port's GN targets for DesktopOS
   and returns the build directory. See [gclient ports](#gclient-ports).
 - `port.stage_gn_tests(tests)` stages test programs a GN build linked as the bundle. The first is
@@ -244,7 +250,8 @@ The `port` passed to `build` provides:
   through wrappers, are left out.
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the
   bundle:
-  - `program`, a path in the build directory, is copied in under the bundle's name.
+  - `program`, a path in the build directory, is copied in under the bundle's name. It is `None`
+    for a bundle of files another program reads, which has no manifest.
   - Each library goes in `Libraries` under its soname. A library whose soname the SDK exports
     would replace the system's copy for the whole process, so staging refuses it unless `shadows`
     names it.

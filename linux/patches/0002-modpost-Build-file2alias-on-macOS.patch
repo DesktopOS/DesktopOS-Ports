@@ -1,0 +1,25 @@
+Subject: modpost: Build file2alias on macOS
+
+macOS's <unistd.h> defines uuid_t as an array of 16 bytes, which
+file2alias's own structure of the same name conflicts with. On macOS,
+file2alias's is given another name, which mod_devicetable.h then uses
+too.
+---
+ scripts/mod/file2alias.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/scripts/mod/file2alias.c b/scripts/mod/file2alias.c
+index 8d36c74..5dc7bd1 100644
+--- a/scripts/mod/file2alias.c
++++ b/scripts/mod/file2alias.c
+@@ -107,6 +107,10 @@ typedef struct {
+ 	__u8 b[16];
+ } guid_t;
+ 
++#ifdef __APPLE__
++/* macOS's headers define a uuid_t of their own. */
++#define uuid_t kbuild_uuid_t
++#endif
+ typedef struct {
+ 	__u8 b[16];
+ } uuid_t;

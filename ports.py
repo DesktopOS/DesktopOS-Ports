@@ -35,6 +35,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -72,6 +73,14 @@ CCACHE = ROOT / "build" / "ccache"
 CRUBIT_SOURCE = Path("third_party") / "rust-toolchain-intermediate" / "crubit"
 CRUBIT = ROOT / "build" / "crubit"
 
+# Files a recipe downloads, such as an upstream that is a release archive rather than a submodule (ARCHIVE), each
+# fetched once and checked against the SHA-256 the recipe names.
+DOWNLOADS = ROOT / "build" / "downloads"
+# Linux's source has files whose names differ only in case, which a volume that ignores case cannot hold. A recipe that
+# sets CASE_SENSITIVE keeps its source, build and work tree on this disk image, which ports.py makes and attaches
+# under /Volumes when it is needed.
+CASE_SENSITIVE_IMAGE = ROOT / "build" / "case-sensitive.sparseimage"
+
 
 def fail(message: str) -> None:
     raise SystemExit(f"ports: {message}")
@@ -107,6 +116,8 @@ def recipe(name: str) -> ModuleType:
 
 
 def upstream(name: str, module: ModuleType) -> Path:
+    if hasattr(module, "ARCHIVE"):
+        return unpacked_upstream(name, module)
     path = ROOT / module.UPSTREAM
     if not path.is_dir() or not any(path.iterdir()):
         fail(f"{module.UPSTREAM} is empty; run `git submodule update --init {module.UPSTREAM}`")
@@ -115,6 +126,63 @@ def upstream(name: str, module: ModuleType) -> Path:
 
 def pinned(path: Path) -> str:
     return run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def download(url: str, sha256: str) -> Path:
+    """build/downloads/<file>: `url`, fetched once and checked against `sha256`."""
+    DOWNLOADS.mkdir(parents=True, exist_ok=True)
+    path = DOWNLOADS / url.rsplit("/", 1)[1]
+    if path.is_file() and digest(path) == sha256:
+        return path
+    partial = path.with_name(path.name + ".partial")
+    run(["curl", "--fail", "--location", "--silent", "--show-error", "--output", partial, url])
+    if (found := digest(partial)) != sha256:
+        partial.unlink()
+        fail(f"{url} has the SHA-256 {found}, not the {sha256} its recipe names")
+    partial.rename(path)
+    return path
+
+
+def build_root(module: ModuleType) -> Path:
+    """Where a port's source copy and build go: build/, or for a recipe that sets CASE_SENSITIVE on a Mac, the
+    case-sensitive disk image, attached and first made if need be."""
+    if not getattr(module, "CASE_SENSITIVE", False) or sys.platform != "darwin":
+        return ROOT / "build"
+    if not CASE_SENSITIVE_IMAGE.exists():
+        CASE_SENSITIVE_IMAGE.parent.mkdir(parents=True, exist_ok=True)
+        # Sparse: it takes only the room its files do, up to the size.
+        create = ["hdiutil", "create", "-quiet", "-size", "200g", "-type", "SPARSE", "-fs", "Case-sensitive APFS"]
+        run([*create, "-volname", "DesktopOS-Ports", CASE_SENSITIVE_IMAGE])
+    attached = plistlib.loads(run(["hdiutil", "info", "-plist"], capture_output=True).stdout)
+    entities = None
+    for image in attached.get("images", []):
+        if Path(image.get("image-path", "")).resolve() == CASE_SENSITIVE_IMAGE.resolve():
+            entities = image.get("system-entities", [])
+    if entities is None:
+        attach = ["hdiutil", "attach", "-nobrowse", "-plist", CASE_SENSITIVE_IMAGE]
+        entities = plistlib.loads(run(attach, capture_output=True).stdout).get("system-entities", [])
+    for entity in entities:
+        if mount := entity.get("mount-point"):
+            return Path(mount)
+    fail(f"{CASE_SENSITIVE_IMAGE.relative_to(ROOT)} is attached but not mounted")
+
+
+def unpack(archive: Path, destination: Path) -> None:
+    """Unpacks a release archive whose entries are all under one directory into `destination`, without it."""
+    shutil.rmtree(destination, ignore_errors=True)
+    destination.mkdir(parents=True)
+    run(["tar", "-xf", archive, "-C", destination, "--strip-components", "1"])
+
+
+def unpacked_upstream(name: str, module: ModuleType) -> Path:
+    """<root>/upstream/<port>: the recipe's ARCHIVE as released, unpacked once for each archive."""
+    archive = download(module.ARCHIVE["url"], module.ARCHIVE["sha256"])
+    tree = build_root(module) / "upstream" / name
+    marker = tree.with_name(name + ".json")
+    if not tree.is_dir() or not marker.is_file() or marker.read_text() != module.ARCHIVE["sha256"]:
+        unpack(archive, tree)
+        marker.write_text(module.ARCHIVE["sha256"])
+    return tree
 
 
 def patches(name: str) -> list[Path]:
@@ -210,8 +278,16 @@ def sync(source: Path, destination: Path) -> None:
 
 
 def patched(name: str, module: ModuleType) -> Path:
-    """build/source/<port>: a copy of the upstream with the port's patches applied."""
-    copy = ROOT / "build" / "source" / name
+    """build/source/<port>: a copy of the upstream with the port's patches applied. An ARCHIVE port's copy is made
+    again only when its archive or its patches change, since comparing a tree the size of Linux's takes a while."""
+    copy = build_root(module) / "source" / name
+    marker = copy.with_name(name + ".json")
+    if hasattr(module, "ARCHIVE"):
+        found = patches(patch_owner(name, module))
+        identity = json.dumps({"archive": module.ARCHIVE["sha256"], "patches": [digest(path) for path in found]})
+        if copy.is_dir() and marker.is_file() and marker.read_text() == identity:
+            return copy
+        marker.unlink(missing_ok=True)
     fresh = copy.with_name(name + ".new")
     shutil.rmtree(fresh, ignore_errors=True)
     shutil.copytree(upstream(name, module), fresh, ignore=shutil.ignore_patterns(".git"), symlinks=True)
@@ -221,6 +297,8 @@ def patched(name: str, module: ModuleType) -> Path:
         run(["git", "apply", *found], cwd=fresh, env=environment)
     sync(fresh, copy)
     shutil.rmtree(fresh)
+    if hasattr(module, "ARCHIVE"):
+        marker.write_text(identity)
     return copy
 
 
@@ -688,7 +766,7 @@ class Port:
             self.build = self.source / "out" / f"{name}-{self.architecture}"
         else:
             self.source = patched(name, module)
-            self.build = ROOT / "build" / self.architecture / name
+            self.build = build_root(module) / self.architecture / name
 
     def cmake(self, source: Path, name: str, options: dict[str, str] | None = None) -> Path:
         """Builds an upstream CMake dependency with the SDK toolchain, beside the port's Meson build."""
@@ -951,8 +1029,15 @@ class Port:
         return directory
 
     def upstream_revision(self) -> str:
-        """The upstream commit the port builds, for a build that records it, as fzf's does."""
+        """The upstream commit the port builds, for a build that records it, as fzf's does, or an ARCHIVE port's
+        archive's SHA-256."""
+        if hasattr(self.recipe, "ARCHIVE"):
+            return self.recipe.ARCHIVE["sha256"]
         return pinned(upstream(self.name, self.recipe))
+
+    def download(self, url: str, sha256: str) -> Path:
+        """build/downloads/<file>: a file the build needs besides its upstream, fetched once and checked."""
+        return download(url, sha256)
 
     def gn(self, targets: list[str], args: dict[str, object] | None = None, labels: list[str] | None = None) -> Path:
         """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/<port>-<arch>, and returns
@@ -1225,13 +1310,14 @@ class Port:
 
     def stage(
         self,
-        program: str,
+        program: str | None,
         libraries: list[str] = (),
         shadows: list[str] = (),
         files: dict[str, Path] | None = None,
         links: dict[str, str] | None = None,
     ) -> None:
-        """Writes the bundle: `program`, a file in the build directory, named after the bundle, each of
+        """Writes the bundle: `program`, a file in the build directory, named after the bundle, or none for a bundle
+        that only holds files another program reads, each of
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
         USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT),
         FILES, what it sees beyond its own data when the desktop opens it, its APPLICATION, its
@@ -1243,12 +1329,13 @@ class Port:
         staged = self.bundle.with_name(self.bundle.name + ".new")
         shutil.rmtree(staged, ignore_errors=True)
         staged.mkdir(parents=True)
-        shutil.copyfile(self.build / program, staged / self.bundle.name)
-        (staged / self.bundle.name).chmod(0o755)
-
-        # Without one the program may open only the baseline and is not in the launcher, the same as
-        # declaring nothing.
-        manifest = {"program": self.bundle.name}
+        manifest = {}
+        if program:
+            shutil.copyfile(self.build / program, staged / self.bundle.name)
+            (staged / self.bundle.name).chmod(0o755)
+            # Without one the program may open only the baseline and is not in the launcher, the same as
+            # declaring nothing.
+            manifest["program"] = self.bundle.name
         if uses := list(getattr(self.recipe, "USES", [])):
             manifest["uses"] = uses
         if getattr(self.recipe, "JIT", False):
@@ -1265,7 +1352,7 @@ class Port:
             if "network:tunnel" not in manifest.get("uses", []):
                 fail(f"{self.name}: TUNNEL needs 'network:tunnel' in USES")
             manifest["tunnel"] = {"arguments": list(tunnel)}
-        if len(manifest) > 1:
+        if program and len(manifest) > 1:
             (staged / "Manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         if (self.directory / "icons.json").is_file():
             self.icons(staged / "Icons.icons")
@@ -1549,6 +1636,8 @@ def origin(name: str, module: ModuleType) -> dict[str, str]:
     """Where a port's upstream is published and the commit the port builds."""
     if solution := getattr(module, "GCLIENT", None):
         return {"url": solution["url"], "revision": solution["revision"]}
+    if archive := getattr(module, "ARCHIVE", None):
+        return {"url": archive["url"], "sha256": archive["sha256"]}
     path = upstream(name, module)
     url = git_output(ROOT, "config", "--file", ".gitmodules", f"submodule.{module.UPSTREAM}.url")
     return {"url": url, "revision": pinned(path)}
@@ -1730,7 +1819,15 @@ def release_notes(name: str, version: str, listed: list[dict], source: str) -> s
 
 
 def work(name: str) -> Path:
+    module = recipe(name)
+    if getattr(module, "CASE_SENSITIVE", False):
+        return build_root(module) / "work" / name
     return ROOT / "work" / name
+
+
+def shown(path: Path) -> Path:
+    """A path as ports.py prints it: relative to this checkout where it is inside it."""
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
 def edit(options: argparse.Namespace) -> None:
@@ -1745,13 +1842,33 @@ def edit(options: argparse.Namespace) -> None:
             fail(f"{name} applies {owner}'s patches; edit {owner}")
         tree = work(name)
         if tree.exists():
-            fail(f"{tree.relative_to(ROOT)} exists; save it, or delete it to start again")
+            fail(f"{shown(tree)} exists; save it, or delete it to start again")
         source = upstream(name, module)
-        run(["git", "clone", "--quiet", "--no-checkout", source, tree])
-        run(["git", "-C", tree, "checkout", "--quiet", "-b", "desktopos", pinned(source)])
+        if hasattr(module, "ARCHIVE"):
+            # A repository of the archive's files, with them as one commit tagged as the upstream.
+            shutil.copytree(source, tree, symlinks=True)
+            environment = dict(
+                os.environ,
+                GIT_AUTHOR_NAME=PATCH_AUTHOR[0],
+                GIT_AUTHOR_EMAIL=PATCH_AUTHOR[1],
+                GIT_AUTHOR_DATE=PATCH_DATE,
+                GIT_COMMITTER_NAME=PATCH_AUTHOR[0],
+                GIT_COMMITTER_EMAIL=PATCH_AUTHOR[1],
+                GIT_COMMITTER_DATE=PATCH_DATE,
+                GIT_CEILING_DIRECTORIES=str(tree.parent),
+            )
+            run(["git", "-C", tree, "init", "--quiet", "--initial-branch", "desktopos"], env=environment)
+            run(["git", "-C", tree, "add", "--all"], env=environment)
+            message = f"Upstream {module.ARCHIVE['url'].rsplit('/', 1)[1]}"
+            run(["git", "-C", tree, "commit", "--quiet", "--no-verify", "-m", message], env=environment)
+            run(["git", "-C", tree, "tag", GCLIENT_UPSTREAM], env=environment)
+        else:
+            run(["git", "clone", "--quiet", "--no-checkout", source, tree])
+            run(["git", "-C", tree, "checkout", "--quiet", "-b", "desktopos", pinned(source)])
         if found := patches(name):
             apply_patches(tree, found)
-        print(f"ports: {tree.relative_to(ROOT)} holds {module.UPSTREAM} with {len(found)} patch(es) as commits")
+        what = getattr(module, "UPSTREAM", None) or module.ARCHIVE["url"]
+        print(f"ports: {shown(tree)} holds {what} with {len(found)} patch(es) as commits")
 
 
 def save(options: argparse.Namespace) -> None:
@@ -1764,14 +1881,15 @@ def save(options: argparse.Namespace) -> None:
             fail(f"{name} applies {owner}'s patches; save {owner}")
         tree = work(name)
         if not tree.is_dir():
-            fail(f"{tree.relative_to(ROOT)} does not exist; `ports.py edit {name}` makes it")
+            fail(f"{shown(tree)} does not exist; `ports.py edit {name}` makes it")
         status = run(["git", "-C", tree, "status", "--porcelain"], capture_output=True, text=True).stdout
         if status.strip():
-            fail(f"{tree.relative_to(ROOT)} has uncommitted changes; commit them first")
+            fail(f"{shown(tree)} has uncommitted changes; commit them first")
         directory = ROOT / name / "patches"
         for old in patches(name):
             old.unlink()
-        count = write_patches(tree, pinned(upstream(name, module)), directory)
+        base = GCLIENT_UPSTREAM if hasattr(module, "ARCHIVE") else pinned(upstream(name, module))
+        count = write_patches(tree, base, directory)
         print(f"ports: wrote {count} patch(es) to {directory.relative_to(ROOT)}")
 
 

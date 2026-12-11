@@ -1,0 +1,24 @@
+Subject: x86: Build 64-bit kernels without objtool
+
+objtool reads and rewrites the kernel's objects with libelf, which macOS
+does not have. Without HAVE_OBJTOOL, static calls go through their
+trampolines rather than being patched inline, jump labels are not
+shortened, and the noinstr, uaccess and stack checks are skipped. The
+mitigations that need objtool are off in the DesktopOS guest's
+configuration.
+---
+ arch/x86/Kconfig | 1 -
+ 1 file changed, 1 deletion(-)
+
+diff --git a/arch/x86/Kconfig b/arch/x86/Kconfig
+index 657107f..3601820 100644
+--- a/arch/x86/Kconfig
++++ b/arch/x86/Kconfig
+@@ -274,7 +274,6 @@ config X86
+ 	select HAVE_NOINSTR_HACK		if HAVE_OBJTOOL
+ 	select HAVE_NMI
+ 	select HAVE_NOINSTR_VALIDATION		if HAVE_OBJTOOL
+-	select HAVE_OBJTOOL			if X86_64
+ 	select HAVE_OPTPROBES
+ 	select HAVE_PAGE_SIZE_4KB
+ 	select HAVE_PCSPKR_PLATFORM

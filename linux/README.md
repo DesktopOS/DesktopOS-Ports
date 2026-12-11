@@ -1,0 +1,62 @@
+# linux
+
+This port builds the Linux that DesktopOS runs in a virtual machine for the `linux` command
+([services/machines.md](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md)):
+a [Linux 7.3.8](https://kernel.org) kernel and a system image of
+[Alpine Linux 3.25](https://alpinelinux.org)'s root file system with the agent, as the `Linux`
+bundle for x86_64. It is not a program: the Machines service reads its files. No release holds it.
+
+## Building and installing
+
+Building the kernel on a Mac needs GNU make, GNU sed and erofs-utils:
+
+```sh
+brew install make gnu-sed erofs-utils
+./ports.py build linux --arch x86_64
+```
+
+stages `out/x86_64/Linux`:
+
+```
+Linux/Kernel                       the kernel, an ELF file whose entry the monitor jumps to
+Linux/System.img                   the system image, EROFS
+Linux/Licenses/Linux.txt           Linux's COPYING, with GPL-2.0.txt and Linux-syscall-note.txt
+Linux/Licenses/Alpine.txt          the image's Alpine packages and each one's license
+```
+
+Linux's source has files whose names differ only in case, so on a Mac its source, build and work
+tree are on a case-sensitive disk image (`CASE_SENSITIVE` in [the recipes](../README.md#recipes)).
+
+For a QEMU run, with the machine stopped, `./ports.py install linux --mode test --arch x86_64`
+puts it in the test media's data volume as `/User/Apps/Linux`, which the suite's `linux` test
+needs, and without `--mode` in the production build's.
+
+## How it is built
+
+- **The kernel** is built with the SDK's clang and lld, from `allnoconfig` and
+  [config/x86_64.config](config/x86_64.config): what the guest's machine has (virtio-mmio devices,
+  an I/O APIC, the x2APIC, KVM's paravirtual interface) and the system image's file systems, and
+  nothing else, with no modules and no initial RAM disk. A build stops when the configuration
+  lacks an option the fragment turns on, as when it depends on one left off. The bundle's `Kernel`
+  is `vmlinux` without its symbols.
+- **Programs for the build machine**, which the kernel's build runs, are compiled by Apple's clang
+  and linked by its linker. They include headers macOS lacks: musl's `<elf.h>`, downloaded,
+  [host](host)'s `<byteswap.h>` and `<endian.h>`, and Linux's own interface, installed from the
+  source for the build machine's processor.
+- [patches](patches): the x86 kernel is built without objtool, which needs libelf, which macOS
+  lacks. Static calls then go through their trampolines, and the checks objtool makes are skipped;
+  the mitigations that need it are off. modpost's `uuid_t` is renamed on macOS, whose headers
+  define one.
+- **The agent** ([agent](agent)) is a static Go program built with the SDK's Go toolchain for Linux,
+  with no cgo. It is the guest's first process, at `/usr/lib/desktop/agent`, and speaks
+  [the agent's protocol](https://github.com/desktopos/DesktopOS/blob/master/services/machines/agent.md).
+- **The system image** is Alpine's minirootfs as released, with the agent added, made into an EROFS
+  image with 4 KiB blocks, no compression and no file's end kept beside its inode, which Linux
+  needs to map its files in place. Every file is root's, and times and identity are fixed, so the
+  same files make the same image. It is padded to whole 2 MiB.
+
+## What doesn't work
+
+- The guest has no network.
+- Changes to the image's files are not kept: the image is read-only, and what changes is in memory.
+- aarch64 is not built: DesktopOS runs guests on x86_64 only.

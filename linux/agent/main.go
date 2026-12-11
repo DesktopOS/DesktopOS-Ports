@@ -1,0 +1,166 @@
+// The agent: the first process of a DesktopOS Linux guest. It prepares the system, tells the
+// monitor it is ready, and runs the commands the monitor asks for. See README.md.
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+)
+
+func logf(format string, arguments ...any) {
+	fmt.Fprintf(os.Stderr, "agent: "+format+"\n", arguments...)
+}
+
+// The file systems the read-only image needs to run programs, mounted in order.
+var mounts = []struct {
+	target, kind, options string
+	flags                 uintptr
+}{
+	{"/proc", "proc", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
+	{"/sys", "sysfs", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
+	{"/dev", "devtmpfs", "mode=0755", syscall.MS_NOSUID},
+	{"/dev/pts", "devpts", "mode=0620,ptmxmode=0666", syscall.MS_NOSUID | syscall.MS_NOEXEC},
+	{"/dev/shm", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
+	{"/run", "tmpfs", "mode=0755", syscall.MS_NOSUID | syscall.MS_NODEV},
+	{"/tmp", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
+	{"/var/tmp", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
+	{"/root", "tmpfs", "mode=0700", syscall.MS_NOSUID | syscall.MS_NODEV},
+}
+
+func prepare() {
+	for _, mount := range mounts {
+		os.MkdirAll(mount.target, 0o755)
+		err := syscall.Mount(mount.kind, mount.target, mount.kind, mount.flags, mount.options)
+		// The kernel mounts /dev itself.
+		if err != nil && err != syscall.EBUSY {
+			logf("mounting %s: %v", mount.target, err)
+		}
+	}
+	if err := syscall.Sethostname([]byte("linux")); err != nil {
+		logf("setting the host name: %v", err)
+	}
+}
+
+// Every process's exit is collected here, since the agent is the parent of orphans too. A command's
+// process is registered as it starts, under the same lock, so its status cannot be collected first.
+type reaper struct {
+	lock    sync.Mutex
+	waiting map[int]chan syscall.WaitStatus
+}
+
+var children = reaper{waiting: map[int]chan syscall.WaitStatus{}}
+
+// start runs `begin`, which starts a process, and returns its ID and a channel that receives its
+// status.
+func (r *reaper) start(begin func() (int, error)) (int, chan syscall.WaitStatus, error) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	pid, err := begin()
+	if err != nil {
+		return 0, nil, err
+	}
+	channel := make(chan syscall.WaitStatus, 1)
+	r.waiting[pid] = channel
+	return pid, channel, nil
+}
+
+// hangUp sends SIGHUP to the process group a started process leads, unless its status has been
+// collected: its ID may belong to another process by then.
+func (r *reaper) hangUp(pid int) {
+	r.lock.Lock()
+	defer r.lock.Unlock()
+	if _, found := r.waiting[pid]; found {
+		syscall.Kill(-pid, syscall.SIGHUP)
+	}
+}
+
+// collect takes every process that has ended, and drops orphans' statuses.
+func (r *reaper) collect() {
+	for {
+		var status syscall.WaitStatus
+		pid, err := syscall.Wait4(-1, &status, syscall.WNOHANG, nil)
+		if pid <= 0 || err != nil {
+			return
+		}
+		r.lock.Lock()
+		if channel, found := r.waiting[pid]; found {
+			delete(r.waiting, pid)
+			channel <- status
+		}
+		r.lock.Unlock()
+	}
+}
+
+// reap collects ended processes from now on.
+func reap() {
+	signals := make(chan os.Signal, 16)
+	signal.Notify(signals, syscall.SIGCHLD)
+	go func() {
+		for range signals {
+			children.collect()
+		}
+	}()
+}
+
+// control tells the monitor the agent is ready, and takes the time from it. The connection stays
+// open: the monitor sees the agent end when it closes.
+func control() {
+	connection, err := vsockConnect(controlPort)
+	if err != nil {
+		logf("connecting to the monitor: %v", err)
+		return
+	}
+	if err := writeMessage(connection, messageHello, u32Bytes(protocolVersion)); err != nil {
+		logf("telling the monitor: %v", err)
+		return
+	}
+	for {
+		received, err := readMessage(connection)
+		if err != nil {
+			logf("the monitor's connection ended: %v", err)
+			return
+		}
+		if received.kind == messageTime {
+			body := fields{bytes: received.payload}
+			now := syscall.NsecToTimeval(body.i64())
+			if body.failed {
+				continue
+			}
+			if err := syscall.Settimeofday(&now); err != nil {
+				logf("setting the time: %v", err)
+			}
+		}
+	}
+}
+
+func main() {
+	if os.Getpid() == 1 {
+		prepare()
+	}
+	reap()
+
+	listener, err := vsockListen(commandPort)
+	if err != nil {
+		logf("listening: %v", err)
+	} else {
+		go func() {
+			for {
+				connection, err := vsockAccept(listener)
+				if err != nil {
+					logf("accepting: %v", err)
+					time.Sleep(time.Second)
+					continue
+				}
+				go serve(connection)
+			}
+		}()
+	}
+	go control()
+
+	// The first process must never end: Linux stops when it does.
+	select {}
+}

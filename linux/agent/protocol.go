@@ -1,0 +1,134 @@
+package main
+
+import (
+	"encoding/binary"
+	"errors"
+	"io"
+)
+
+// The agent's side of the protocol it and the monitor speak over vsock. DesktopOS's
+// services/machines/agent.md is its description, and services/machines/agent.h the monitor's side.
+
+const (
+	// The host port the agent tells the monitor it is ready on, and the guest port it takes commands on.
+	controlPort = 1024
+	commandPort = 1024
+
+	protocolVersion = 1
+
+	// The most bytes a message carries: a message with its header fits in 64 KiB.
+	mostPayload = 64<<10 - 8
+)
+
+// Message types.
+const (
+	messageHello    = 1
+	messageTime     = 2
+	messageStart    = 3
+	messageInput    = 4
+	messageInputEnd = 5
+	messageResize   = 6
+	messageOutput   = 7
+	messageExit     = 8
+)
+
+// Start's flags.
+const startTerminal = 1
+
+// Exit's kinds.
+const (
+	exitCode   = 0
+	exitSignal = 1
+)
+
+var errMalformed = errors.New("malformed message")
+
+type message struct {
+	kind    uint32
+	payload []byte
+}
+
+func readMessage(reader io.Reader) (message, error) {
+	var header [8]byte
+	if _, err := io.ReadFull(reader, header[:]); err != nil {
+		return message{}, err
+	}
+	kind := binary.LittleEndian.Uint32(header[0:])
+	size := binary.LittleEndian.Uint32(header[4:])
+	if size > mostPayload {
+		return message{}, errMalformed
+	}
+	payload := make([]byte, size)
+	if _, err := io.ReadFull(reader, payload); err != nil {
+		return message{}, err
+	}
+	return message{kind, payload}, nil
+}
+
+func writeMessage(writer io.Writer, kind uint32, payload []byte) error {
+	buffer := make([]byte, 8+len(payload))
+	binary.LittleEndian.PutUint32(buffer[0:], kind)
+	binary.LittleEndian.PutUint32(buffer[4:], uint32(len(payload)))
+	copy(buffer[8:], payload)
+	_, err := writer.Write(buffer)
+	return err
+}
+
+// A reader of a message's fields, in order. The first field it cannot read makes it fail, and
+// every later read returns zero.
+type fields struct {
+	bytes  []byte
+	failed bool
+}
+
+func (f *fields) take(count int) []byte {
+	if f.failed || len(f.bytes) < count {
+		f.failed = true
+		return nil
+	}
+	taken := f.bytes[:count]
+	f.bytes = f.bytes[count:]
+	return taken
+}
+
+func (f *fields) u16() uint16 {
+	if taken := f.take(2); taken != nil {
+		return binary.LittleEndian.Uint16(taken)
+	}
+	return 0
+}
+
+func (f *fields) u32() uint32 {
+	if taken := f.take(4); taken != nil {
+		return binary.LittleEndian.Uint32(taken)
+	}
+	return 0
+}
+
+func (f *fields) i64() int64 {
+	if taken := f.take(8); taken != nil {
+		return int64(binary.LittleEndian.Uint64(taken))
+	}
+	return 0
+}
+
+func (f *fields) text() string {
+	return string(f.take(int(f.u32())))
+}
+
+func (f *fields) texts() []string {
+	count := f.u32()
+	if count > mostPayload/4 {
+		f.failed = true
+		return nil
+	}
+	found := make([]string, 0, count)
+	for i := uint32(0); i < count && !f.failed; i++ {
+		found = append(found, f.text())
+	}
+	return found
+}
+
+func u32Bytes(value uint32) []byte {
+	return binary.LittleEndian.AppendUint32(nil, value)
+}
