@@ -55,10 +55,15 @@ func vsockListen(port uint32) (int, error) {
 	return fd, nil
 }
 
-// vsockAccept waits for a connection to a listening socket.
-func vsockAccept(listener int) (*os.File, error) {
+// vsockAccept waits for a connection to a listening socket. One `polled` is a file the runtime waits on without
+// holding a thread.
+func vsockAccept(listener int, polled bool) (*os.File, error) {
+	flags := uintptr(syscall.SOCK_CLOEXEC)
+	if polled {
+		flags |= syscall.SOCK_NONBLOCK
+	}
 	for {
-		fd, _, errno := syscall.Syscall6(syscall.SYS_ACCEPT4, uintptr(listener), 0, 0, syscall.SOCK_CLOEXEC, 0, 0)
+		fd, _, errno := syscall.Syscall6(syscall.SYS_ACCEPT4, uintptr(listener), 0, 0, flags, 0, 0)
 		if errno == syscall.EINTR {
 			continue
 		}

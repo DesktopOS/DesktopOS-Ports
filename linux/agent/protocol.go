@@ -10,13 +10,15 @@ import (
 // services/machines/agent.md is its description, and services/machines/agent.h the monitor's side.
 
 const (
-	// The host port the agent tells the monitor it is ready on, the guest port it takes commands on, and the host
-	// port it relays each connection elsewhere to.
+	// The host port the agent tells the monitor it is ready on, the guest port it takes commands on, the host port it
+	// relays each connection elsewhere to, and the guest port the monitor passes each connection to a server in Linux
+	// to.
 	controlPort = 1024
 	commandPort = 1024
 	relayPort   = 1025
+	forwardPort = 1025
 
-	protocolVersion = 5
+	protocolVersion = 6
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -45,6 +47,8 @@ const (
 	messageConnect         = 19
 	messageConnected       = 20
 	messageDatagram        = 21
+	messageListening       = 22
+	messageForward         = 23
 )
 
 // Resolved's and ResolvedAddress's statuses.

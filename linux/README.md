@@ -60,7 +60,10 @@ needs, and without `--mode` in the production build's.
   relays Linux's connections to the host ([the
   network](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#the-network)): it
   routes every address to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
-  that gives it each connection and datagram for an address outside loopback's.
+  that gives it each connection and datagram for an address outside loopback's. While commands run,
+  it reads `/proc/net/tcp` and `tcp6` each second for the ports Linux's servers listen on, which the
+  host then listens on, and connects the host's connections to them
+  ([listening.go](agent/listening.go)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
@@ -76,6 +79,7 @@ needs, and without `--mode` in the production build's.
 
 ## What doesn't work
 
-- Only TCP and UDP reach the network, through the host, and nothing in Linux can be connected to.
+- Only TCP and UDP reach the network, through the host, and only TCP servers in Linux can be
+  connected to, from the host's loopback.
 - Changes to the image's files are not kept: the image is read-only, and what changes is in memory.
   What Linux keeps is on its disk, which holds `/home`.

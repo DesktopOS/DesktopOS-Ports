@@ -113,8 +113,8 @@ func reap() {
 }
 
 // control tells the monitor the agent is ready, takes the time from it whenever it is sent, and what Linux may reach
-// and the user's name once, reclaims memory and lists processes when asked, and carries the questions names.go asks.
-// The connection stays open: the monitor sees the agent end when it closes.
+// and the user's name once, reclaims memory and lists processes when asked, and carries the questions names.go asks
+// and the ports listening.go finds. The connection stays open: the monitor sees the agent end when it closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
 	if err != nil {
@@ -128,11 +128,13 @@ func control() {
 
 	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
 	var writing sync.Mutex
-	connectLookups(func(kind uint32, payload []byte) error {
+	send := func(kind uint32, payload []byte) error {
 		writing.Lock()
 		defer writing.Unlock()
 		return writeMessage(connection, kind, payload)
-	})
+	}
+	connectLookups(send)
+	go watchListening(send)
 	reclaims := make(chan uint64, 16)
 	go func() {
 		for most := range reclaims {
@@ -204,16 +206,21 @@ func main() {
 	} else {
 		go func() {
 			for {
-				connection, err := vsockAccept(listener)
+				connection, err := vsockAccept(listener, false)
 				if err != nil {
 					logf("accepting: %v", err)
 					time.Sleep(time.Second)
 					continue
 				}
-				go serve(connection)
+				go func() {
+					commandStarted()
+					defer commandEnded()
+					serve(connection)
+				}()
 			}
 		}()
 	}
+	go serveForwards()
 	go control()
 
 	// The first process must never end: Linux stops when it does.

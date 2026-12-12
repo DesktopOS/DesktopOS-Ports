@@ -176,6 +176,12 @@ func relayStream(guest *net.TCPConn) {
 		guest.Close()
 		return
 	}
+	relay(guest, host)
+}
+
+// relay passes bytes both ways between a TCP connection in Linux and a vsock connection to the host until both ends
+// have ended, each end of one ending the same of the other. Either failing resets the TCP connection and closes both.
+func relay(guest *net.TCPConn, host *os.File) {
 	var once sync.Once
 	reset := func() {
 		once.Do(func() {
@@ -192,7 +198,7 @@ func relayStream(guest *net.TCPConn) {
 		}
 		sent <- err
 	}()
-	_, err = io.Copy(guest, host)
+	_, err := io.Copy(guest, host)
 	if err == nil {
 		guest.CloseWrite()
 	} else {
