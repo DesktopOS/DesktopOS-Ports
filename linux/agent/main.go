@@ -108,8 +108,8 @@ func reap() {
 }
 
 // control tells the monitor the agent is ready, takes the time from it whenever it is sent, and
-// reclaims memory when asked. The connection stays open: the monitor sees the agent end when it
-// closes.
+// reclaims memory and lists processes when asked. The connection stays open: the monitor sees the
+// agent end when it closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
 	if err != nil {
@@ -156,6 +156,14 @@ func control() {
 			most := body.u64()
 			if !body.failed {
 				reclaims <- most
+			}
+		case messageProcesses:
+			list := processList()
+			writing.Lock()
+			err := writeMessage(connection, messageProcessList, list)
+			writing.Unlock()
+			if err != nil {
+				logf("telling the monitor: %v", err)
 			}
 		}
 	}

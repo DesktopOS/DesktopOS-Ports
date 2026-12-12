@@ -14,7 +14,7 @@ const (
 	controlPort = 1024
 	commandPort = 1024
 
-	protocolVersion = 2
+	protocolVersion = 3
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -22,16 +22,18 @@ const (
 
 // Message types.
 const (
-	messageHello     = 1
-	messageTime      = 2
-	messageStart     = 3
-	messageInput     = 4
-	messageInputEnd  = 5
-	messageResize    = 6
-	messageOutput    = 7
-	messageExit      = 8
-	messageReclaim   = 9
-	messageReclaimed = 10
+	messageHello       = 1
+	messageTime        = 2
+	messageStart       = 3
+	messageInput       = 4
+	messageInputEnd    = 5
+	messageResize      = 6
+	messageOutput      = 7
+	messageExit        = 8
+	messageReclaim     = 9
+	messageReclaimed   = 10
+	messageProcesses   = 11
+	messageProcessList = 12
 )
 
 // Start's flags.
