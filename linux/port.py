@@ -16,8 +16,7 @@ ARCHIVE = {
 CASE_SENSITIVE = True
 BUNDLE = "Linux"
 
-# The kernel's hypervisor runs guests on x86_64 only.
-ARCHITECTURES = ("x86_64",)
+ARCHITECTURES = ("x86_64", "aarch64")
 
 # Not an application: the Machines service reads it.
 APPLICATION = None
@@ -31,6 +30,10 @@ ALPINE = {
         "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-minirootfs-3.25.0-x86_64.tar.gz",
         "sha256": "2ca566adec81d9e0002c2a50366c3a139236bfc9b5763165fd02809613bab568",
     },
+    "aarch64": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/aarch64/alpine-minirootfs-3.25.0-aarch64.tar.gz",
+        "sha256": "d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672",
+    },
 }
 
 # musl's <elf.h>, which the kernel's programs for the build machine include and macOS lacks.
@@ -42,8 +45,10 @@ MUSL = {
 # Where the agent is in the image, which the monitor names as the first program.
 AGENT = "usr/lib/desktop/agent"
 
-# The kernel's names for the architectures.
+# The kernel's names for the architectures, and what the monitor starts: on x86_64 the ELF file, without its
+# symbols, and on aarch64 the image the arm64 boot protocol loads.
 KERNEL_ARCHITECTURE = {"x86_64": "x86_64", "aarch64": "arm64"}
+KERNEL_TARGET = {"x86_64": "vmlinux", "aarch64": "Image"}
 GOARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 
 # virtio-pmem maps the image in blocks of this size.
@@ -121,10 +126,14 @@ def build_kernel(port):
         if missing := unset_options(fragment, output / ".config"):
             raise SystemExit(f"linux: the configuration lacks {', '.join(missing)}; check what they depend on")
         stamp.write_text(identity)
-    make(port, environment, [*arguments, f"-j{os.cpu_count() or 1}", "vmlinux"])
+    target = KERNEL_TARGET[port.architecture]
+    make(port, environment, [*arguments, f"-j{os.cpu_count() or 1}", target])
 
     kernel = port.build / "Kernel"
-    subprocess.run([toolchain / "llvm-objcopy", "--strip-all", output / "vmlinux", kernel], check=True)
+    if target == "vmlinux":
+        subprocess.run([toolchain / "llvm-objcopy", "--strip-all", output / "vmlinux", kernel], check=True)
+    else:
+        shutil.copyfile(output / "arch" / "arm64" / "boot" / target, kernel)
     return kernel
 
 
