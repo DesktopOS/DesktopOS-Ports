@@ -7,12 +7,14 @@ is not used yet. Native pixmaps carry their planes as file descriptors
 with a modifier, as on Linux, though DesktopOS's have no modifier.
 Native key codes are USB codes, since the Ozone platform maps the
 compositor's key names straight to DomCodes, and gfx animations take the
-generic path.
+generic path. A wheel's tick is 120, as on Windows and Linux, which is
+how the compositor counts a detent.
 ---
  ui/base/BUILD.gn                              |  4 +-
  ui/base/clipboard/clipboard_constants.h       | 10 +--
  .../os_exchange_data_provider_factory.cc      |  5 +-
  ui/base/idle/BUILD.gn                         |  3 +-
+ ui/events/event.cc                            |  3 +-
  ui/events/keycodes/dom/keycode_converter.cc   |  4 +-
  ui/gfx/animation/animation.cc                 |  6 +-
  .../mojom/native_handle_types_mojom_traits.cc |  4 +-
@@ -21,7 +23,7 @@ generic path.
  ui/menus/BUILD.gn                             |  2 +-
  ui/shell_dialogs/BUILD.gn                     |  4 ++
  .../select_file_dialog_desktopos.cc           | 71 +++++++++++++++++++
- 12 files changed, 114 insertions(+), 23 deletions(-)
+ 13 files changed, 116 insertions(+), 24 deletions(-)
  create mode 100644 ui/shell_dialogs/select_file_dialog_desktopos.cc
 
 diff --git a/ui/base/BUILD.gn b/ui/base/BUILD.gn
@@ -115,6 +117,20 @@ index ad99568afe..8c55398ec5 100644
      sources += [ "idle_linux.cc" ]
      deps += [ "//ui/display" ]
      if (use_dbus) {
+diff --git a/ui/events/event.cc b/ui/events/event.cc
+index 20b5f8b72d..6faa6d5470 100644
+--- a/ui/events/event.cc
++++ b/ui/events/event.cc
+@@ -664,7 +664,8 @@ std::unique_ptr<Event> MouseWheelEvent::Clone() const {
+   return std::make_unique<MouseWheelEvent>(*this);
+ }
+ 
+-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX)
++#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_LINUX) || \
++    BUILDFLAG(IS_DESKTOPOS)
+ // This value matches Windows, Fuchsia WHEEL_DELTA, and (roughly) Firefox on
+ // Linux.
+ // static
 diff --git a/ui/events/keycodes/dom/keycode_converter.cc b/ui/events/keycodes/dom/keycode_converter.cc
 index c69dd14536..e41bb3e0dd 100644
 --- a/ui/events/keycodes/dom/keycode_converter.cc

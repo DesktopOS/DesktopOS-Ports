@@ -383,9 +383,9 @@ Linux where it is a Unix:
   sends as editing requests rather than keys, arrive as Control with the key, which is what
   Chromium copies, cuts and pastes on, as Control with the key itself does. Pointer buttons, motion
   and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
-  which go back and forward as they come up. A wheel's detent scrolls 120 DIPs. Two fingers'
-  scrolling on a touchpad or a touchscreen, which the compositor reports in the
-  [phases of its gesture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#scrolling), becomes scroll events
+  which go back and forward as they come up. A wheel's detent is one of Chromium's wheel ticks, as
+  on Windows and Linux, and scrolls 120 DIPs. Two fingers' scrolling on a touchpad or a
+  touchscreen, which the compositor reports in the [phases of its gesture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#scrolling), becomes scroll events
   with the phases Windows gives a precision touchpad's, with the momentum the compositor computes
   and no scroll end before it, as Windows sends none when momentum follows. It moves content 40 DIPs
   a detent, as the native toolkit does, so on a touchscreen content stays under the fingers; a
