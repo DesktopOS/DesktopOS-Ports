@@ -18,7 +18,7 @@ const (
 	relayPort   = 1025
 	forwardPort = 1025
 
-	protocolVersion = 6
+	protocolVersion = 7
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -65,8 +65,17 @@ const (
 	protocolUDP = 17
 )
 
+// Network's flags.
+const (
+	reachLocal    = 1
+	reachInternet = 2
+)
+
 // Start's flags.
-const startTerminal = 1
+const (
+	startTerminal = 1
+	startInstall  = 2
+)
 
 // Exit's kinds.
 const (

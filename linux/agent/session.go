@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -13,16 +14,13 @@ import (
 	"unsafe"
 )
 
-// What a command is given unless the host names it.
-func baseEnvironment(user account) []string {
-	return []string{
-		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-		"HOME=" + user.home,
-		"USER=" + user.name,
-		"LOGNAME=" + user.name,
-		"SHELL=/bin/sh",
-		"LANG=C.UTF-8",
-	}
+// What a command is given: defaults, then what its environment's image names, then the user's, then what the host
+// names.
+func commandEnvironment(user account, shell string, image, given []string) []string {
+	environment := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
+	environment = append(environment, image...)
+	environment = append(environment, "HOME="+user.home, "USER="+user.name, "LOGNAME="+user.name, "SHELL="+shell)
+	return append(environment, given...)
 }
 
 // How long output is still read after a command's process ends, for what a process it left
@@ -33,6 +31,13 @@ const drainTime = 200 * time.Millisecond
 type session struct {
 	connection *os.File
 	writing    sync.Mutex
+	terminal   bool
+	// The terminal's size, as it is when the command starts.
+	rows, columns uint16
+	// What the monitor sends after Start, until the connection ends.
+	incoming chan message
+	// Input sent before the command started, which it is given first.
+	early []message
 }
 
 func (s *session) send(kind uint32, payload []byte) error {
@@ -41,16 +46,46 @@ func (s *session) send(kind uint32, payload []byte) error {
 	return writeMessage(s.connection, kind, payload)
 }
 
+// say writes text for the person to standard error. A terminal is in raw mode, so each line ends
+// with a carriage return there as well.
+func (s *session) say(text string) {
+	if s.terminal {
+		text = strings.ReplaceAll(text, "\n", "\r\n")
+	}
+	s.send(messageOutput, append(u32Bytes(2), text...))
+}
+
+func (s *session) exit(status uint32) {
+	s.send(messageExit, append(u32Bytes(exitCode), u32Bytes(status)...))
+}
+
 // fail tells the monitor a command could not start, as a shell would: a message and status 127.
 func (s *session) fail(format string, arguments ...any) {
-	text := fmt.Sprintf("linux: "+format+"\n", arguments...)
-	s.send(messageOutput, append(u32Bytes(2), text...))
-	s.send(messageExit, append(u32Bytes(exitCode), u32Bytes(127)...))
+	s.say(fmt.Sprintf("linux: "+format+"\n", arguments...))
+	s.exit(127)
+}
+
+// refuse tells the person why the command was not run, and exits with status 1.
+func (s *session) refuse(text string) {
+	s.say(text + "\n")
+	s.exit(1)
+}
+
+// receive reads what the monitor sends after Start into incoming, until the connection ends.
+func (s *session) receive() {
+	defer close(s.incoming)
+	for {
+		received, err := readMessage(s.connection)
+		if err != nil {
+			return
+		}
+		s.incoming <- received
+	}
 }
 
 func serve(connection *os.File) {
 	defer connection.Close()
-	s := &session{connection: connection}
+	s := &session{connection: connection, incoming: make(chan message, 16)}
 	first, err := readMessage(connection)
 	if err != nil || first.kind != messageStart {
 		logf("a connection that did not start a command")
@@ -58,25 +93,57 @@ func serve(connection *os.File) {
 	}
 	body := fields{bytes: first.payload}
 	flags := body.u32()
-	rows, columns := body.u16(), body.u16()
+	s.rows, s.columns = body.u16(), body.u16()
 	arguments := body.texts()
-	environment := body.texts()
+	given := body.texts()
 	directory := body.text()
+	named := body.text()
 	if body.failed {
 		logf("a malformed start")
 		return
 	}
-	s.run(flags&startTerminal != 0, rows, columns, arguments, environment, directory)
+	s.terminal = flags&startTerminal != 0
+	go s.receive()
+	// Once the session is done, what the monitor still sends is dropped, until the connection ends.
+	defer func() {
+		go func() {
+			for range s.incoming {
+			}
+		}()
+	}()
+
+	user := waitForUser()
+	var inside *environment
+	if named != systemEnvironment {
+		found, shown, err := findEnvironment(named)
+		if err != nil {
+			s.refuse(fmt.Sprintf("%s is not an image name.", named))
+			return
+		}
+		if !s.obtain(found, shown, named, flags&startInstall != 0, user) {
+			return
+		}
+		inside = found
+	}
+	if flags&startInstall != 0 && len(arguments) == 0 {
+		s.exit(0)
+		return
+	}
+	s.run(inside, user, arguments, given, directory)
 }
 
-// lookPath finds a program as a shell does, on the command's PATH.
-func lookPath(name string, environment []string) (string, error) {
+// lookPath finds a program as a shell does, on the command's PATH, in a root.
+func lookPath(root, name string, environment []string) (string, error) {
 	if strings.Contains(name, "/") {
 		return name, nil
 	}
 	for _, directory := range filepath.SplitList(value(environment, "PATH")) {
-		candidate := filepath.Join(directory, name)
-		if information, err := os.Stat(candidate); err == nil && !information.IsDir() &&
+		candidate := path.Join(directory, name)
+		found, err := insideRoot(root, candidate, true)
+		if err != nil {
+			continue
+		}
+		if information, err := os.Stat(found); err == nil && !information.IsDir() &&
 			information.Mode()&0o111 != 0 {
 			return candidate, nil
 		}
@@ -130,21 +197,30 @@ func value(environment []string, name string) string {
 	return found
 }
 
-func (s *session) run(terminal bool, rows, columns uint16, arguments, given []string, directory string) {
-	user := waitForUser()
-	environment := append(baseEnvironment(user), given...)
+// run runs a command in an environment, or in the image's own userland without one.
+func (s *session) run(inside *environment, user account, arguments, given []string, directory string) {
+	root, shell := "/", "/bin/sh"
+	var image []string
+	if inside != nil {
+		root, shell, image = inside.root(), inside.shell, inside.image.Env
+	}
+	environment := commandEnvironment(user, shell, image, given)
 	var program string
 	var err error
 	if len(arguments) == 0 {
 		// No command is a login shell, which is named with a leading "-".
-		program = value(environment, "SHELL")
+		program = shell
 		arguments = []string{"-" + filepath.Base(program)}
-	} else if program, err = lookPath(arguments[0], environment); err != nil {
+	} else if program, err = lookPath(root, arguments[0], environment); err != nil {
 		s.fail("%v", err)
 		return
 	}
-	// Host folders are not in the guest yet, so a command whose folder is missing starts at home.
-	if information, err := os.Stat(directory); err != nil || !information.IsDir() {
+	// A command whose folder Linux does not have, or that names none, starts at home.
+	if !path.IsAbs(directory) {
+		directory = user.home
+	} else if found, err := insideRoot(root, directory, true); err != nil {
+		directory = user.home
+	} else if information, err := os.Stat(found); err != nil || !information.IsDir() {
 		directory = user.home
 	}
 
@@ -152,6 +228,10 @@ func (s *session) run(terminal bool, rows, columns uint16, arguments, given []st
 		Setsid:     true,
 		Credential: &syscall.Credential{Uid: userID, Gid: userID, Groups: []uint32{userID}},
 	}}
+	if inside != nil {
+		attributes.Sys.Chroot = root
+	}
+	terminal := s.terminal
 	var input io.WriteCloser
 	var outputs []*os.File
 	var mine []*os.File
@@ -163,7 +243,7 @@ func (s *session) run(terminal bool, rows, columns uint16, arguments, given []st
 			s.fail("making a terminal: %v", err)
 			return
 		}
-		resize(controller, rows, columns)
+		resize(controller, s.rows, s.columns)
 		attributes.Files = []uintptr{ending.Fd(), ending.Fd(), ending.Fd()}
 		attributes.Sys.Setctty = true
 		attributes.Sys.Ctty = 0
@@ -220,7 +300,7 @@ func (s *session) run(terminal bool, rows, columns uint16, arguments, given []st
 	// Input and resizes from the monitor. The command is hung up on if the connection ends first.
 	go func() {
 		s.take(input, controller)
-		children.hangUp(pid)
+		children.signal(pid, syscall.SIGHUP)
 	}()
 
 	status := <-ended
@@ -247,28 +327,40 @@ func (s *session) run(terminal bool, rows, columns uint16, arguments, given []st
 	s.send(messageExit, binary.LittleEndian.AppendUint32(u32Bytes(kind), value))
 }
 
-// take passes what the monitor sends to the command until the connection ends.
+// take passes what the monitor sends to the command, what it sent before the command started first,
+// until the connection ends.
 func (s *session) take(input io.WriteCloser, controller *os.File) {
-	for {
-		received, err := readMessage(s.connection)
-		if err != nil {
+	early := s.early
+	s.early = nil
+	for _, received := range early {
+		if !give(received, input, controller) {
 			return
 		}
-		body := fields{bytes: received.payload}
-		switch received.kind {
-		case messageInput:
-			if _, err := input.Write(received.payload); err != nil {
-				return
-			}
-		case messageInputEnd:
-			if controller == nil {
-				input.Close()
-			}
-		case messageResize:
-			rows, columns := body.u16(), body.u16()
-			if controller != nil && !body.failed {
-				resize(controller, rows, columns)
-			}
+	}
+	for received := range s.incoming {
+		if !give(received, input, controller) {
+			return
 		}
 	}
+}
+
+// give passes one message to the command, and says whether it can take more.
+func give(received message, input io.WriteCloser, controller *os.File) bool {
+	body := fields{bytes: received.payload}
+	switch received.kind {
+	case messageInput:
+		if _, err := input.Write(received.payload); err != nil {
+			return false
+		}
+	case messageInputEnd:
+		if controller == nil {
+			input.Close()
+		}
+	case messageResize:
+		rows, columns := body.u16(), body.u16()
+		if controller != nil && !body.failed {
+			resize(controller, rows, columns)
+		}
+	}
+	return true
 }

@@ -7,9 +7,13 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
+
+// What Linux may reach, as Network says: reachLocal and reachInternet.
+var reach atomic.Uint32
 
 func logf(format string, arguments ...any) {
 	fmt.Fprintf(os.Stderr, "agent: "+format+"\n", arguments...)
@@ -74,13 +78,13 @@ func (r *reaper) start(begin func() (int, error)) (int, chan syscall.WaitStatus,
 	return pid, channel, nil
 }
 
-// hangUp sends SIGHUP to the process group a started process leads, unless its status has been
+// signal sends a signal to the process group a started process leads, unless its status has been
 // collected: its ID may belong to another process by then.
-func (r *reaper) hangUp(pid int) {
+func (r *reaper) signal(pid int, which syscall.Signal) {
 	r.lock.Lock()
 	defer r.lock.Unlock()
 	if _, found := r.waiting[pid]; found {
-		syscall.Kill(-pid, syscall.SIGHUP)
+		syscall.Kill(-pid, which)
 	}
 }
 
@@ -165,8 +169,9 @@ func control() {
 				logf("setting the time: %v", err)
 			}
 		case messageNetwork:
-			reach := body.u32()
-			if !body.failed && reach != 0 {
+			flags := body.u32()
+			if !body.failed && flags != 0 {
+				reach.Store(flags)
 				relayConnections()
 			}
 		case messageUser:

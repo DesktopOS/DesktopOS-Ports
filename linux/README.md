@@ -63,12 +63,17 @@ needs, and without `--mode` in the production build's.
   that gives it each connection and datagram for an address outside loopback's. While commands run,
   it reads `/proc/net/tcp` and `tcp6` each second for the ports Linux's servers listen on, which the
   host then listens on, and connects the host's connections to them
-  ([listening.go](agent/listening.go)).
+  ([listening.go](agent/listening.go)). It pulls the images commands run in
+  ([environments](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#environments))
+  from their registries with Go's HTTP client and Alpine's certificates ([registry.go](agent/registry.go)),
+  unpacks their layers on the disk ([unpack.go](agent/unpack.go)), and sets them up and runs
+  commands in them chrooted ([environments.go](agent/environments.go)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
   seed. Its blocks that are not zeroes are kept, gzipped, as `/usr/lib/desktop/disk.gz`, which the
-  agent writes to a disk that has no file system ([port.py](port.py) describes the format).
+  agent writes to a disk that has no file system ([port.py](port.py) describes the format). The agent
+  mounts it without `nosuid`, so `sudo` works in the environments on it.
 - **The system image** is Alpine's minirootfs for the architecture as released, with the agent, the
   disk's file system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
   where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, and an

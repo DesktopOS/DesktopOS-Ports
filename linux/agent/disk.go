@@ -2,7 +2,8 @@ package main
 
 // The disk: the one file system Linux keeps, ext4 on the host's sparse file (virtio-blk, /dev/vda).
 // An empty disk is given the file system the image's template holds. It is mounted at diskMount
-// with discards on, so space ext4 frees goes back to the host, and its home directory is /home.
+// with discards on, so space ext4 frees goes back to the host, and set-user-ID programs working, for
+// sudo in environments. Its home directory is /home.
 
 import (
 	"bufio"
@@ -30,6 +31,9 @@ const (
 	ext4Magic   = 0xef53
 )
 
+// diskMounted says whether the disk is mounted, which environments need.
+var diskMounted bool
+
 // prepareDisk mounts the disk, giving an empty one its file system first, and mounts its home
 // directory on /home. Without a disk, or one that does not mount, /home is memory, which is lost when
 // the guest stops.
@@ -41,6 +45,7 @@ func prepareDisk() {
 		}
 		return
 	}
+	diskMounted = true
 	home := diskMount + "/home"
 	if err := os.MkdirAll(home, 0o755); err != nil {
 		logf("making %s: %v", home, err)
@@ -67,7 +72,7 @@ func mountDisk() error {
 	if err := os.MkdirAll(diskMount, 0o755); err != nil {
 		return err
 	}
-	return syscall.Mount(diskDevice, diskMount, "ext4", syscall.MS_NOSUID|syscall.MS_NODEV, "discard")
+	return syscall.Mount(diskDevice, diskMount, "ext4", syscall.MS_NODEV, "discard")
 }
 
 func hasFileSystem() (bool, error) {
