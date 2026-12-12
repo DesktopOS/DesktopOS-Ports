@@ -47,6 +47,11 @@ MUSL = {
 # Where the agent is in the image, which the monitor names as the first program.
 AGENT = "usr/lib/desktop/agent"
 
+# Where the agent mounts the host's folders shared with Linux, at the same paths as on the host, and the link the
+# host's namespace keeps to the home directory in them.
+HOST_FOLDERS = ("User", "Volumes")
+HOST_LINKS = {"Home": "User/Home"}
+
 # The disk's file system as mke2fs makes it, which the agent writes to an empty disk, and where the agent mounts
 # the disk. DISK_SIZE is DesktopOS's kDiskSize (services/machines/machines.h).
 DISK_TEMPLATE = "usr/lib/desktop/disk.gz"
@@ -259,20 +264,30 @@ def build_disk_template(port):
 
 
 def build_image(port, agent, template):
-    """System.img: Alpine's files, the agent, the disk's template and where the disk is mounted, as a read-only
-    EROFS image of whole blocks, every file root's."""
+    """System.img: Alpine's files, the agent, the disk's template and where the disk and the host's folders are
+    mounted, as a read-only EROFS image of whole blocks, every file root's."""
     alpine = ALPINE[port.architecture]
     combined = port.build / "image.tar"
     with tarfile.open(port.download(alpine["url"], alpine["sha256"])) as source, tarfile.open(combined, "w") as tar:
         for member in source:
             tar.addfile(member, source.extractfile(member) if member.isfile() else None)
         names = set(source.getnames())
-        wanted = {*Path(AGENT).parents, *Path(DISK_TEMPLATE).parents, Path(DISK_MOUNT), *Path(DISK_MOUNT).parents}
+        wanted = {
+            *Path(AGENT).parents,
+            *Path(DISK_TEMPLATE).parents,
+            Path(DISK_MOUNT),
+            *Path(DISK_MOUNT).parents,
+            *map(Path, HOST_FOLDERS),
+        }
         for directory in sorted(wanted - {Path(".")}, key=lambda path: len(path.parts)):
             if not {str(directory), f"./{directory}"} & names:
                 entry = tarfile.TarInfo(f"./{directory}")
                 entry.type, entry.mode = tarfile.DIRTYPE, 0o755
                 tar.addfile(entry)
+        for name, target in HOST_LINKS.items():
+            entry = tarfile.TarInfo(f"./{name}")
+            entry.type, entry.linkname, entry.mode = tarfile.SYMTYPE, target, 0o777
+            tar.addfile(entry)
         for path, file in ((AGENT, agent), (DISK_TEMPLATE, template)):
             entry = tarfile.TarInfo(f"./{path}")
             entry.size, entry.mode = file.stat().st_size, 0o755 if path == AGENT else 0o644

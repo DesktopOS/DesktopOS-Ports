@@ -41,9 +41,10 @@ needs, and without `--mode` in the production build's.
   and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a devicetree,
   PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon, compaction, and
   the memory control group and pressure figures the agent's reclaim uses), the system image's file
-  systems and the disk's, and nothing else, with no modules and no initial RAM disk. A build stops
-  when the configuration lacks an option the fragment turns on, as when it depends on one left off.
-  The bundle's `Kernel` is `vmlinux` without its symbols on x86_64, and `Image` on aarch64.
+  systems, the disk's and virtio-fs for the host's shared folders, and nothing else, with no modules
+  and no initial RAM disk. A build stops when the configuration lacks an option the fragment turns
+  on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without its symbols on
+  x86_64, and `Image` on aarch64.
 - **Programs for the build machine**, which the kernel's build runs, are compiled by Apple's clang
   and linked by its linker. They include headers macOS lacks: musl's `<elf.h>`, downloaded,
   [host](host)'s `<byteswap.h>` and `<endian.h>`, and Linux's own interface, installed from the
@@ -61,10 +62,11 @@ needs, and without `--mode` in the production build's.
   seed. Its blocks that are not zeroes are kept, gzipped, as `/usr/lib/desktop/disk.gz`, which the
   agent writes to a disk that has no file system ([port.py](port.py) describes the format).
 - **The system image** is Alpine's minirootfs for the architecture as released, with the agent, the
-  disk's file system and `/var/lib/desktop`, where the agent mounts the disk, added, made into an
-  EROFS image with 4 KiB blocks, no compression and no file's end kept beside its inode, which Linux
-  needs to map its files in place. Every file is root's, and times and identity are fixed, so the
-  same files make the same image. It is padded to whole 2 MiB.
+  disk's file system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
+  where it mounts the host's shared folders, and the host's `/Home` link to `/User/Home` added, made
+  into an EROFS image with 4 KiB blocks, no compression and no file's end kept beside its inode,
+  which Linux needs to map its files in place. Every file is root's, and times and identity are
+  fixed, so the same files make the same image. It is padded to whole 2 MiB.
 
 ## What doesn't work
 

@@ -45,6 +45,7 @@ func prepare() {
 		logf("setting the host name: %v", err)
 	}
 	prepareDisk()
+	prepareFolders()
 }
 
 // Every process's exit is collected here, since the agent is the parent of orphans too. A command's
