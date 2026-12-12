@@ -44,6 +44,9 @@ func prepare() {
 	if err := syscall.Sethostname([]byte("linux")); err != nil {
 		logf("setting the host name: %v", err)
 	}
+	if err := bringUpLoopback(); err != nil {
+		logf("bringing up loopback: %v", err)
+	}
 	prepareDisk()
 	prepareFolders()
 }
@@ -109,9 +112,9 @@ func reap() {
 	}()
 }
 
-// control tells the monitor the agent is ready, takes the time from it whenever it is sent and the
-// user's name once, and reclaims memory and lists processes when asked. The connection stays open: the monitor sees the
-// agent end when it closes.
+// control tells the monitor the agent is ready, takes the time from it whenever it is sent, and what Linux may reach
+// and the user's name once, reclaims memory and lists processes when asked, and carries the questions names.go asks.
+// The connection stays open: the monitor sees the agent end when it closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
 	if err != nil {
@@ -125,6 +128,11 @@ func control() {
 
 	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
 	var writing sync.Mutex
+	connectLookups(func(kind uint32, payload []byte) error {
+		writing.Lock()
+		defer writing.Unlock()
+		return writeMessage(connection, kind, payload)
+	})
 	reclaims := make(chan uint64, 16)
 	go func() {
 		for most := range reclaims {
@@ -154,11 +162,18 @@ func control() {
 			if err := syscall.Settimeofday(&now); err != nil {
 				logf("setting the time: %v", err)
 			}
+		case messageNetwork:
+			reach := body.u32()
+			if !body.failed && reach != 0 {
+				relayConnections()
+			}
 		case messageUser:
 			name := body.text()
 			if !body.failed {
 				setUser(name)
 			}
+		case messageResolved, messageResolvedAddress:
+			answerLookup(received.payload)
 		case messageReclaim:
 			most := body.u64()
 			if !body.failed {
@@ -181,6 +196,7 @@ func main() {
 		prepare()
 	}
 	reap()
+	serveNames()
 
 	listener, err := vsockListen(commandPort)
 	if err != nil {

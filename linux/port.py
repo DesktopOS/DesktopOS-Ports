@@ -1,6 +1,7 @@
 """linux: the Linux kernel and system image that DesktopOS's virtual machines run. See README.md."""
 
 import gzip
+import io
 import json
 import os
 import platform
@@ -51,6 +52,9 @@ AGENT = "usr/lib/desktop/agent"
 # host's namespace keeps to the home directory in them.
 HOST_FOLDERS = ("User", "Volumes")
 HOST_LINKS = {"Home": "User/Home"}
+
+# Files the image adds to Alpine's: resolv.conf names the agent, which answers names by asking the host.
+ADDED_FILES = {"etc/resolv.conf": b"nameserver 127.0.0.53\n"}
 
 # The disk's file system as mke2fs makes it, which the agent writes to an empty disk, and where the agent mounts
 # the disk. DISK_SIZE is DesktopOS's kDiskSize (services/machines/machines.h).
@@ -288,6 +292,10 @@ def build_image(port, agent, template):
             entry = tarfile.TarInfo(f"./{name}")
             entry.type, entry.linkname, entry.mode = tarfile.SYMTYPE, target, 0o777
             tar.addfile(entry)
+        for path, contents in ADDED_FILES.items():
+            entry = tarfile.TarInfo(f"./{path}")
+            entry.size, entry.mode = len(contents), 0o644
+            tar.addfile(entry, io.BytesIO(contents))
         for path, file in ((AGENT, agent), (DISK_TEMPLATE, template)):
             entry = tarfile.TarInfo(f"./{path}")
             entry.size, entry.mode = file.stat().st_size, 0o755 if path == AGENT else 0o644

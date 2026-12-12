@@ -41,8 +41,9 @@ needs, and without `--mode` in the production build's.
   and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a devicetree,
   PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon, compaction, and
   the memory control group and pressure figures the agent's reclaim uses), the system image's file
-  systems, the disk's and virtio-fs for the host's shared folders, and nothing else, with no modules
-  and no initial RAM disk. A build stops when the configuration lacks an option the fragment turns
+  systems, the disk's and virtio-fs for the host's shared folders, BPF and the network namespace
+  the agent's socket lookup program is attached to, and nothing else, with no modules and no initial
+  RAM disk. A build stops when the configuration lacks an option the fragment turns
   on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without its symbols on
   x86_64, and `Image` on aarch64.
 - **Programs for the build machine**, which the kernel's build runs, are compiled by Apple's clang
@@ -54,8 +55,12 @@ needs, and without `--mode` in the production build's.
   the mitigations that need it are off. modpost's `uuid_t` is renamed on macOS, whose headers
   define one.
 - **The agent** ([agent](agent)) is a static Go program built with the SDK's Go toolchain for Linux,
-  with no cgo. It is the guest's first process, at `/usr/lib/desktop/agent`, and speaks
-  [the agent's protocol](https://github.com/desktopos/DesktopOS/blob/master/services/machines/agent.md).
+  with no cgo. It is the guest's first process, at `/usr/lib/desktop/agent`, and speaks [the agent's
+  protocol](https://github.com/desktopos/DesktopOS/blob/master/services/machines/agent.md). It
+  relays Linux's connections to the host ([the
+  network](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#the-network)): it
+  routes every address to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
+  that gives it each connection and datagram for an address outside loopback's.
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
@@ -63,13 +68,14 @@ needs, and without `--mode` in the production build's.
   agent writes to a disk that has no file system ([port.py](port.py) describes the format).
 - **The system image** is Alpine's minirootfs for the architecture as released, with the agent, the
   disk's file system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
-  where it mounts the host's shared folders, and the host's `/Home` link to `/User/Home` added, made
-  into an EROFS image with 4 KiB blocks, no compression and no file's end kept beside its inode,
-  which Linux needs to map its files in place. Every file is root's, and times and identity are
-  fixed, so the same files make the same image. It is padded to whole 2 MiB.
+  where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, and an
+  `/etc/resolv.conf` naming the agent's DNS server at `127.0.0.53` added, made into an EROFS image
+  with 4 KiB blocks, no compression and no file's end kept beside its inode, which Linux needs to
+  map its files in place. Every file is root's, and times and identity are fixed, so the same files
+  make the same image. It is padded to whole 2 MiB.
 
 ## What doesn't work
 
-- The guest has no network.
+- Only TCP and UDP reach the network, through the host, and nothing in Linux can be connected to.
 - Changes to the image's files are not kept: the image is read-only, and what changes is in memory.
   What Linux keeps is on its disk, which holds `/home`.

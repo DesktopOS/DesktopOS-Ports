@@ -10,11 +10,13 @@ import (
 // services/machines/agent.md is its description, and services/machines/agent.h the monitor's side.
 
 const (
-	// The host port the agent tells the monitor it is ready on, and the guest port it takes commands on.
+	// The host port the agent tells the monitor it is ready on, the guest port it takes commands on, and the host
+	// port it relays each connection elsewhere to.
 	controlPort = 1024
 	commandPort = 1024
+	relayPort   = 1025
 
-	protocolVersion = 4
+	protocolVersion = 5
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -22,19 +24,41 @@ const (
 
 // Message types.
 const (
-	messageHello       = 1
-	messageTime        = 2
-	messageStart       = 3
-	messageInput       = 4
-	messageInputEnd    = 5
-	messageResize      = 6
-	messageOutput      = 7
-	messageExit        = 8
-	messageReclaim     = 9
-	messageReclaimed   = 10
-	messageProcesses   = 11
-	messageProcessList = 12
-	messageUser        = 13
+	messageHello           = 1
+	messageTime            = 2
+	messageStart           = 3
+	messageInput           = 4
+	messageInputEnd        = 5
+	messageResize          = 6
+	messageOutput          = 7
+	messageExit            = 8
+	messageReclaim         = 9
+	messageReclaimed       = 10
+	messageProcesses       = 11
+	messageProcessList     = 12
+	messageUser            = 13
+	messageNetwork         = 14
+	messageResolve         = 15
+	messageResolved        = 16
+	messageResolveAddress  = 17
+	messageResolvedAddress = 18
+	messageConnect         = 19
+	messageConnected       = 20
+	messageDatagram        = 21
+)
+
+// Resolved's and ResolvedAddress's statuses.
+const (
+	resolveFound   = 0
+	resolveMissing = 1
+	resolveRefused = 2
+	resolveFailed  = 3
+)
+
+// Connect's protocols, as IP numbers them.
+const (
+	protocolTCP = 6
+	protocolUDP = 17
 )
 
 // Start's flags.

@@ -87,3 +87,26 @@ func vsockConnect(port uint32) (*os.File, error) {
 	}
 	return os.NewFile(uintptr(fd), "vsock"), nil
 }
+
+// vsockDial connects to `port` of the host, and returns the connection as a file the runtime waits on without
+// holding a thread.
+func vsockDial(port uint32) (*os.File, error) {
+	fd, err := vsockSocket()
+	if err != nil {
+		return nil, err
+	}
+	for {
+		err = vsockCall(syscall.SYS_CONNECT, fd, hostCid, port)
+		if err != syscall.EINTR {
+			break
+		}
+	}
+	if err == nil {
+		err = syscall.SetNonblock(fd, true)
+	}
+	if err != nil {
+		syscall.Close(fd)
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), "vsock"), nil
+}
