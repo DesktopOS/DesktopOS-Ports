@@ -14,7 +14,7 @@ const (
 	controlPort = 1024
 	commandPort = 1024
 
-	protocolVersion = 1
+	protocolVersion = 2
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -22,14 +22,16 @@ const (
 
 // Message types.
 const (
-	messageHello    = 1
-	messageTime     = 2
-	messageStart    = 3
-	messageInput    = 4
-	messageInputEnd = 5
-	messageResize   = 6
-	messageOutput   = 7
-	messageExit     = 8
+	messageHello     = 1
+	messageTime      = 2
+	messageStart     = 3
+	messageInput     = 4
+	messageInputEnd  = 5
+	messageResize    = 6
+	messageOutput    = 7
+	messageExit      = 8
+	messageReclaim   = 9
+	messageReclaimed = 10
 )
 
 // Start's flags.
@@ -112,6 +114,13 @@ func (f *fields) i64() int64 {
 	return 0
 }
 
+func (f *fields) u64() uint64 {
+	if taken := f.take(8); taken != nil {
+		return binary.LittleEndian.Uint64(taken)
+	}
+	return 0
+}
+
 func (f *fields) text() string {
 	return string(f.take(int(f.u32())))
 }
@@ -131,4 +140,8 @@ func (f *fields) texts() []string {
 
 func u32Bytes(value uint32) []byte {
 	return binary.LittleEndian.AppendUint32(nil, value)
+}
+
+func u64Bytes(value uint64) []byte {
+	return binary.LittleEndian.AppendUint64(nil, value)
 }

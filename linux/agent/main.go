@@ -22,6 +22,7 @@ var mounts = []struct {
 }{
 	{"/proc", "proc", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
 	{"/sys", "sysfs", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
+	{"/sys/fs/cgroup", "cgroup2", "", syscall.MS_NOSUID | syscall.MS_NODEV | syscall.MS_NOEXEC},
 	{"/dev", "devtmpfs", "mode=0755", syscall.MS_NOSUID},
 	{"/dev/pts", "devpts", "mode=0620,ptmxmode=0666", syscall.MS_NOSUID | syscall.MS_NOEXEC},
 	{"/dev/shm", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
@@ -106,8 +107,9 @@ func reap() {
 	}()
 }
 
-// control tells the monitor the agent is ready, and takes the time from it. The connection stays
-// open: the monitor sees the agent end when it closes.
+// control tells the monitor the agent is ready, takes the time from it whenever it is sent, and
+// reclaims memory when asked. The connection stays open: the monitor sees the agent end when it
+// closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
 	if err != nil {
@@ -118,20 +120,42 @@ func control() {
 		logf("telling the monitor: %v", err)
 		return
 	}
+
+	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
+	var writing sync.Mutex
+	reclaims := make(chan uint64, 16)
+	go func() {
+		for most := range reclaims {
+			freed := reclaim(most)
+			writing.Lock()
+			err := writeMessage(connection, messageReclaimed, u64Bytes(freed))
+			writing.Unlock()
+			if err != nil {
+				logf("telling the monitor: %v", err)
+			}
+		}
+	}()
+
 	for {
 		received, err := readMessage(connection)
 		if err != nil {
 			logf("the monitor's connection ended: %v", err)
 			return
 		}
-		if received.kind == messageTime {
-			body := fields{bytes: received.payload}
+		body := fields{bytes: received.payload}
+		switch received.kind {
+		case messageTime:
 			now := syscall.NsecToTimeval(body.i64())
 			if body.failed {
 				continue
 			}
 			if err := syscall.Settimeofday(&now); err != nil {
 				logf("setting the time: %v", err)
+			}
+		case messageReclaim:
+			most := body.u64()
+			if !body.failed {
+				reclaims <- most
 			}
 		}
 	}

@@ -1,0 +1,101 @@
+package main
+
+// Reclaim: making free the memory Linux can do without, which the balloon then reports to the
+// host. The monitor asks for it when the guest goes idle and when the host runs short of memory.
+
+import (
+	"bufio"
+	"os"
+	"strconv"
+	"strings"
+)
+
+const (
+	// Reclaim asks Linux for this much at a time, and stops at the first step it cannot complete.
+	reclaimStep = 32 << 20
+
+	// Stalls for memory longer than this, in microseconds, during one step mean the step took
+	// memory something uses, and reclaim stops.
+	reclaimStall = 10_000
+)
+
+// reclaim frees up to `most` bytes of what Linux keeps, or as much as it can with zero: the page
+// cache and other memory the kernel can drop, through the root control group's memory.reclaim.
+// Then it compacts free memory into the blocks the balloon reports. It returns how much free
+// memory grew.
+func reclaim(most uint64) uint64 {
+	before := freeMemory()
+	for done := uint64(0); most == 0 || done < most; done += reclaimStep {
+		step := uint64(reclaimStep)
+		if most != 0 && most-done < step {
+			step = most - done
+		}
+		stalled := memoryStalls()
+		// Linux refuses a step it could not reclaim in full: nothing is left to take.
+		if writeFile("/sys/fs/cgroup/memory.reclaim", strconv.FormatUint(step, 10)) != nil {
+			break
+		}
+		if memoryStalls()-stalled > reclaimStall {
+			break
+		}
+	}
+	if err := writeFile("/proc/sys/vm/compact_memory", "1"); err != nil {
+		logf("compacting memory: %v", err)
+	}
+	if after := freeMemory(); after > before {
+		return after - before
+	}
+	return 0
+}
+
+func writeFile(path, value string) error {
+	file, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	_, err = file.WriteString(value)
+	return err
+}
+
+// freeMemory is MemFree from /proc/meminfo, in bytes.
+func freeMemory() uint64 {
+	file, err := os.Open("/proc/meminfo")
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) >= 2 && fields[0] == "MemFree:" {
+			kilobytes, _ := strconv.ParseUint(fields[1], 10, 64)
+			return kilobytes << 10
+		}
+	}
+	return 0
+}
+
+// memoryStalls is how long, in microseconds, some process has waited for memory since Linux
+// started: the "some" line's total in /proc/pressure/memory.
+func memoryStalls() uint64 {
+	file, err := os.Open("/proc/pressure/memory")
+	if err != nil {
+		return 0
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	for scanner.Scan() {
+		fields := strings.Fields(scanner.Text())
+		if len(fields) == 0 || fields[0] != "some" {
+			continue
+		}
+		for _, field := range fields[1:] {
+			if total, found := strings.CutPrefix(field, "total="); found {
+				value, _ := strconv.ParseUint(total, 10, 64)
+				return value
+			}
+		}
+	}
+	return 0
+}

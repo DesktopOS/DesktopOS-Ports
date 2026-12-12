@@ -39,8 +39,9 @@ needs, and without `--mode` in the production build's.
   fragment, [config/x86_64.config](config/x86_64.config) or
   [config/aarch64.config](config/aarch64.config): what the guest's machine has (virtio-mmio
   devices, and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a
-  devicetree, PSCI and a GICv3) and the system image's file systems, and nothing else, with no
-  modules and no initial RAM disk. A build stops when the configuration lacks an option the
+  devicetree, PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon,
+  compaction, and the memory control group and pressure figures the agent's reclaim uses) and the
+  system image's file systems, and nothing else, with no modules and no initial RAM disk. A build stops when the configuration lacks an option the
   fragment turns on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without
   its symbols on x86_64, and `Image` on aarch64.
 - **Programs for the build machine**, which the kernel's build runs, are compiled by Apple's clang
