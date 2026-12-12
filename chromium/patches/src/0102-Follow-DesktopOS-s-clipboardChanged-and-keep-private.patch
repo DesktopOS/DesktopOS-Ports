@@ -384,7 +384,7 @@ index e2451d57a8..389f2503cd 100644
    void ReadClipboard(std::string format,
                       base::OnceCallback<void(std::optional<std::string>)> done);
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index 1cd3c44c31..d5705ae9f2 100644
+index 1cc8432943..5b7e0539e6 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -798,10 +798,11 @@ void DesktopOSWindow::OnInput(uint32_t serial,

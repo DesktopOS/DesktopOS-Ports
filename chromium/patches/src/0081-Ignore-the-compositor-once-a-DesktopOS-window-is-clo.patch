@@ -16,7 +16,7 @@ it, as X11's window stops observing events there.
  2 files changed, 11 insertions(+), 4 deletions(-)
 
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index 93294d627b..7aed386757 100644
+index 6f1f6f8e4c..a2e0181b81 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -657,7 +657,7 @@ void DesktopOSWindow::OnConfigured(
@@ -46,7 +46,7 @@ index 93294d627b..7aed386757 100644
        return;
      }
      switch (event.kind) {
-@@ -1146,7 +1146,7 @@ void DesktopOSWindow::OnDropped(
+@@ -1148,7 +1148,7 @@ void DesktopOSWindow::OnDropped(
      uint32_t serial,
      std::optional<std::vector<desktop::window::ClipboardItem>> items) {
    WmDropHandler* handler = GetWmDropHandler(*this);
@@ -55,7 +55,7 @@ index 93294d627b..7aed386757 100644
      return;
    }
    if (!items) {
-@@ -1343,7 +1343,12 @@ bool DesktopOSWindow::ShouldWindowContentsBeTransparent() const {
+@@ -1368,7 +1368,12 @@ bool DesktopOSWindow::ShouldWindowContentsBeTransparent() const {
    return translucent_;
  }
  
@@ -69,7 +69,7 @@ index 93294d627b..7aed386757 100644
      CancelDrag();
      OnDragEnded(desktop::window::kDragNone);
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index f3485d0ed0..944e2a25c3 100644
+index 09e570a6de..9d5e3c2ba9 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -232,6 +232,8 @@ class DesktopOSWindow : public PlatformWindow,

@@ -84,7 +84,7 @@ index 55d91a7540..cf76a09b56 100644
    void SetCursorScreenPoint(const gfx::Point& point);
    // The pointer, or a drag, is over the top-level window `widget`, whose
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index d5705ae9f2..37d72e783d 100644
+index 5b7e0539e6..a4a177a236 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -54,6 +54,22 @@ namespace ui {
@@ -133,7 +133,7 @@ index d5705ae9f2..37d72e783d 100644
      }
      bounds_ =
          gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
-@@ -1687,6 +1712,14 @@ bool DesktopOSWindow::IsShown() const {
+@@ -1712,6 +1737,14 @@ bool DesktopOSWindow::IsShown() const {
    return kind_ != Kind::kHidden;
  }
  
@@ -149,7 +149,7 @@ index d5705ae9f2..37d72e783d 100644
  
  void DesktopOSWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index abdfd0f10a..0370157040 100644
+index cda47583fd..d103ca5c81 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -132,6 +132,8 @@ class DesktopOSWindow : public PlatformWindow,

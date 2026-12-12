@@ -18,9 +18,9 @@ history navigation on, as on Linux, a swipe that scrolls a page past its
 edge goes back or forward. A wheel's scrolling stays a MouseWheelEvent.
 ---
  content/common/features.cc                    |   3 +-
- .../platform/desktopos/desktopos_window.cc    | 102 ++++++++++++++++--
- .../platform/desktopos/desktopos_window.h     |  12 +++
- 3 files changed, 110 insertions(+), 7 deletions(-)
+ .../platform/desktopos/desktopos_window.cc    | 131 ++++++++++++++++--
+ .../platform/desktopos/desktopos_window.h     |  15 ++
+ 3 files changed, 140 insertions(+), 9 deletions(-)
 
 diff --git a/content/common/features.cc b/content/common/features.cc
 index f67f87ba83..b8fc8f19ad 100644
@@ -37,7 +37,7 @@ index f67f87ba83..b8fc8f19ad 100644
  #else
               base::FEATURE_DISABLED_BY_DEFAULT
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index 2759551f9c..93294d627b 100644
+index 2759551f9c..6f1f6f8e4c 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -59,6 +59,8 @@ constexpr uint8_t kRepeat = 2;
@@ -62,15 +62,21 @@ index 2759551f9c..93294d627b 100644
      default:
        return 0;
    }
-@@ -958,11 +966,16 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+@@ -956,13 +964,20 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+       break;
+     }
      case desktop::window::Input::kScroll: {
-       // Both count 120ths of a detent. Chromium's horizontal offset is
-       // positive to the left, the compositor's to the right.
+-      // Both count 120ths of a detent. Chromium's horizontal offset is
+-      // positive to the left, the compositor's to the right.
 -      MouseWheelEvent wheel(
 -          gfx::Vector2d(-event.scrollHorizontal, event.scrollVertical),
 -          gfx::ToFlooredPoint(pointer_), gfx::ToFlooredPoint(pointer_), now,
 -          modifiers_ | buttons_, 0);
 -      DispatchLocated(&wheel);
++      // The compositor counts 120ths of a detent, which a wheel's event takes
++      // as its offset and Chromium scrolls as that many DIPs. Chromium's
++      // horizontal offset is positive to the left, the compositor's to the
++      // right.
 +      if (event.scrollPhase == desktop::window::ScrollPhase::kWheel) {
 +        MouseWheelEvent wheel(
 +            gfx::Vector2d(-event.scrollHorizontal, event.scrollVertical),
@@ -84,7 +90,7 @@ index 2759551f9c..93294d627b 100644
        break;
      }
      default:
-@@ -1147,11 +1160,88 @@ void DesktopOSWindow::OnDropped(
+@@ -1147,11 +1162,111 @@ void DesktopOSWindow::OnDropped(
    }
  }
  
@@ -108,21 +114,37 @@ index 2759551f9c..93294d627b 100644
 +  // mostly across or mostly down keeps to that axis, so that a swipe across
 +  // a page that scrolls down doesn't scroll it a little, which would make the
 +  // whole gesture the page's (OverscrollController's CONTENT_CONSUMING).
++  //
++  // Content moves 40 DIPs, which are the compositor's logical units, for
++  // each detent the compositor reports in 120ths: as far as the native
++  // toolkit moves it, which keeps it under a touchscreen's fingers. As on
++  // Windows, a scroll moves by whole DIPs and carries the rest into the next,
++  // since Views rounds the offsets of a scroll it takes as a wheel's.
++  constexpr float kDetent = 120;
++  constexpr float kDipsPerDetent = 40;
 +  auto weak = weak_factory_.GetWeakPtr();
 +  auto dispatch = [&](float dx, float dy, EventMomentumPhase momentum,
 +                      ScrollEventPhase scroll) {
 +    if (!weak) {
 +      return;
 +    }
-+    if (rail_ == Rail::kAcross) {
-+      dy = 0;
-+    } else if (rail_ == Rail::kDown) {
-+      dx = 0;
-+    }
 +    ScrollEvent event(EventType::kScroll, pointer_, pointer_, now,
 +                      modifiers_ | buttons_, dx, dy, dx, dy,
 +                      /*finger_count=*/2, momentum, scroll);
 +    DispatchLocated(&event);
++  };
++  // Adds `x` and `y`, on the gesture's rail, to what was carried, and moves
++  // the whole DIPs into `dx` and `dy`. Whether there were any.
++  float dx = 0;
++  float dy = 0;
++  auto take = [&] {
++    carried_x_ += rail_ == Rail::kDown ? 0 : x * kDipsPerDetent / kDetent;
++    carried_y_ += rail_ == Rail::kAcross ? 0 : y * kDipsPerDetent / kDetent;
++    dx = std::trunc(carried_x_);
++    dy = std::trunc(carried_y_);
++    carried_x_ -= dx;
++    carried_y_ -= dy;
++    return dx != 0 || dy != 0;
 +  };
 +  using desktop::window::ScrollPhase;
 +  switch (phase) {
@@ -135,18 +157,25 @@ index 2759551f9c..93294d627b 100644
 +      } else {
 +        rail_ = Rail::kNone;
 +      }
-+      dispatch(x, y, EventMomentumPhase::NONE, ScrollEventPhase::kBegan);
++      carried_x_ = 0;
++      carried_y_ = 0;
++      take();
++      dispatch(dx, dy, EventMomentumPhase::NONE, ScrollEventPhase::kBegan);
 +      break;
 +    case ScrollPhase::kChanged:
-+      dispatch(x, y, EventMomentumPhase::NONE, ScrollEventPhase::kUpdate);
++      if (take()) {
++        dispatch(dx, dy, EventMomentumPhase::NONE, ScrollEventPhase::kUpdate);
++      }
 +      break;
 +    case ScrollPhase::kMomentum:
 +      if (!momentum_) {
 +        momentum_ = true;
 +        dispatch(0, 0, EventMomentumPhase::BEGAN, ScrollEventPhase::kNone);
 +      }
-+      dispatch(x, y, EventMomentumPhase::INERTIAL_UPDATE,
-+               ScrollEventPhase::kNone);
++      if (take()) {
++        dispatch(dx, dy, EventMomentumPhase::INERTIAL_UPDATE,
++                 ScrollEventPhase::kNone);
++      }
 +      break;
 +    case ScrollPhase::kMomentumEnded:
 +      // A gesture that left nothing coasting has momentum all the same, that
@@ -175,7 +204,7 @@ index 2759551f9c..93294d627b 100644
        MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
                           modifiers_ | buttons_, button);
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index e52324d86f..f3485d0ed0 100644
+index e52324d86f..09e570a6de 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -14,6 +14,7 @@
@@ -190,8 +219,8 @@ index e52324d86f..f3485d0ed0 100644
    // and pastes on.
    void DispatchEditRequest(DomCode code);
    void DispatchPointer(const desktop::window::Event& event);
-+  // A touchpad's scrolling in one phase of its gesture, at `x` and `y` in
-+  // Chromium's directions.
++  // A touchpad's or touchscreen's two-finger scrolling in one phase of its
++  // gesture, by `x` and `y` 120ths of a detent in Chromium's directions.
 +  void DispatchTouchpadScroll(desktop::window::ScrollPhase phase,
 +                              float x,
 +                              float y,
@@ -199,7 +228,7 @@ index e52324d86f..f3485d0ed0 100644
    // The window at the top of this one's chain of owners.
    DesktopOSWindow* ChainRoot();
    // Gives a pointer event to this window's delegate, or if another popup of
-@@ -245,6 +252,11 @@ class DesktopOSWindow : public PlatformWindow,
+@@ -245,6 +252,14 @@ class DesktopOSWindow : public PlatformWindow,
    // Modifier keys and mouse buttons held, as event flags.
    int modifiers_ = 0;
    int buttons_ = 0;
@@ -208,6 +237,9 @@ index e52324d86f..f3485d0ed0 100644
 +  // The axis a touchpad gesture keeps to, chosen as it begins.
 +  enum class Rail { kNone, kAcross, kDown };
 +  Rail rail_ = Rail::kNone;
++  // The fraction of a DIP a touchpad gesture has scrolled and not yet sent.
++  float carried_x_ = 0;
++  float carried_y_ = 0;
    // Buttons whose press closed this window's popup, whose release is dropped
    // with the press.
    int swallowed_ = 0;

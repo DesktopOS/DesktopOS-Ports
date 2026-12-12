@@ -391,7 +391,7 @@ index f5ebca1d9b..e2451d57a8 100644
    const uint32_t placement_;
    bool open_ = false;
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index 7302cb004f..1cd3c44c31 100644
+index 7a809ee171..1cc8432943 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -443,6 +443,7 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
@@ -418,7 +418,7 @@ index 7302cb004f..1cd3c44c31 100644
  }
  
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index 9ebbb6162e..abdfd0f10a 100644
+index 8f746a67cc..cda47583fd 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -267,6 +267,8 @@ class DesktopOSWindow : public PlatformWindow,

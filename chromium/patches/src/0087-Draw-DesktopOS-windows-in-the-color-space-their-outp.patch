@@ -177,7 +177,7 @@ index 0d997fdb18..6a5f8ebadb 100644
    DesktopOSGLSurface(const DesktopOSGLSurface&) = delete;
    DesktopOSGLSurface& operator=(const DesktopOSGLSurface&) = delete;
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index ce503e8b00..ead6a1379b 100644
+index cdbad52be8..104571e100 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -23,6 +23,7 @@
@@ -265,7 +265,7 @@ index ce503e8b00..ead6a1379b 100644
      bounds_ =
          gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index 944e2a25c3..116029acaf 100644
+index 9d5e3c2ba9..e8ae6df161 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -16,6 +16,7 @@

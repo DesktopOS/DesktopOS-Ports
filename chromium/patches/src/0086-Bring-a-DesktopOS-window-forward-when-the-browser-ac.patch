@@ -51,10 +51,10 @@ index d20fb079a5..bd34e15bb1 100644
    void SetCursor(std::string name);
    // A cursor picture: premultiplied 0xAARRGGBB pixels, rows packed.
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index 7aed386757..ce503e8b00 100644
+index a2e0181b81..cdbad52be8 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
-@@ -1508,7 +1508,12 @@ void DesktopOSWindow::SetState(PlatformWindowState state) {
+@@ -1533,7 +1533,12 @@ void DesktopOSWindow::SetState(PlatformWindowState state) {
    delegate_->OnWindowStateChanged(previous, state_);
  }
  

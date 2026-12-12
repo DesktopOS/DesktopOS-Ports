@@ -463,7 +463,7 @@ index e1d9e1e078..55d91a7540 100644
  
  }  // namespace ui
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
-index ead6a1379b..7302cb004f 100644
+index 104571e100..7a809ee171 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.cc
 +++ b/ui/ozone/platform/desktopos/desktopos_window.cc
 @@ -24,6 +24,8 @@
@@ -565,7 +565,7 @@ index ead6a1379b..7302cb004f 100644
    }
  
    switch (event.kind) {
-@@ -1048,6 +1055,8 @@ bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
+@@ -1050,6 +1057,8 @@ bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
    }
    OutgoingDrag() = data.provider().Clone();
    drag_finished_ = std::move(drag_finished_callback);
@@ -574,7 +574,7 @@ index ead6a1379b..7302cb004f 100644
    auto items = std::make_shared<std::vector<desktop::window::ClipboardItem>>(
        DragItems(data));
    auto icon = std::make_shared<DesktopOSWindowConnection::DragIcon>(
-@@ -1059,14 +1068,14 @@ bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
+@@ -1061,14 +1070,14 @@ bool DesktopOSWindow::StartDrag(const OSExchangeData& data,
                                          weak_factory_.GetWeakPtr(),
                                          std::move(drag_started_callback))));
    DesktopOSConnection::Get().Post(
@@ -591,7 +591,7 @@ index ead6a1379b..7302cb004f 100644
                           std::move(*done));
        });
  
-@@ -1090,18 +1099,29 @@ void DesktopOSWindow::OnDragStarted(base::OnceClosure started, bool taken) {
+@@ -1092,18 +1101,29 @@ void DesktopOSWindow::OnDragStarted(base::OnceClosure started, bool taken) {
    std::move(started).Run();
  }
  
@@ -623,7 +623,7 @@ index ead6a1379b..7302cb004f 100644
    // The press the drag took has no release of its own.
    if (alive) {
      ReleaseButtons();
-@@ -1121,6 +1141,9 @@ void DesktopOSWindow::UpdateDragImage(const gfx::ImageSkia& image,
+@@ -1123,6 +1143,9 @@ void DesktopOSWindow::UpdateDragImage(const gfx::ImageSkia& image,
                                        const gfx::Vector2d& offset) {}
  
  void DesktopOSWindow::OnDragOver(const desktop::window::Event& event) {
@@ -633,7 +633,7 @@ index ead6a1379b..7302cb004f 100644
    WmDropHandler* handler = GetWmDropHandler(*this);
    if (!handler) {
      return;
-@@ -1330,6 +1353,15 @@ gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
+@@ -1355,6 +1378,15 @@ gfx::PointF DesktopOSWindow::ToPixels(int32_t x, int32_t y) const {
  void DesktopOSWindow::Show(bool inactive) {
    visible_ = true;
    if (kind_ == Kind::kTiled) {
@@ -649,7 +649,7 @@ index ead6a1379b..7302cb004f 100644
      return;
    }
    if (!open_) {
-@@ -1667,4 +1699,33 @@ void DesktopOSWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
+@@ -1692,4 +1724,33 @@ void DesktopOSWindow::SetWindowIcons(const gfx::ImageSkia& window_icon,
  
  void DesktopOSWindow::SizeConstraintsChanged() {}
  
@@ -684,7 +684,7 @@ index ead6a1379b..7302cb004f 100644
 +
  }  // namespace ui
 diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
-index 116029acaf..9ebbb6162e 100644
+index e8ae6df161..8f746a67cc 100644
 --- a/ui/ozone/platform/desktopos/desktopos_window.h
 +++ b/ui/ozone/platform/desktopos/desktopos_window.h
 @@ -34,7 +34,9 @@ class LocatedEvent;
@@ -752,7 +752,7 @@ index 116029acaf..9ebbb6162e 100644
    // A drag over this window: entering or moving, which the drop handler
    // answers; leaving; and a drop, whose items OnDropped gets.
    void OnDragOver(const desktop::window::Event& event);
-@@ -274,6 +287,8 @@ class DesktopOSWindow : public PlatformWindow,
+@@ -277,6 +290,8 @@ class DesktopOSWindow : public PlatformWindow,
    // loop StartDrag runs, which it quits.
    DragFinishedCallback drag_finished_;
    base::OnceClosure drag_quit_;

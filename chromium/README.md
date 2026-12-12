@@ -383,16 +383,19 @@ Linux where it is a Unix:
   sends as editing requests rather than keys, arrive as Control with the key, which is what
   Chromium copies, cuts and pastes on, as Control with the key itself does. Pointer buttons, motion
   and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
-  which go back and forward as they come up. A touchpad's scrolling, which the compositor reports in
-  the [phases of its gesture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#scrolling), becomes scroll events
+  which go back and forward as they come up. A wheel's detent scrolls 120 DIPs. Two fingers'
+  scrolling on a touchpad or a touchscreen, which the compositor reports in the
+  [phases of its gesture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#scrolling), becomes scroll events
   with the phases Windows gives a precision touchpad's, with the momentum the compositor computes
-  and no scroll end before it, as Windows sends none when momentum follows. Like Windows, too, a
-  gesture that starts mostly across or mostly down keeps to that axis, so a swipe across doesn't
-  scroll a page down a little, which would make the whole gesture the page's. A two-finger swipe
-  that scrolls a page past its edge goes back or forward, with Chromium's arrow showing as it goes,
-  once it has scrolled past the edge by 30% of the display's longer side, in Chromium's pixels
-  (touchpad overscroll history navigation, on as on Linux, `0080`); the compositor reports 120 for
-  every 3 mm the fingers move, which Chromium scrolls as that many pixels. A window holds pointer
+  and no scroll end before it, as Windows sends none when momentum follows. It moves content 40 DIPs
+  a detent, as the native toolkit does, so on a touchscreen content stays under the fingers; a
+  touchpad's detent is 3 mm of finger travel. As on Windows, each event carries whole DIPs and the
+  fraction left over goes into the next. Like Windows, too, a gesture that starts mostly across or
+  mostly down keeps to that axis, so a swipe across doesn't scroll a page down a little, which would
+  make the whole gesture the page's. A two-finger swipe that scrolls a page past its edge goes back
+  or forward, with Chromium's arrow showing as it goes, once it has scrolled past the edge by 30% of
+  the display's longer side in DIPs (touchpad overscroll history navigation, on as on Linux,
+  `0080`). A window holds pointer
   capture until it releases it, another window takes it, or it stops being active. Cursors are
   those of the OS's Cursors icon set nearest to Chromium's, or pictures for custom ones: copy and
   alias are the OS's `drag-copy` and `drag-link`, and a context menu's has nothing near it and shows
