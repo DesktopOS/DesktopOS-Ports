@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 const (
@@ -19,11 +20,15 @@ const (
 	reclaimStall = 10_000
 )
 
-// reclaim frees up to `most` bytes of what Linux keeps, or as much as it can with zero: the page
-// cache and other memory the kernel can drop, through the root control group's memory.reclaim.
+// reclaim writes what Linux has not yet written to its disk, then frees up to `most` bytes of what
+// it keeps, or as much as it can with zero: the page cache and other memory the kernel can drop,
+// through the root control group's memory.reclaim.
 // Then it compacts free memory into the blocks the balloon reports. It returns how much free
 // memory grew.
 func reclaim(most uint64) uint64 {
+	// What is not yet on the disk first, which also makes its pages ones Linux can drop. A guest
+	// asked to reclaim is about to pause, and may be stopped without running again.
+	syscall.Sync()
 	before := freeMemory()
 	for done := uint64(0); most == 0 || done < most; done += reclaimStep {
 		step := uint64(reclaimStep)

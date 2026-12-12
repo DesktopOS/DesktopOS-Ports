@@ -1,9 +1,11 @@
 """linux: the Linux kernel and system image that DesktopOS's virtual machines run. See README.md."""
 
+import gzip
 import json
 import os
 import platform
 import shutil
+import struct
 import subprocess
 import tarfile
 from pathlib import Path
@@ -44,6 +46,36 @@ MUSL = {
 
 # Where the agent is in the image, which the monitor names as the first program.
 AGENT = "usr/lib/desktop/agent"
+
+# The disk's file system as mke2fs makes it, which the agent writes to an empty disk, and where the agent mounts
+# the disk. DISK_SIZE is DesktopOS's kDiskSize (services/machines/machines.h).
+DISK_TEMPLATE = "usr/lib/desktop/disk.gz"
+DISK_MOUNT = "var/lib/desktop"
+DISK_SIZE = 1 << 40
+DISK_BLOCK = 4096
+# The journal's length in MiB. ext4 writes all of it in turn and never discards it, so this is what it keeps of the
+# host's space; mke2fs would give a terabyte 1 GiB.
+DISK_JOURNAL = 64
+DISK_UUID = "6c696e75-7800-4000-8000-6465736b746f"
+DISK_TIME = 1767225600
+
+# What mke2fs makes, written out rather than taken from the build machine's mke2fs.conf. sparse_super2 keeps two
+# copies of the superblock and group descriptors where sparse_super keeps eighteen, and flex groups of 1024 groups,
+# where mke2fs's are 16, keep the bitmaps in eight places rather than 512. A new disk then takes 2 MiB of the host's
+# space in 15 runs, where it would take 12 MiB in 545.
+MKE2FS_CONF = """[defaults]
+	base_features = sparse_super2,large_file,filetype,dir_index,ext_attr
+	default_mntopts = acl,user_xattr
+	blocksize = 4096
+	inode_size = 256
+	inode_ratio = 16384
+	flex_bg_size = 1024
+
+[fs_types]
+	ext4 = {
+		features = has_journal,extent,huge_file,flex_bg,metadata_csum,64bit,dir_nlink,extra_isize
+	}
+"""
 
 # The kernel's names for the architectures, and what the monitor starts: on x86_64 the ELF file, without its
 # symbols, and on aarch64 the image the arm64 boot protocol loads.
@@ -165,23 +197,87 @@ def build_agent(port):
     return agent
 
 
-def build_image(port, agent):
-    """System.img: Alpine's files and the agent, as a read-only EROFS image of whole blocks, every file root's."""
+def build_disk_template(port):
+    """The disk's file system: mke2fs's on an empty sparse file of DISK_SIZE, kept as its blocks that are not
+    zeroes, gzipped. A header, the magic DESKEXT4, the file system's length and its block size, comes first; then
+    runs of blocks, each its first block's number, its count and its bytes; then a run of none. The UUID and hash
+    seed are fixed. mke2fs is told the disk reads as zeroes, which the host's sparse file does, so it zeroes no inode
+    table or journal, and ext4 does not either once mounted."""
+    mke2fs = shutil.which("mke2fs") or "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs"
+    if not Path(mke2fs).exists():
+        raise SystemExit("linux: building the disk's file system needs mke2fs; `brew install e2fsprogs`")
+    configuration = port.build / "mke2fs.conf"
+    configuration.write_text(MKE2FS_CONF)
+    disk = port.build / "disk.ext4"
+    disk.unlink(missing_ok=True)
+    with open(disk, "wb") as file:
+        file.truncate(DISK_SIZE)
+    # The times, for an mke2fs that takes them from either of these.
+    environment = dict(
+        os.environ,
+        MKE2FS_CONFIG=str(configuration),
+        E2FSPROGS_FAKE_TIME=str(DISK_TIME),
+        SOURCE_DATE_EPOCH=str(DISK_TIME),
+    )
+    options = f"root_owner=0:0,hash_seed={DISK_UUID},assume_storage_prezeroed=1,nodiscard"
+    command = [mke2fs, "-q", "-F", "-t", "ext4", "-b", str(DISK_BLOCK), "-J", f"size={DISK_JOURNAL}", "-U", DISK_UUID,
+               "-E", options, disk]
+    subprocess.run(command, env=environment, check=True)
+
+    # Only the extents the file holds are read, and of them only blocks that are not zeroes are kept.
+    template = port.build / "disk.gz"
+    zeroes = bytes(DISK_BLOCK)
+    with open(disk, "rb") as source, gzip.GzipFile(template, "wb", mtime=0) as out:
+        out.write(b"DESKEXT4" + struct.pack("<QI", DISK_SIZE, DISK_BLOCK))
+        descriptor = source.fileno()
+        at = 0
+        while True:
+            try:
+                at = os.lseek(descriptor, at, os.SEEK_DATA)
+            except OSError:
+                break
+            end = os.lseek(descriptor, at, os.SEEK_HOLE)
+            at -= at % DISK_BLOCK
+            run_start, run = None, []
+            for block in range(at // DISK_BLOCK, -(-end // DISK_BLOCK)):
+                source.seek(block * DISK_BLOCK)
+                data = source.read(DISK_BLOCK).ljust(DISK_BLOCK, b"\0")
+                if data == zeroes:
+                    if run:
+                        out.write(struct.pack("<QI", run_start, len(run)) + b"".join(run))
+                        run_start, run = None, []
+                    continue
+                if not run:
+                    run_start = block
+                run.append(data)
+            if run:
+                out.write(struct.pack("<QI", run_start, len(run)) + b"".join(run))
+            at = -(-end // DISK_BLOCK) * DISK_BLOCK
+        out.write(struct.pack("<QI", 0, 0))
+    disk.unlink()
+    return template
+
+
+def build_image(port, agent, template):
+    """System.img: Alpine's files, the agent, the disk's template and where the disk is mounted, as a read-only
+    EROFS image of whole blocks, every file root's."""
     alpine = ALPINE[port.architecture]
     combined = port.build / "image.tar"
     with tarfile.open(port.download(alpine["url"], alpine["sha256"])) as source, tarfile.open(combined, "w") as tar:
         for member in source:
             tar.addfile(member, source.extractfile(member) if member.isfile() else None)
-        directories = Path(AGENT).parents
-        for directory in reversed([path for path in directories if str(path) != "."]):
-            if str(directory) not in source.getnames() and f"./{directory}" not in source.getnames():
+        names = set(source.getnames())
+        wanted = {*Path(AGENT).parents, *Path(DISK_TEMPLATE).parents, Path(DISK_MOUNT), *Path(DISK_MOUNT).parents}
+        for directory in sorted(wanted - {Path(".")}, key=lambda path: len(path.parts)):
+            if not {str(directory), f"./{directory}"} & names:
                 entry = tarfile.TarInfo(f"./{directory}")
                 entry.type, entry.mode = tarfile.DIRTYPE, 0o755
                 tar.addfile(entry)
-        entry = tarfile.TarInfo(f"./{AGENT}")
-        entry.size, entry.mode = agent.stat().st_size, 0o755
-        with open(agent, "rb") as file:
-            tar.addfile(entry, file)
+        for path, file in ((AGENT, agent), (DISK_TEMPLATE, template)):
+            entry = tarfile.TarInfo(f"./{path}")
+            entry.size, entry.mode = file.stat().st_size, 0o755 if path == AGENT else 0o644
+            with open(file, "rb") as contents:
+                tar.addfile(entry, contents)
 
     image = port.build / "System.img"
     image.unlink(missing_ok=True)
@@ -229,6 +325,6 @@ def licenses(port, image_tar):
 def build(port):
     kernel = build_kernel(port)
     agent = build_agent(port)
-    image = build_image(port, agent)
+    image = build_image(port, agent, build_disk_template(port))
     files = {"Kernel": kernel, "System.img": image, **licenses(port, port.build / "image.tar")}
     port.stage(None, files=files)

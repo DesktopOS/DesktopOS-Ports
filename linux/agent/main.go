@@ -44,6 +44,7 @@ func prepare() {
 	if err := syscall.Sethostname([]byte("linux")); err != nil {
 		logf("setting the host name: %v", err)
 	}
+	prepareDisk()
 }
 
 // Every process's exit is collected here, since the agent is the parent of orphans too. A command's
@@ -107,8 +108,8 @@ func reap() {
 	}()
 }
 
-// control tells the monitor the agent is ready, takes the time from it whenever it is sent, and
-// reclaims memory and lists processes when asked. The connection stays open: the monitor sees the
+// control tells the monitor the agent is ready, takes the time from it whenever it is sent and the
+// user's name once, and reclaims memory and lists processes when asked. The connection stays open: the monitor sees the
 // agent end when it closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
@@ -151,6 +152,11 @@ func control() {
 			}
 			if err := syscall.Settimeofday(&now); err != nil {
 				logf("setting the time: %v", err)
+			}
+		case messageUser:
+			name := body.text()
+			if !body.failed {
+				setUser(name)
 			}
 		case messageReclaim:
 			most := body.u64()

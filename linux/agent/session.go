@@ -14,13 +14,15 @@ import (
 )
 
 // What a command is given unless the host names it.
-var baseEnvironment = []string{
-	"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-	"HOME=/root",
-	"USER=root",
-	"LOGNAME=root",
-	"SHELL=/bin/sh",
-	"LANG=C.UTF-8",
+func baseEnvironment(user account) []string {
+	return []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"HOME=" + user.home,
+		"USER=" + user.name,
+		"LOGNAME=" + user.name,
+		"SHELL=/bin/sh",
+		"LANG=C.UTF-8",
+	}
 }
 
 // How long output is still read after a command's process ends, for what a process it left
@@ -129,7 +131,8 @@ func value(environment []string, name string) string {
 }
 
 func (s *session) run(terminal bool, rows, columns uint16, arguments, given []string, directory string) {
-	environment := append(append([]string{}, baseEnvironment...), given...)
+	user := waitForUser()
+	environment := append(baseEnvironment(user), given...)
 	var program string
 	var err error
 	if len(arguments) == 0 {
@@ -142,10 +145,13 @@ func (s *session) run(terminal bool, rows, columns uint16, arguments, given []st
 	}
 	// Host folders are not in the guest yet, so a command whose folder is missing starts at home.
 	if information, err := os.Stat(directory); err != nil || !information.IsDir() {
-		directory = "/root"
+		directory = user.home
 	}
 
-	attributes := &syscall.ProcAttr{Dir: directory, Env: environment, Sys: &syscall.SysProcAttr{Setsid: true}}
+	attributes := &syscall.ProcAttr{Dir: directory, Env: environment, Sys: &syscall.SysProcAttr{
+		Setsid:     true,
+		Credential: &syscall.Credential{Uid: userID, Gid: userID, Groups: []uint32{userID}},
+	}}
 	var input io.WriteCloser
 	var outputs []*os.File
 	var mine []*os.File

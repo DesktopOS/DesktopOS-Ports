@@ -9,10 +9,10 @@ holds it.
 
 ## Building and installing
 
-Building the kernel on a Mac needs GNU make, GNU sed and erofs-utils:
+Building it on a Mac needs GNU make, GNU sed, erofs-utils and e2fsprogs:
 
 ```sh
-brew install make gnu-sed erofs-utils
+brew install make gnu-sed erofs-utils e2fsprogs
 ./ports.py build linux --arch aarch64
 ```
 
@@ -37,13 +37,13 @@ needs, and without `--mode` in the production build's.
 
 - **The kernel** is built with the SDK's clang and lld, from `allnoconfig` and the architecture's
   fragment, [config/x86_64.config](config/x86_64.config) or
-  [config/aarch64.config](config/aarch64.config): what the guest's machine has (virtio-mmio
-  devices, and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a
-  devicetree, PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon,
-  compaction, and the memory control group and pressure figures the agent's reclaim uses) and the
-  system image's file systems, and nothing else, with no modules and no initial RAM disk. A build stops when the configuration lacks an option the
-  fragment turns on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without
-  its symbols on x86_64, and `Image` on aarch64.
+  [config/aarch64.config](config/aarch64.config): what the guest's machine has (virtio-mmio devices,
+  and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a devicetree,
+  PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon, compaction, and
+  the memory control group and pressure figures the agent's reclaim uses), the system image's file
+  systems and the disk's, and nothing else, with no modules and no initial RAM disk. A build stops
+  when the configuration lacks an option the fragment turns on, as when it depends on one left off.
+  The bundle's `Kernel` is `vmlinux` without its symbols on x86_64, and `Image` on aarch64.
 - **Programs for the build machine**, which the kernel's build runs, are compiled by Apple's clang
   and linked by its linker. They include headers macOS lacks: musl's `<elf.h>`, downloaded,
   [host](host)'s `<byteswap.h>` and `<endian.h>`, and Linux's own interface, installed from the
@@ -55,12 +55,19 @@ needs, and without `--mode` in the production build's.
 - **The agent** ([agent](agent)) is a static Go program built with the SDK's Go toolchain for Linux,
   with no cgo. It is the guest's first process, at `/usr/lib/desktop/agent`, and speaks
   [the agent's protocol](https://github.com/desktopos/DesktopOS/blob/master/services/machines/agent.md).
-- **The system image** is Alpine's minirootfs for the architecture as released, with the agent
-  added, made into an EROFS image with 4 KiB blocks, no compression and no file's end kept beside
-  its inode, which Linux needs to map its files in place. Every file is root's, and times and identity are fixed, so the
+- **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
+  with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
+  told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
+  seed. Its blocks that are not zeroes are kept, gzipped, as `/usr/lib/desktop/disk.gz`, which the
+  agent writes to a disk that has no file system ([port.py](port.py) describes the format).
+- **The system image** is Alpine's minirootfs for the architecture as released, with the agent, the
+  disk's file system and `/var/lib/desktop`, where the agent mounts the disk, added, made into an
+  EROFS image with 4 KiB blocks, no compression and no file's end kept beside its inode, which Linux
+  needs to map its files in place. Every file is root's, and times and identity are fixed, so the
   same files make the same image. It is padded to whole 2 MiB.
 
 ## What doesn't work
 
 - The guest has no network.
 - Changes to the image's files are not kept: the image is read-only, and what changes is in memory.
+  What Linux keeps is on its disk, which holds `/home`.
