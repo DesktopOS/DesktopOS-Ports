@@ -15,6 +15,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [base_unittests](base_unittests/README.md) | `base_unittests` | [Chromium](https://chromium.googlesource.com/chromium/src.git), from chromium's checkout |
 | [chromium](chromium/README.md) | `Chromium` | [Chromium](https://chromium.googlesource.com/chromium/src.git), a [gclient checkout](#gclient-ports) |
 | [dawn](dawn/README.md) | `dawn_end2end_tests` | [Dawn](https://dawn.googlesource.com/dawn), from chromium's checkout |
+| [docker](docker/README.md) | `docker` | [Docker CLI](external/docker-cli) |
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
 | [ffmpeg](ffmpeg/README.md) | `ffmpeg` | [FFmpeg](external/ffmpeg) |
@@ -338,6 +339,9 @@ the `go.sum` upstream ships, and offline:
 | Module | Change |
 |---|---|
 | [github.com/mattn/go-isatty@v0.0.24](modules/github.com/mattn/go-isatty@v0.0.24) | A terminal is what answers `TIOCGWINSZ`, as on Linux |
+| [github.com/moby/sys/signal@v0.7.1](modules/github.com/moby/sys/signal@v0.7.1) | DesktopOS's signals by name, numbered as Linux's are |
+| [github.com/moby/sys/user@v0.5.1](modules/github.com/moby/sys/user@v0.5.1) | Users and groups looked up in `/etc/passwd` and `/etc/group`, as on other Unix systems |
+| [github.com/sirupsen/logrus@v1.10.2](modules/github.com/sirupsen/logrus@v1.10.2) | A terminal is what answers `TCGETS`, as on Linux |
 | [github.com/tailscale/wireguard-go@v0.0.0-20261204003109-5d2f71d36889](modules/github.com/tailscale/wireguard-go@v0.0.0-20261204003109-5d2f71d36889) | The stand-in for the configuration socket's error codes, as on Solaris |
 | [golang.org/x/term@v0.34.0](modules/golang.org/x/term@v0.34.0) | Terminal modes through `TCGETS` and `TCSETS`, as on Linux |
 

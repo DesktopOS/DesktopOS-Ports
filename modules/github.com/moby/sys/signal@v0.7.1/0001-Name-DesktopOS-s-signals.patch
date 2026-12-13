@@ -1,0 +1,72 @@
+Subject: Name DesktopOS's signals
+
+DesktopOS numbers its signals as Linux does, so a signal the program is
+sent can be passed on to a container by name.
+---
+ signal_desktopos.go   | 44 +++++++++++++++++++++++++++++++++++++++++++
+ signal_unsupported.go |  4 ++--
+ 2 files changed, 46 insertions(+), 2 deletions(-)
+ create mode 100644 signal_desktopos.go
+
+diff --git a/signal_desktopos.go b/signal_desktopos.go
+new file mode 100644
+index 0000000..68b6305
+--- /dev/null
++++ b/signal_desktopos.go
+@@ -0,0 +1,44 @@
++package signal
++
++import (
++	"syscall"
++
++	"golang.org/x/sys/unix"
++)
++
++// SignalMap is a map of DesktopOS signals, which are numbered as Linux's are. Its real-time signals are not named.
++var SignalMap = map[string]syscall.Signal{
++	"ABRT":   unix.SIGABRT,
++	"ALRM":   unix.SIGALRM,
++	"BUS":    unix.SIGBUS,
++	"CHLD":   unix.SIGCHLD,
++	"CONT":   unix.SIGCONT,
++	"FPE":    unix.SIGFPE,
++	"HUP":    unix.SIGHUP,
++	"ILL":    unix.SIGILL,
++	"INT":    unix.SIGINT,
++	"IO":     unix.SIGIO,
++	"IOT":    unix.SIGIOT,
++	"KILL":   unix.SIGKILL,
++	"PIPE":   unix.SIGPIPE,
++	"POLL":   unix.SIGPOLL,
++	"PROF":   unix.SIGPROF,
++	"PWR":    unix.SIGPWR,
++	"QUIT":   unix.SIGQUIT,
++	"SEGV":   unix.SIGSEGV,
++	"STKFLT": unix.SIGSTKFLT,
++	"STOP":   unix.SIGSTOP,
++	"SYS":    unix.SIGSYS,
++	"TERM":   unix.SIGTERM,
++	"TRAP":   unix.SIGTRAP,
++	"TSTP":   unix.SIGTSTP,
++	"TTIN":   unix.SIGTTIN,
++	"TTOU":   unix.SIGTTOU,
++	"URG":    unix.SIGURG,
++	"USR1":   unix.SIGUSR1,
++	"USR2":   unix.SIGUSR2,
++	"VTALRM": unix.SIGVTALRM,
++	"WINCH":  unix.SIGWINCH,
++	"XCPU":   unix.SIGXCPU,
++	"XFSZ":   unix.SIGXFSZ,
++}
+diff --git a/signal_unsupported.go b/signal_unsupported.go
+index f4200fb..38c6710 100644
+--- a/signal_unsupported.go
++++ b/signal_unsupported.go
+@@ -1,5 +1,5 @@
+-//go:build !linux && !darwin && !freebsd && !windows
+-// +build !linux,!darwin,!freebsd,!windows
++//go:build !linux && !darwin && !freebsd && !windows && !desktopos
++// +build !linux,!darwin,!freebsd,!windows,!desktopos
+ 
+ package signal
+ 

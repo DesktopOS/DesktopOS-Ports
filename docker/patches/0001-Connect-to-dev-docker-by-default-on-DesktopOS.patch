@@ -1,0 +1,73 @@
+Subject: Connect to /dev/docker by default on DesktopOS
+
+DesktopOS relays its /dev/docker socket to the Docker engine it runs in
+Linux, so that is the default host there, and Docker's usual socket
+elsewhere.
+---
+ opts/hosts.go           |  3 ---
+ opts/hosts_desktopos.go | 10 ++++++++++
+ opts/hosts_unix.go      |  6 +++++-
+ opts/hosts_windows.go   |  3 +++
+ 4 files changed, 18 insertions(+), 4 deletions(-)
+ create mode 100644 opts/hosts_desktopos.go
+
+diff --git a/opts/hosts.go b/opts/hosts.go
+index dcbbb7e..3e60cba 100644
+--- a/opts/hosts.go
++++ b/opts/hosts.go
+@@ -15,9 +15,6 @@
+ 	defaultHTTPPort = "2375" // Default HTTP Port
+ 	// defaultTLSHTTPPort Default HTTP Port used when TLS enabled
+ 	defaultTLSHTTPPort = "2376" // Default TLS encrypted HTTP Port
+-	// defaultUnixSocket Path for the unix socket.
+-	// Docker daemon by default always listens on the default unix socket
+-	defaultUnixSocket = "/var/run/docker.sock"
+ 	// defaultTCPHost constant defines the default host string used by docker on Windows
+ 	defaultTCPHost = "tcp://" + defaultHTTPHost + ":" + defaultHTTPPort
+ 	// DefaultTLSHost constant defines the default host string used by docker for TLS sockets
+diff --git a/opts/hosts_desktopos.go b/opts/hosts_desktopos.go
+new file mode 100644
+index 0000000..62b312c
+--- /dev/null
++++ b/opts/hosts_desktopos.go
+@@ -0,0 +1,10 @@
++package opts
++
++// defaultUnixSocket is Docker's socket on DesktopOS, which the system relays to the engine it runs in Linux.
++const defaultUnixSocket = "/dev/docker"
++
++// defaultHost constant defines the default host string used by docker on DesktopOS
++const defaultHost = "unix://" + defaultUnixSocket
++
++// defaultHTTPHost Default HTTP Host used if only port is provided to -H flag e.g. dockerd -H tcp://:8080
++const defaultHTTPHost = "localhost"
+diff --git a/opts/hosts_unix.go b/opts/hosts_unix.go
+index 7cddd45..b82e75b 100644
+--- a/opts/hosts_unix.go
++++ b/opts/hosts_unix.go
+@@ -1,7 +1,11 @@
+-//go:build !windows
++//go:build !windows && !desktopos
+ 
+ package opts
+ 
++// defaultUnixSocket Path for the unix socket.
++// Docker daemon by default always listens on the default unix socket
++const defaultUnixSocket = "/var/run/docker.sock"
++
+ // defaultHost constant defines the default host string used by docker on other hosts than Windows
+ const defaultHost = "unix://" + defaultUnixSocket
+ 
+diff --git a/opts/hosts_windows.go b/opts/hosts_windows.go
+index 1e42a2d..7d18a66 100644
+--- a/opts/hosts_windows.go
++++ b/opts/hosts_windows.go
+@@ -1,5 +1,8 @@
+ package opts
+ 
++// defaultUnixSocket Path for the unix socket.
++const defaultUnixSocket = "/var/run/docker.sock"
++
+ // defaultHost constant defines the default host string used by docker on Windows
+ const defaultHost = "npipe://" + defaultNamedPipe
+ 

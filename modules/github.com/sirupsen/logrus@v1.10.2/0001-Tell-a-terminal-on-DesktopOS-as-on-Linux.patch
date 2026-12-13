@@ -1,0 +1,17 @@
+Subject: Tell a terminal on DesktopOS as on Linux
+
+DesktopOS's terminals answer TCGETS, as Linux's do.
+---
+ terminal_check_unix.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/terminal_check_unix.go b/terminal_check_unix.go
+index b161506..916d465 100644
+--- a/terminal_check_unix.go
++++ b/terminal_check_unix.go
+@@ -1,4 +1,4 @@
+-//go:build (linux || aix || zos) && !tinygo
++//go:build (linux || aix || zos || desktopos) && !tinygo
+ 
+ package logrus
+ 

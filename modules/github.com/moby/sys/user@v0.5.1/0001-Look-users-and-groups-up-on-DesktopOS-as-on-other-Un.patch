@@ -1,0 +1,17 @@
+Subject: Look users and groups up on DesktopOS as on other Unix systems
+
+DesktopOS has /etc/passwd and /etc/group.
+---
+ lookup_unix.go | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/lookup_unix.go b/lookup_unix.go
+index 570793f..9191e0e 100644
+--- a/lookup_unix.go
++++ b/lookup_unix.go
+@@ -1,4 +1,4 @@
+-//go:build darwin || dragonfly || freebsd || linux || netbsd || openbsd || solaris
++//go:build darwin || desktopos || dragonfly || freebsd || linux || netbsd || openbsd || solaris
+ 
+ package user
+ 
