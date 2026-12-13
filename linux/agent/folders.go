@@ -23,7 +23,8 @@ func prepareFolders() {
 		logf("making %s: %v", hostMount, err)
 		return
 	}
-	if err := syscall.Mount(hostTag, hostMount, "virtiofs", syscall.MS_NOSUID|syscall.MS_NODEV, ""); err != nil {
+	// The monitor says which files Linux maps into its window rather than copying (dax=inode).
+	if err := syscall.Mount(hostTag, hostMount, "virtiofs", syscall.MS_NOSUID|syscall.MS_NODEV, "dax=inode"); err != nil {
 		logf("mounting the shared folders: %v", err)
 		return
 	}
