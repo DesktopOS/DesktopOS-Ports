@@ -210,6 +210,7 @@ func relayDocker(host *os.File) {
 	defer commandEnded()
 	useEngine(1)
 	defer useEngine(-1)
+	waitPrepared()
 	if err := startEngine(); err != nil {
 		logf("starting the Docker engine: %v", err)
 		host.Close()
@@ -273,7 +274,6 @@ func watchContainers(send func(kind uint32, payload []byte) error) {
 			containersRunning(running)
 			if err := send(messageContainers, u32Bytes(flag)); err != nil {
 				logf("telling the monitor: %v", err)
-				return
 			}
 		}
 		if _, err := syscall.Read(watcher, buffer); err != nil && err != syscall.EINTR {

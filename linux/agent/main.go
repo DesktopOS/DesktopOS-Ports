@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -51,8 +52,6 @@ func prepare() {
 	if err := bringUpLoopback(); err != nil {
 		logf("bringing up loopback: %v", err)
 	}
-	prepareDisk()
-	prepareFolders()
 }
 
 // Every process's exit is collected here, since the agent is the parent of orphans too. A command's
@@ -116,29 +115,32 @@ func reap() {
 	}()
 }
 
-// control tells the monitor the agent is ready, takes the time from it whenever it is sent, and what Linux may reach
-// and the user's name once, reclaims memory and lists processes when asked, makes the changes on the host it sends,
-// and carries the questions names.go asks, the ports listening.go finds, whether docker.go finds containers
-// running and when memory.go finds Linux short of memory. The connection stays open: the monitor sees the agent
-// end when it closes.
-func control() {
-	connection, err := vsockConnect(controlPort)
-	if err != nil {
-		logf("connecting to the monitor: %v", err)
-		return
-	}
-	var writing sync.Mutex
-	send := func(kind uint32, payload []byte) error {
-		writing.Lock()
-		defer writing.Unlock()
-		return writeMessage(connection, kind, payload)
-	}
-	replays := startReplaying(send)
-	if err := send(messageHello, append(u32Bytes(protocolVersion), u32Bytes(replays.thread)...)); err != nil {
-		logf("telling the monitor: %v", err)
-		return
-	}
+// The control connection, nil while there is none, and what writes to it.
+var link struct {
+	sync.Mutex
+	connection *os.File
+}
 
+var errNotConnected = errors.New("not connected to the monitor")
+
+// send writes a message on the control connection.
+func send(kind uint32, payload []byte) error {
+	link.Lock()
+	defer link.Unlock()
+	if link.connection == nil {
+		return errNotConnected
+	}
+	return writeMessage(link.connection, kind, payload)
+}
+
+// control tells the monitor the agent is ready, and connects again whenever the connection ends, as it does when the
+// guest is saved and resumed (saving.go). It mounts the disk and the shared folders when the monitor says Prepare,
+// takes the time from it whenever it is sent, and what Linux may reach and the user's name, readies Linux to be
+// saved, reclaims memory and lists processes when asked, makes the changes on the host it sends, and carries the
+// questions names.go asks, the ports listening.go finds, whether docker.go finds containers running and when
+// memory.go finds Linux short of memory.
+func control() {
+	replays := startReplaying(send)
 	connectLookups(send)
 	go watchListening(send)
 	go watchContainers(send)
@@ -149,23 +151,45 @@ func control() {
 	go func() {
 		for most := range reclaims {
 			freed := reclaim(most)
-			writing.Lock()
-			err := writeMessage(connection, messageReclaimed, u64Bytes(freed))
-			writing.Unlock()
-			if err != nil {
+			if err := send(messageReclaimed, u64Bytes(freed)); err != nil {
 				logf("telling the monitor: %v", err)
 			}
 		}
 	}()
 
 	for {
+		connection, err := vsockConnect(controlPort)
+		if err != nil {
+			logf("connecting to the monitor: %v", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		link.Lock()
+		link.connection = connection
+		link.Unlock()
+		err = send(messageHello, append(u32Bytes(protocolVersion), u32Bytes(replays.thread)...))
+		if err == nil {
+			err = serveControl(connection, replays, reclaims)
+		}
+		link.Lock()
+		link.connection = nil
+		link.Unlock()
+		connection.Close()
+		logf("the monitor's connection ended: %v", err)
+	}
+}
+
+// serveControl answers what the monitor sends on `connection` until it ends.
+func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64) error {
+	for {
 		received, err := readMessage(connection)
 		if err != nil {
-			logf("the monitor's connection ended: %v", err)
-			return
+			return err
 		}
 		body := fields{bytes: received.payload}
 		switch received.kind {
+		case messagePrepare:
+			prepareAll()
 		case messageTime:
 			now := syscall.NsecToTimeval(body.i64())
 			if body.failed {
@@ -174,6 +198,8 @@ func control() {
 			if err := syscall.Settimeofday(&now); err != nil {
 				logf("setting the time: %v", err)
 			}
+		case messageRandom:
+			addRandomness(received.payload)
 		case messageNetwork:
 			flags := body.u32()
 			if !body.failed && flags != 0 {
@@ -185,6 +211,14 @@ func control() {
 			if !body.failed {
 				setUser(name)
 			}
+		case messageSave:
+			saving := uint32(0)
+			if prepareSave() {
+				saving = 1
+			}
+			if err := send(messageSaving, u32Bytes(saving)); err != nil {
+				return err
+			}
 		case messageResolved, messageResolvedAddress:
 			answerLookup(received.payload)
 		case messageReclaim:
@@ -195,11 +229,7 @@ func control() {
 		case messageChanges:
 			replays.batches <- received.payload
 		case messageProcesses:
-			list := processList()
-			writing.Lock()
-			err := writeMessage(connection, messageProcessList, list)
-			writing.Unlock()
-			if err != nil {
+			if err := send(messageProcessList, processList()); err != nil {
 				logf("telling the monitor: %v", err)
 			}
 		}

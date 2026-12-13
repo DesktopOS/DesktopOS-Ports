@@ -27,6 +27,9 @@ APPLICATION = None
 # How DesktopOS will fetch it at first use is not decided, so no release holds it yet.
 RELEASE = False
 
+# Linux's disk and its saved states, which a machine's data volume needs room for.
+ROOM = 1 << 30
+
 # The system image's programs: Alpine's root file system as released, until environments of their own exist.
 ALPINE = {
     "x86_64": {

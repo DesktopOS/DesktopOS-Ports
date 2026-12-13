@@ -223,7 +223,12 @@ func steer(sockets [slots]int) error {
 		}
 		copy(attributes[48:64], "desktop_steer")
 		put(attributes[68:], attachSkLookup)
+		// The verifier gives up with EAGAIN when a signal is pending, as the Go runtime's preemption
+		// signals often are.
 		descriptor, err := bpf(bpfProgLoad, attributes)
+		for tries := 1; err == syscall.EAGAIN && tries < 10; tries++ {
+			descriptor, err = bpf(bpfProgLoad, attributes)
+		}
 		runtime.KeepAlive(program)
 		runtime.KeepAlive(license)
 		runtime.KeepAlive(log)

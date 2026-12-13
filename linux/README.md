@@ -90,7 +90,12 @@ needs, and without `--mode` in the production build's.
   [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#docker)). A
   pressure trigger on `/proc/pressure/memory` wakes it when Linux's processes wait for memory, and
   it tells the monitor, which lets Linux grow ([memory.go](agent/memory.go),
-  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#memory)).
+  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#memory)). It
+  mounts the disk and the shared folders only once the monitor says so, after saving the guest as it
+  first starts, and readies Linux to be saved by unmounting the shared folders, from the environments
+  as well, and dropping its caches; a resumed guest's agent connects to the monitor again and reseeds
+  Linux's random number generator from the host's ([saving.go](agent/saving.go),
+  [saved guests](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#saved-guests)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash

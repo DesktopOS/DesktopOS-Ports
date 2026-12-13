@@ -30,9 +30,11 @@ var (
 	readyOnce sync.Once
 )
 
-// waitForUser returns the user once the monitor has named it.
+// waitForUser returns the user once the monitor has named it, and the disk and the shared folders
+// are mounted.
 func waitForUser() account {
 	<-ready
+	waitPrepared()
 	return user
 }
 

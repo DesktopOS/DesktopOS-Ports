@@ -114,8 +114,9 @@ SDK it used. By default that is the production media's,
 `../DesktopOS/out/<arch>/production/Data.img`; `--mode test` picks the test media's, and `--image`
 names any other. The image is the machine's `/User` volume. `install` replaces the bundle's old
 copy in `/Apps` and keeps everything else, and `--entry` adds a file of the port's own, such as
-game data. It refuses an image another process has open. When the bundles no longer fit, it grows
-the volume with room to spare, and the image stays sparse.
+game data. It refuses an image another process has open. When the bundles no longer fit, or leave
+less free than the ports' `ROOM` adds up to, it grows the volume with room to spare, and the image
+stays sparse.
 
 `install` works through the OS checkout's `tools/mkdesktopfs.py --update --grow`
 ([services/storage.md](https://github.com/desktopos/DesktopOS/blob/master/services/storage.md#adding-files-from-the-host)).
@@ -212,6 +213,7 @@ port:
 | `TUNNEL` | No | For a [tunnel provider](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#providers), the arguments the system starts it with, a list that may be empty. `USES` then has `network:tunnel` |
 | `ARCHITECTURES` | No | The architectures the port is built for. The default is all of them, and `--arch all` and `--all` skip a port on the others |
 | `RELEASE` | No | False for a port no [release](#releases) holds, such as a test program |
+| `ROOM` | No | Bytes `install` leaves free on the data volume, for what the program writes there |
 
 The `port` passed to `build` provides:
 

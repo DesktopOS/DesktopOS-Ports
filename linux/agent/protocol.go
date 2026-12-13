@@ -21,7 +21,7 @@ const (
 	filesPort   = 1026
 	dockerPort  = 1027
 
-	protocolVersion = 11
+	protocolVersion = 12
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -71,6 +71,10 @@ const (
 	messageAnswer          = 40
 	messageContainers      = 41
 	messagePressure        = 42
+	messagePrepare         = 43
+	messageSave            = 44
+	messageSaving          = 45
+	messageRandom          = 46
 )
 
 // Resolved's and ResolvedAddress's statuses.

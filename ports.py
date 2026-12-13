@@ -1549,6 +1549,8 @@ def install(options: argparse.Namespace) -> None:
         # A bundle larger than the room left, such as Chromium's tests, grows the volume; the image stays sparse.
         command = [sys.executable, tool, "--update", image, "--grow"]
         here = [port for port in built if port.architecture == architecture]
+        if room := sum(getattr(port.recipe, "ROOM", 0) for port in here):
+            command += ["--free", str(room)]
         for port in here:
             where = f"/Apps/{port.bundle.name}"
             command += ["--remove", where, "--tree", where, port.bundle]

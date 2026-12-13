@@ -77,11 +77,10 @@ func watchListening(send func(kind uint32, payload []byte) error) {
 			for _, port := range ports {
 				payload = binary.LittleEndian.AppendUint32(payload, uint32(port))
 			}
-			if err := send(messageListening, payload); err != nil {
-				logf("telling the monitor: %v", err)
-				return
+			// Without the control connection, they are sent once it is back.
+			if err := send(messageListening, payload); err == nil {
+				told = ports
 			}
-			told = ports
 		}
 		time.Sleep(listeningInterval)
 	}

@@ -78,6 +78,19 @@ func writeFile(path, value string) error {
 	return err
 }
 
+// dropCaches writes what Linux has not yet written to its disk, then drops the page cache and the
+// kernel's caches of directories and files, and compacts free memory into the blocks the balloon
+// reports.
+func dropCaches() {
+	syscall.Sync()
+	if err := writeFile("/proc/sys/vm/drop_caches", "3"); err != nil {
+		logf("dropping caches: %v", err)
+	}
+	if err := writeFile("/proc/sys/vm/compact_memory", "1"); err != nil {
+		logf("compacting memory: %v", err)
+	}
+}
+
 // freeMemory is MemFree from /proc/meminfo, in bytes.
 func freeMemory() uint64 {
 	file, err := os.Open("/proc/meminfo")
@@ -158,9 +171,9 @@ func watchPressure(send func(kind uint32, payload []byte) error) {
 		if descriptor.revents&pollPriority == 0 || reclaiming.Load() {
 			continue
 		}
-		if err := send(messagePressure, nil); err != nil {
+		// Without the control connection, the monitor is not told.
+		if err := send(messagePressure, nil); err != nil && err != errNotConnected {
 			logf("telling the monitor: %v", err)
-			return
 		}
 	}
 }
