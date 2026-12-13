@@ -421,8 +421,8 @@ build directory inside the tree its paths are relative to.
 - **Arguments.** `ports.py` writes `args.gn` with `target_os = "desktopos"`, the SDK, the SDK's
   toolchain, and the toolchain's Rust, bindgen and libclang, followed by the recipe's own
   arguments. It runs `gn gen` when they change.
-- **Ninja.** The build runs the checkout's own Ninja, with one compile per 2 GiB of memory past
-  4 GiB, and no more than there are processors.
+- **Ninja.** The build runs the checkout's own Ninja, with one compile per 2 GB of memory past
+  4 GB, and no more than there are processors.
 - **SDK changes.** Depfiles name the sysroot's headers too (`system_headers_in_deps`), so a new
   SDK export recompiles only what reads a header it changed. Nothing names the SDK's libraries, so
   a new export also removes what the `desktopos` toolchain linked, and Ninja links it again. The

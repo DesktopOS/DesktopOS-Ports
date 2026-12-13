@@ -81,16 +81,16 @@ DISK_TEMPLATE = "usr/lib/desktop/disk.gz"
 DISK_MOUNT = "var/lib/desktop"
 DISK_SIZE = 1 << 40
 DISK_BLOCK = 4096
-# The journal's length in MiB. ext4 writes all of it in turn and never discards it, so this is what it keeps of the
-# host's space; mke2fs would give a terabyte 1 GiB.
+# The journal's length in MB. ext4 writes all of it in turn and never discards it, so this is what it keeps of the
+# host's space; mke2fs would give a terabyte 1 GB.
 DISK_JOURNAL = 64
 DISK_UUID = "6c696e75-7800-4000-8000-6465736b746f"
 DISK_TIME = 1767225600
 
 # What mke2fs makes, written out rather than taken from the build machine's mke2fs.conf. sparse_super2 keeps two
 # copies of the superblock and group descriptors where sparse_super keeps eighteen, and flex groups of 1024 groups,
-# where mke2fs's are 16, keep the bitmaps in eight places rather than 512. A new disk then takes 2 MiB of the host's
-# space in 15 runs, where it would take 12 MiB in 545.
+# where mke2fs's are 16, keep the bitmaps in eight places rather than 512. A new disk then takes 2 MB of the host's
+# space in 15 runs, where it would take 12 MB in 545.
 MKE2FS_CONF = """[defaults]
 	base_features = sparse_super2,large_file,filetype,dir_index,ext_attr
 	default_mntopts = acl,user_xattr
@@ -347,7 +347,7 @@ def build_image(port, agent, template):
     image.unlink(missing_ok=True)
     # Uncompressed and with no file's end kept beside its inode, which reading in place needs, and with fixed
     # times and identity, so the same files make the same image. Blocks are the guest's page, which reading in
-    # place also needs: mkfs.erofs takes the build machine's otherwise, 16 KiB on Apple silicon.
+    # place also needs: mkfs.erofs takes the build machine's otherwise, 16 KB on Apple silicon.
     command = [
         tool("mkfs.erofs", "erofs-utils"),
         "--quiet",

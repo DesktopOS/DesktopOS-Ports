@@ -402,7 +402,7 @@ Linux where it is a Unix:
   the arrow.
 - **The clipboard** is the compositor's, which every program shares
   ([clipboard](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#clipboard)), reached through any of the browser's
-  windows. The compositor holds at most 64 MiB in at most 16 formats, each named by a lower-case
+  windows. The compositor holds at most 64 MB in at most 16 formats, each named by a lower-case
   MIME type, so a copy goes to it in the formats that fit, plain text first, then HTML and a URI
   list, then the rest smallest first, with a token of that copy's own; the X11 names Chromium gives
   plain text besides `text/plain`, and formats the compositor does not take, such as a page's own
@@ -547,7 +547,7 @@ Linux where it is a Unix:
   rather than `/dev/urandom`, which no view holds. Only the browser makes the profile directory.
 - **Address randomization.** The OS randomizes where it places programs, libraries and memory
   ([address randomization](https://github.com/desktopos/DesktopOS/blob/master/library/address-randomization.md)). Chromium gets one
-  random base for as long as any of its processes runs, so its 11.5 MiB of RELRO is relocated once
+  random base for as long as any of its processes runs, so its 11.5 MB of RELRO is relocated once
   and shared by all of them rather than copied into each, and a later child process binds nothing.
   The desktopos clang driver links it with `-z now`, as the OS's own images are, so its PLT's slots
   are read-only once it starts, and `build/config/compiler/BUILD.gn` adds
@@ -556,7 +556,7 @@ Linux where it is a Unix:
   after boot.
 - **Preallocated files.** `base::AllocateFileRegion` calls `posix_fallocate`, one `File.allocate`
   round trip to the volume, where upstream's fallback for a platform without `fallocate` writes a
-  byte per block: a thousand round trips for the browser's 4 MiB metrics file.
+  byte per block: a thousand round trips for the browser's 4 MB metrics file.
 - **Fonts** come from the OS's own font manager ([its Skia port](https://github.com/desktopos/DesktopOS/blob/master/ports/skia/README.md#text)),
   compiled against Chromium's Skia from the SDK's `share/skia/fonts.cpp`: the person's fonts in
   `/User/Fonts`, then the system's in `/Desktop/Fonts`. Its aliases give Times New Roman, Arial
@@ -805,13 +805,13 @@ than the SDK's release has.
 - **Printing** goes to PDF files only, and print preview's Manage button does nothing. PDF
   documents' XFA forms do not work.
 - **Desktop integration.** No dead keys or input methods.
-- **Drag and drop** shares at most 64 MiB, in at most 16 formats, with other programs, as the
+- **Drag and drop** shares at most 64 MB, in at most 16 formats, with other programs, as the
   clipboard does: an image dragged out of a page carries its link and not its pixels. A file
   dropped from another program is added to nothing the browser sees, so one outside what it may
   read, such as a file from Files dropped on a page's upload, is named but cannot be read. The drag
   image is the one the drag starts with; Chromium changing it during the drag changes nothing, so a
   tab dragged out of the strip before Chromium has drawn its picture has no icon.
-- **The clipboard** shares at most 64 MiB, in at most 16 formats, with other programs: a larger copy
+- **The clipboard** shares at most 64 MB, in at most 16 formats, with other programs: a larger copy
   pastes only within the browser ([clipboard](#how-it-is-ported)). Only the copies Chromium itself
   marks are kept out of the OS's clipboard history: an Incognito window's copies from its pages,
   omnibox and bookmarks, and passwords copied from the password manager. What is copied from an

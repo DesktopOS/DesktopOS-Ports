@@ -103,7 +103,7 @@ connecting leaves the thread to the end of the process rather than waiting for t
 - **Cursor**: the viewer asks for the cursor pseudo-encodings, and shows the server's
   cursor over the window with the compositor's `setCursorImage`, scaled as the screen is.
   A server that hides its cursor hides it over the window. A cursor larger than the
-  compositor takes (256 pixels a side, 48 KiB) is shown as the arrow. A server that does
+  compositor takes (256 pixels a side, 48 KB) is shown as the arrow. A server that does
   not send its cursor shows the arrow, with the cursor drawn into the screen if it draws
   one.
 - **Clipboard**: text the server puts on its clipboard is put on the desktop's. The
@@ -111,7 +111,7 @@ connecting leaves the thread to the end of the process rather than waiting for t
   when the window takes focus after it changed, when the remote screen appears, and on
   Super+V (while the keyboard is not captured), unless it is what was last exchanged.
   Super+C and Super+X put the last exchanged text back. RFB carries Latin-1: characters it
-  lacks are sent as `?`, and text over the desktop clipboard's 64 MiB is cut short. Paste
+  lacks are sent as `?`, and text over the desktop clipboard's 64 MB is cut short. Paste
   in the remote session with its own keys.
 
 Input:

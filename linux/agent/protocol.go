@@ -23,7 +23,7 @@ const (
 
 	protocolVersion = 13
 
-	// The most bytes a message carries: a message with its header fits in 64 KiB.
+	// The most bytes a message carries: a message with its header fits in 64 KB.
 	mostPayload = 64<<10 - 8
 )
 

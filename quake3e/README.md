@@ -54,8 +54,8 @@ mlibc; and the Vulkan renderer names its geometry buffer memory and capture imag
 object types rather than a buffer's and an image view's, since Mesa's runtime asserts that a
 named object is of the type given, which stopped the game where the driver offers
 `VK_EXT_debug_marker`, as ANV does.
-The program asks for an 8 MiB main stack, as upstream has on Linux, where the Loader's default
-is 1 MiB: some of the engine's frames are hundreds of KiB.
+The program asks for an 8 MB main stack, as upstream has on Linux, where the Loader's default
+is 1 MB: some of the engine's frames are hundreds of KB.
 
 Downloads through libcurl, Ogg Vorbis music and the OpenGL renderers are not built. The bundle
 includes upstream's GPL license text in `Licenses/`.
@@ -70,7 +70,7 @@ Supply the game's data separately; none is bundled or downloaded. Quake3e reads 
 directory, which its manifest declares (see
 [opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs)).
 
-`pak0.pk3` is 479 MB, more than the OS build's 64 MiB `Data.img` holds, so `ports.py install
+`pak0.pk3` is 479 MB, more than the OS build's 64 MB `Data.img` holds, so `ports.py install
 --entry` cannot place it there. For a QEMU run, a larger data volume can be made with the OS
 checkout's `tools/mkdesktopfs.py --output` (label `Data` and the data volume's UUID from its
 `meson.build`) and booted in place of `Data.img`. On a machine, copying `baseq3` from a USB

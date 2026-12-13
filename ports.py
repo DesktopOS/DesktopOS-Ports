@@ -304,9 +304,9 @@ def patched(name: str, module: ModuleType) -> Path:
 
 
 def compile_jobs() -> int:
-    """How many compiles a GN build runs at once: one per 2 GiB of memory past 4 GiB kept for everything else,
-    and no more than there are processors. Chromium's largest compiles take 1-2 GiB each, and Ninja's default of
-    a few more jobs than processors left a 16 GiB Mac compressing and swapping memory for most of a build."""
+    """How many compiles a GN build runs at once: one per 2 GB of memory past 4 GB kept for everything else,
+    and no more than there are processors. Chromium's largest compiles take 1-2 GB each, and Ninja's default of
+    a few more jobs than processors left a 16 GB Mac compressing and swapping memory for most of a build."""
     memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
     return max(1, min(os.cpu_count() or 1, (memory - (4 << 30)) // (2 << 30)))
 

@@ -184,7 +184,7 @@ The menu's music slider controls music independently of effects; the OS master
 volume controls both streams.
 
 [The music module](src/music.cpp) accepts MUS and MIDI WAD lumps of at most
-16 MiB. [The synthesizer adapter](src/synth.cpp) supplies all 128 melodic
+16 MB. [The synthesizer adapter](src/synth.cpp) supplies all 128 melodic
 instruments and percussion notes 35–81 from the WAD's `GENMIDI` lump, including
 PWAD replacements. It validates the bank signature and instrument table, and
 MUS event ranges and delays, then lets libADLMIDI parse and own the song events.

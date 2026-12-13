@@ -46,7 +46,7 @@ address-space reservations; DesktopOS is otherwise a Unix (`is_posix`, `V8_OS_PO
   clang: GN declares every toolchain in the default toolchain's context, so `clang_base_path`
   stays Chromium's and `current_clang_base_path` names the SDK's toolchain where a config needs the
   compiler of the OS being built. `build/config/desktopos:compiler` defines `_GNU_SOURCE`, which
-  clang predefines for C++ on Linux and mlibc needs for its extensions, and asks for an 8 MiB
+  clang predefines for C++ on Linux and mlibc needs for its extensions, and asks for an 8 MB
   main-thread stack with `-z stack-size`, as Fuchsia's config does. DesktopOS programs use the SDK's
   libc++ with Chromium's extensive hardening, its compiler-rt, and no Chromium clang plugins.
   Rust takes the SDK's rustc through `rust_sysroot_absolute` and compiles the standard library
@@ -92,7 +92,7 @@ status files judge them. The prefixes and the script are not in this repository.
 
 The default variant of mjsunit has the outcomes V8's status files expect, but for:
 
-- `regress/regress-rab-proto-oob` makes a resizable ArrayBuffer of 4 GiB and one byte and shrinks
+- `regress/regress-rab-proto-oob` makes a resizable ArrayBuffer of 4 GB and one byte and shrinks
   it, and V8 zeroes the bytes it gives up with `memset` (`BackingStore::ResizeInPlace` in
   `src/objects/backing-store.cc`), writing every page. With 4 GB the OS ends `d8` for want of
   memory; with 8 GB the test passes.

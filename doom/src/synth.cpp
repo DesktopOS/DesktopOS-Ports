@@ -102,7 +102,7 @@ void Synth::clear() {
 void *Synth::registerSong(std::span<const uint8_t> data, std::string &error) {
   if (!configured_ || data.size() < 4 || data.size() > 16 * 1024 * 1024 ||
       (std::memcmp(data.data(), "MUS\x1a", 4) && std::memcmp(data.data(), "MThd", 4))) {
-    error = "expected a MUS or MIDI song of at most 16 MiB";
+    error = "expected a MUS or MIDI song of at most 16 MB";
     return nullptr;
   }
   if (!std::memcmp(data.data(), "MUS\x1a", 4) && !validMus(data)) {

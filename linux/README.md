@@ -97,7 +97,7 @@ needs, and without `--mode` in the production build's.
   and reseeds Linux's random number generator from the host's ([saving.go](agent/saving.go),
   [saved guests](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#saved-guests)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
-  with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
+  with 4 KB blocks, a 64 MB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
   seed. Its blocks that are not zeroes are kept, gzipped, as `/usr/lib/desktop/disk.gz`, which the
   agent writes to a disk that has no file system ([port.py](port.py) describes the format). The agent
@@ -108,9 +108,9 @@ needs, and without `--mode` in the production build's.
   system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
   where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, and an
   `/etc/resolv.conf` naming the agent's DNS server at `127.0.0.53` added, made into an EROFS image
-  with 4 KiB blocks, no compression and no file's end kept beside its inode, which Linux needs to
+  with 4 KB blocks, no compression and no file's end kept beside its inode, which Linux needs to
   map its files in place. Every file is root's, and times and identity are fixed, so the same files
-  make the same image. It is padded to whole 2 MiB.
+  make the same image. It is padded to whole 2 MB.
 
 ## What doesn't work
 
