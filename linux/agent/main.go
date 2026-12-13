@@ -203,6 +203,20 @@ func control() {
 	}
 }
 
+// serveHost serves the user's files on each connection the host makes to filesPort, which `listener` listens on
+// (files.go).
+func serveHost(listener int) {
+	for {
+		connection, err := vsockAccept(listener, false)
+		if err != nil {
+			logf("accepting: %v", err)
+			time.Sleep(time.Second)
+			continue
+		}
+		go serveFiles(connection)
+	}
+}
+
 func main() {
 	if os.Getpid() == 1 {
 		prepare()
@@ -231,6 +245,12 @@ func main() {
 		}()
 	}
 	go serveForwards()
+	// Listening before the monitor hears the agent is ready, which is when it connects.
+	if files, err := vsockListen(filesPort); err != nil {
+		logf("listening for the host's file requests: %v", err)
+	} else {
+		go serveHost(files)
+	}
 	go control()
 
 	// The first process must never end: Linux stops when it does.

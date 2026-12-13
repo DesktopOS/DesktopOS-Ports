@@ -74,6 +74,9 @@ needs, and without `--mode` in the production build's.
   inotify reports them
   ([replay.go](agent/replay.go),
   [changes on the host](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#changes-on-the-host)).
+  It serves the Linux user's home to the host on four threads that hold the user's rights
+  ([files.go](agent/files.go),
+  [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#linux-files-on-the-host)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
