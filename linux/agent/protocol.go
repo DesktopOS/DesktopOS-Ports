@@ -21,7 +21,7 @@ const (
 	filesPort   = 1026
 	dockerPort  = 1027
 
-	protocolVersion = 12
+	protocolVersion = 13
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8

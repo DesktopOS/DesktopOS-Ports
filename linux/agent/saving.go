@@ -2,10 +2,12 @@ package main
 
 // Saving and resuming. The monitor can save the guest to a file and resume it later, even in another
 // monitor, which ends every vsock connection: the control connection ends then, and control
-// connects again. Linux is saved with its disk mounted but not the shared folders, whose files
-// the host may change meanwhile, so the monitor says Save first, and Prepare once the guest goes
-// on: the agent mounts what is not mounted, and only then do commands start. The guest's image
-// is saved before it mounts either. See DesktopOS's services/machines.md#saved-guests.
+// connects again. The monitor says Save first, and the agent writes to the disk what Linux has not
+// and drops Linux's caches. The shared folders stay mounted: the monitor keeps what Linux holds in
+// them and opens their files again as the guest resumes. A guest is first saved as it boots, before
+// the agent mounts either, and Prepare, which the monitor sends whenever the agent connects and
+// once that guest goes on, mounts what is not mounted, and only then do commands start. See
+// DesktopOS's services/machines.md#saved-guests.
 
 import (
 	"os"
@@ -14,36 +16,18 @@ import (
 	"unsafe"
 )
 
-// Closed while the disk and the shared folders are mounted, and commands may start.
-var prepared = struct {
-	sync.Mutex
-	open chan struct{}
-}{open: make(chan struct{})}
+// Closed once the disk and the shared folders are mounted, when commands may start.
+var (
+	prepared     = make(chan struct{})
+	preparedOnce sync.Once
+)
 
 // Whether the disk has been mounted, or has failed to, once: it stays mounted.
 var diskPrepared bool
 
 // waitPrepared returns once the disk and the shared folders are mounted.
 func waitPrepared() {
-	prepared.Lock()
-	open := prepared.open
-	prepared.Unlock()
-	<-open
-}
-
-func setPrepared(open bool) {
-	prepared.Lock()
-	defer prepared.Unlock()
-	select {
-	case <-prepared.open:
-		if !open {
-			prepared.open = make(chan struct{})
-		}
-	default:
-		if open {
-			close(prepared.open)
-		}
-	}
+	<-prepared
 }
 
 // prepareAll mounts the disk and the shared folders, those not already mounted, and lets commands
@@ -56,20 +40,7 @@ func prepareAll() {
 	if !foldersMounted {
 		prepareFolders()
 	}
-	setPrepared(true)
-}
-
-// prepareSave readies Linux to be saved: commands wait, the shared folders are unmounted, what is
-// not yet on the disk is written, and Linux's caches are dropped. False if a folder is in use,
-// and then the folders stay mounted.
-func prepareSave() bool {
-	setPrepared(false)
-	if !unmountFolders() {
-		setPrepared(diskPrepared)
-		return false
-	}
-	dropCaches()
-	return true
+	preparedOnce.Do(func() { close(prepared) })
 }
 
 // addRandomness gives Linux's random number generator `bytes` from the host's, which a resumed

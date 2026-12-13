@@ -17,7 +17,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -335,11 +334,10 @@ var environmentMounts = []struct {
 }
 
 // prepare mounts the environment's file systems and makes its user, once after the guest starts. What it mounted
-// is unmounted if it fails. Once prepared, it binds the shared folders again where a guest being saved unmounted
-// them (saving.go).
+// is unmounted if it fails.
 func (e *environment) prepare(user account) error {
 	if e.prepared {
-		return e.bindFolders()
+		return nil
 	}
 	root := e.root()
 	err := func() error {
@@ -364,28 +362,6 @@ func (e *environment) prepare(user account) error {
 		return err
 	}
 	e.prepared = true
-	return nil
-}
-
-// bindFolders binds /User and /Volumes into the environment where they are not.
-func (e *environment) bindFolders() error {
-	root := e.root()
-	mounted, err := sharedMounts()
-	if err != nil {
-		return err
-	}
-	for _, folder := range hostFolders {
-		target, err := insideRoot(root, folder, true)
-		if err != nil {
-			return err
-		}
-		if slices.Contains(mounted, target) {
-			continue
-		}
-		if err := syscall.Mount(folder, target, "", syscall.MS_BIND|syscall.MS_REC, ""); err != nil {
-			return fmt.Errorf("mounting %s: %w", folder, err)
-		}
-	}
 	return nil
 }
 

@@ -212,11 +212,8 @@ func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64
 				setUser(name)
 			}
 		case messageSave:
-			saving := uint32(0)
-			if prepareSave() {
-				saving = 1
-			}
-			if err := send(messageSaving, u32Bytes(saving)); err != nil {
+			dropCaches()
+			if err := send(messageSaving, nil); err != nil {
 				return err
 			}
 		case messageResolved, messageResolvedAddress:
