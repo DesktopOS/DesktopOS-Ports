@@ -117,28 +117,31 @@ func reap() {
 }
 
 // control tells the monitor the agent is ready, takes the time from it whenever it is sent, and what Linux may reach
-// and the user's name once, reclaims memory and lists processes when asked, and carries the questions names.go asks
-// and the ports listening.go finds. The connection stays open: the monitor sees the agent end when it closes.
+// and the user's name once, reclaims memory and lists processes when asked, makes the changes on the host it sends,
+// and carries the questions names.go asks and the ports listening.go finds. The connection stays open: the monitor
+// sees the agent end when it closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
 	if err != nil {
 		logf("connecting to the monitor: %v", err)
 		return
 	}
-	if err := writeMessage(connection, messageHello, u32Bytes(protocolVersion)); err != nil {
-		logf("telling the monitor: %v", err)
-		return
-	}
-
-	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
 	var writing sync.Mutex
 	send := func(kind uint32, payload []byte) error {
 		writing.Lock()
 		defer writing.Unlock()
 		return writeMessage(connection, kind, payload)
 	}
+	replays := startReplaying(send)
+	if err := send(messageHello, append(u32Bytes(protocolVersion), u32Bytes(replays.thread)...)); err != nil {
+		logf("telling the monitor: %v", err)
+		return
+	}
+
 	connectLookups(send)
 	go watchListening(send)
+
+	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
 	reclaims := make(chan uint64, 16)
 	go func() {
 		for most := range reclaims {
@@ -186,6 +189,8 @@ func control() {
 			if !body.failed {
 				reclaims <- most
 			}
+		case messageChanges:
+			replays.batches <- received.payload
 		case messageProcesses:
 			list := processList()
 			writing.Lock()

@@ -18,7 +18,7 @@ const (
 	relayPort   = 1025
 	forwardPort = 1025
 
-	protocolVersion = 7
+	protocolVersion = 8
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -49,6 +49,8 @@ const (
 	messageDatagram        = 21
 	messageListening       = 22
 	messageForward         = 23
+	messageChanges         = 24
+	messageReplayed        = 25
 )
 
 // Resolved's and ResolvedAddress's statuses.
