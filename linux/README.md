@@ -43,7 +43,8 @@ needs, and without `--mode` in the production build's.
   [config/aarch64.config](config/aarch64.config): what the guest's machine has (virtio-mmio devices,
   and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a devicetree,
   PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon, compaction, and
-  the memory control group and pressure figures the agent's reclaim uses), the system image's file
+  the memory control group and pressure figures the agent's reclaim uses), virtio-mem and the
+  memory hot-plug it grows Linux by, the system image's file
   systems, the disk's and virtio-fs with DAX for the host's shared folders, inotify, BPF and the
   network namespace the agent's socket lookup program is attached to, what Docker's containers
   need (the other namespaces, the control groups Docker limits them with, seccomp, the overlay file
@@ -86,7 +87,10 @@ needs, and without `--mode` in the production build's.
   socket, stops it 30 s after the last connection ends with no container running, watches Docker's
   control group for a running container, and answers containers' name
   lookups at their bridge's address ([docker.go](agent/docker.go),
-  [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#docker)).
+  [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#docker)). A
+  pressure trigger on `/proc/pressure/memory` wakes it when Linux's processes wait for memory, and
+  it tells the monitor, which lets Linux grow ([memory.go](agent/memory.go),
+  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#memory)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash

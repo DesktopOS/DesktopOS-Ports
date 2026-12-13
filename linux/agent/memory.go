@@ -2,16 +2,28 @@ package main
 
 // Reclaim: making free the memory Linux can do without, which the balloon then reports to the
 // host. The monitor asks for it when the guest goes idle and when the host runs short of memory.
+//
+// Growth: Linux starts with part of the memory it may have and plugs in more through virtio-mem
+// when the monitor asks. A pressure trigger wakes the agent when Linux's processes wait for memory,
+// and the agent tells the monitor with Pressure. See DesktopOS's services/machines.md#memory.
 
 import (
 	"bufio"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
+	"unsafe"
 )
 
 const (
+	// Pressure is sent when processes have waited this long for memory, in microseconds, within
+	// the window, at most once a window.
+	pressureStall  = 10_000
+	pressureWindow = 500_000
+
 	// Reclaim asks Linux for this much at a time, and stops at the first step it cannot complete.
 	reclaimStep = 32 << 20
 
@@ -26,6 +38,9 @@ const (
 // Then it compacts free memory into the blocks the balloon reports. It returns how much free
 // memory grew.
 func reclaim(most uint64) uint64 {
+	// What reclaim makes processes wait is not a shortage.
+	reclaiming.Store(true)
+	defer reclaiming.Store(false)
 	// What is not yet on the disk first, which also makes its pages ones Linux can drop. A guest
 	// asked to reclaim is about to pause, and may be stopped without running again.
 	syscall.Sync()
@@ -103,4 +118,49 @@ func memoryStalls() uint64 {
 		}
 	}
 	return 0
+}
+
+// reclaiming is true while reclaim runs.
+var reclaiming atomic.Bool
+
+// watchPressure sends Pressure with `send` each time Linux's processes have waited for memory for
+// pressureStall within pressureWindow, except while reclaim runs.
+func watchPressure(send func(kind uint32, payload []byte) error) {
+	file, err := os.OpenFile("/proc/pressure/memory", os.O_RDWR, 0)
+	if err != nil {
+		logf("watching memory pressure: %v", err)
+		return
+	}
+	defer file.Close()
+	if _, err := fmt.Fprintf(file, "some %d %d", pressureStall, pressureWindow); err != nil {
+		logf("watching memory pressure: %v", err)
+		return
+	}
+	const (
+		pollPriority = 0x2
+		pollError    = 0x8
+	)
+	descriptor := struct {
+		fd      int32
+		events  int16
+		revents int16
+	}{fd: int32(file.Fd()), events: pollPriority}
+	for {
+		descriptor.revents = 0
+		_, _, errno := syscall.Syscall6(syscall.SYS_PPOLL, uintptr(unsafe.Pointer(&descriptor)), 1, 0, 0, 0, 0)
+		if errno == syscall.EINTR {
+			continue
+		}
+		if errno != 0 || descriptor.revents&pollError != 0 {
+			logf("watching memory pressure: %v", errno)
+			return
+		}
+		if descriptor.revents&pollPriority == 0 || reclaiming.Load() {
+			continue
+		}
+		if err := send(messagePressure, nil); err != nil {
+			logf("telling the monitor: %v", err)
+			return
+		}
+	}
 }

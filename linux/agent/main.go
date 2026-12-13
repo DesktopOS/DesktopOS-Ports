@@ -118,9 +118,9 @@ func reap() {
 
 // control tells the monitor the agent is ready, takes the time from it whenever it is sent, and what Linux may reach
 // and the user's name once, reclaims memory and lists processes when asked, makes the changes on the host it sends,
-// and carries the questions names.go asks, the ports listening.go finds and whether docker.go finds containers
-// running. The connection stays open: the monitor
-// sees the agent end when it closes.
+// and carries the questions names.go asks, the ports listening.go finds, whether docker.go finds containers
+// running and when memory.go finds Linux short of memory. The connection stays open: the monitor sees the agent
+// end when it closes.
 func control() {
 	connection, err := vsockConnect(controlPort)
 	if err != nil {
@@ -142,6 +142,7 @@ func control() {
 	connectLookups(send)
 	go watchListening(send)
 	go watchContainers(send)
+	go watchPressure(send)
 
 	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
 	reclaims := make(chan uint64, 16)
