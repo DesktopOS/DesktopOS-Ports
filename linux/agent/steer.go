@@ -1,7 +1,7 @@
 package main
 
 // How connections and datagrams for other addresses reach the agent. Every address is Linux's own, by a local
-// route covering each family in the local table, so what a program sends anywhere arrives back on loopback. A BPF
+// route covering each family, so what a program sends anywhere arrives back on loopback. A BPF
 // program in the kernel's socket lookup (sk_lookup) then gives what is for an address other than loopback's to one of
 // the agent's sockets, from a socket map holding the four: TCP and UDP for IPv4 and IPv6. A connection the agent
 // accepts has the address it was for as its local address, and a datagram carries its own.
@@ -280,8 +280,9 @@ func bringUpLoopback() error {
 	return call(syscall.SIOCSIFFLAGS)
 }
 
-// addAnyRoute makes every address of `family` local, by a route for the whole family to the loopback interface in
-// the local table, sending from `source`.
+// addAnyRoute makes every address of `family` local, by a route for the whole family to the loopback interface,
+// sending from `source`. It is in the main table, not the local one, so that a more specific route there, such as
+// that of Docker's bridge, still takes what is for its addresses.
 func addAnyRoute(family int, source net.IP) error {
 	loopback, err := net.InterfaceByName("lo")
 	if err != nil {
@@ -302,8 +303,8 @@ func addAnyRoute(family int, source net.IP) error {
 		}
 		return out
 	}
-	// struct rtmsg: the family, no prefix, the local table, a host-scoped local route.
-	body := []byte{byte(family), 0, 0, 0, syscall.RT_TABLE_LOCAL, syscall.RTPROT_STATIC, syscall.RT_SCOPE_HOST,
+	// struct rtmsg: the family, no prefix, the main table, a host-scoped local route.
+	body := []byte{byte(family), 0, 0, 0, syscall.RT_TABLE_MAIN, syscall.RTPROT_STATIC, syscall.RT_SCOPE_HOST,
 		syscall.RTN_LOCAL, 0, 0, 0, 0}
 	body = append(body, attribute(syscall.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(loopback.Index)))...)
 	body = append(body, attribute(syscall.RTA_PREFSRC, source)...)

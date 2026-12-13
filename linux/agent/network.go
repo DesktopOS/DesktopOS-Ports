@@ -170,6 +170,10 @@ func acceptRelayed(listener net.Listener) {
 // cannot make is reset, as is the program's when the host's is.
 func relayStream(guest *net.TCPConn) {
 	destination := guest.LocalAddr().(*net.TCPAddr).AddrPort()
+	if forContainerNames(destination) {
+		serveStream(guest)
+		return
+	}
 	host, err := openRelay(protocolTCP, destination)
 	if err != nil {
 		guest.SetLinger(0)
@@ -333,6 +337,11 @@ func (e *exchange) run() {
 	}
 	reply := connected.(*net.UDPConn)
 	defer reply.Close()
+	if forContainerNames(e.destination) {
+		go e.read(reply)
+		e.answerNames(reply)
+		return
+	}
 	host, err := openRelay(protocolUDP, e.destination)
 	if err != nil {
 		// Held until idle, so that what the program sends meanwhile is dropped rather than asked for again.
@@ -341,23 +350,7 @@ func (e *exchange) run() {
 	}
 	defer host.Close()
 
-	// The program's later datagrams, which arrive on the connected socket.
-	go func() {
-		buffer := make([]byte, 65536)
-		for {
-			count, err := reply.Read(buffer)
-			if err != nil {
-				if !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) {
-					continue
-				}
-				return
-			}
-			select {
-			case e.outgoing <- append([]byte(nil), buffer[:count]...):
-			default:
-			}
-		}
-	}()
+	go e.read(reply)
 	// What the host receives, from where the program sent.
 	go func() {
 		for {
@@ -382,6 +375,46 @@ func (e *exchange) run() {
 			if writeMessage(host, messageDatagram, datagram) != nil {
 				return
 			}
+		case <-check.C:
+			if e.idle() {
+				return
+			}
+		}
+	}
+}
+
+// read passes the program's later datagrams, which arrive on the connected socket `reply`, to the exchange until it
+// is closed.
+func (e *exchange) read(reply *net.UDPConn) {
+	buffer := make([]byte, 65536)
+	for {
+		count, err := reply.Read(buffer)
+		if err != nil {
+			if !errors.Is(err, net.ErrClosed) && !errors.Is(err, os.ErrDeadlineExceeded) {
+				continue
+			}
+			return
+		}
+		select {
+		case e.outgoing <- append([]byte(nil), buffer[:count]...):
+		default:
+		}
+	}
+}
+
+// answerNames answers each question the program sends, as names.go does, until the exchange is idle.
+func (e *exchange) answerNames(reply *net.UDPConn) {
+	check := time.NewTicker(exchangeIdle / 3)
+	defer check.Stop()
+	for {
+		select {
+		case question := <-e.outgoing:
+			e.touch()
+			go func() {
+				if answer := answerQuestion(question, true); answer != nil {
+					reply.Write(answer)
+				}
+			}()
 		case <-check.C:
 			if e.idle() {
 				return

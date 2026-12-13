@@ -12,14 +12,16 @@ import (
 const (
 	// The host port the agent tells the monitor it is ready on, the guest port it takes commands on, the host port it
 	// relays each connection elsewhere to, the guest port the monitor passes each connection to a server in Linux
-	// to, and the guest port it serves the user's files to the host on.
+	// to, the guest port it serves the user's files to the host on, and the guest port the monitor passes each
+	// connection to Docker's socket to.
 	controlPort = 1024
 	commandPort = 1024
 	relayPort   = 1025
 	forwardPort = 1025
 	filesPort   = 1026
+	dockerPort  = 1027
 
-	protocolVersion = 9
+	protocolVersion = 10
 
 	// The most bytes a message carries: a message with its header fits in 64 KiB.
 	mostPayload = 64<<10 - 8
@@ -67,6 +69,7 @@ const (
 	messageWatch           = 38
 	messageUnwatch         = 39
 	messageAnswer          = 40
+	messageContainers      = 41
 )
 
 // Resolved's and ResolvedAddress's statuses.

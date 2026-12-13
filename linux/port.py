@@ -39,6 +39,22 @@ ALPINE = {
     },
 }
 
+# Docker's engine, which the agent starts for the first connection to it: the static programs Docker releases for Linux,
+# but for its command and containerd's, which nothing in Linux runs.
+DOCKER_VERSION = "29.10.2"
+DOCKER = {
+    "x86_64": {
+        "url": f"https://download.docker.com/linux/static/stable/x86_64/docker-{DOCKER_VERSION}.tgz",
+        "sha256": "6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9",
+    },
+    "aarch64": {
+        "url": f"https://download.docker.com/linux/static/stable/aarch64/docker-{DOCKER_VERSION}.tgz",
+        "sha256": "99b00c61e432feedd1c723fb95c9d8b639e7d46948d527346764f467611d205f",
+    },
+}
+DOCKER_PROGRAMS = ("dockerd", "docker-proxy", "docker-init", "containerd", "containerd-shim-runc-v2", "runc")
+DOCKER_DIRECTORY = "usr/bin"
+
 # musl's <elf.h>, which the kernel's programs for the build machine include and macOS lacks.
 MUSL = {
     "url": "https://musl.libc.org/releases/musl-1.2.5.tar.gz",
@@ -229,8 +245,22 @@ def build_disk_template(port):
         SOURCE_DATE_EPOCH=str(DISK_TIME),
     )
     options = f"root_owner=0:0,hash_seed={DISK_UUID},assume_storage_prezeroed=1,nodiscard"
-    command = [mke2fs, "-q", "-F", "-t", "ext4", "-b", str(DISK_BLOCK), "-J", f"size={DISK_JOURNAL}", "-U", DISK_UUID,
-               "-E", options, disk]
+    command = [
+        mke2fs,
+        "-q",
+        "-F",
+        "-t",
+        "ext4",
+        "-b",
+        str(DISK_BLOCK),
+        "-J",
+        f"size={DISK_JOURNAL}",
+        "-U",
+        DISK_UUID,
+        "-E",
+        options,
+        disk,
+    ]
     subprocess.run(command, env=environment, check=True)
 
     # Only the extents the file holds are read, and of them only blocks that are not zeroes are kept.
@@ -268,8 +298,8 @@ def build_disk_template(port):
 
 
 def build_image(port, agent, template):
-    """System.img: Alpine's files, the agent, the disk's template and where the disk and the host's folders are
-    mounted, as a read-only EROFS image of whole blocks, every file root's."""
+    """System.img: Alpine's files, the agent, Docker's engine, the disk's template and where the disk and the host's
+    folders are mounted, as a read-only EROFS image of whole blocks, every file root's."""
     alpine = ALPINE[port.architecture]
     combined = port.build / "image.tar"
     with tarfile.open(port.download(alpine["url"], alpine["sha256"])) as source, tarfile.open(combined, "w") as tar:
@@ -301,6 +331,14 @@ def build_image(port, agent, template):
             entry.size, entry.mode = file.stat().st_size, 0o755 if path == AGENT else 0o644
             with open(file, "rb") as contents:
                 tar.addfile(entry, contents)
+        docker = DOCKER[port.architecture]
+        name = f"docker-{DOCKER_VERSION}-{port.architecture}.tgz"
+        with tarfile.open(port.download(docker["url"], docker["sha256"], name)) as engine:
+            for program in DOCKER_PROGRAMS:
+                member = engine.getmember(f"docker/{program}")
+                entry = tarfile.TarInfo(f"./{DOCKER_DIRECTORY}/{program}")
+                entry.size, entry.mode = member.size, 0o755
+                tar.addfile(entry, engine.extractfile(member))
 
     image = port.build / "System.img"
     image.unlink(missing_ok=True)
@@ -325,13 +363,24 @@ def build_image(port, agent, template):
 
 
 def licenses(port, image_tar):
-    """The licenses of what the bundle holds: Linux's, and a list of the Alpine packages in the image, each with
-    the license its package names."""
+    """The licenses of what the bundle holds: Linux's, a list of the Alpine packages in the image, each with the
+    license its package names, and Docker's engine's."""
     found = {
         "Licenses/Linux.txt": port.source / "COPYING",
         "Licenses/GPL-2.0.txt": port.source / "LICENSES" / "preferred" / "GPL-2.0",
         "Licenses/Linux-syscall-note.txt": port.source / "LICENSES" / "exceptions" / "Linux-syscall-note",
+        "Licenses/Apache-2.0.txt": port.source / "LICENSES" / "dual" / "Apache-2.0",
+        "Licenses/MIT.txt": port.source / "LICENSES" / "preferred" / "MIT",
     }
+    docker = port.build / "Docker.txt"
+    docker.write_text(
+        f"The system image holds Docker Engine {DOCKER_VERSION}'s programs for Linux, as Docker releases them:\n\n"
+        "dockerd and docker-proxy (Moby): Apache-2.0\n"
+        "containerd and containerd-shim-runc-v2: Apache-2.0\n"
+        "runc: Apache-2.0\n"
+        "docker-init (tini): MIT\n"
+    )
+    found["Licenses/Docker.txt"] = docker
     with tarfile.open(image_tar) as tar:
         database = tar.extractfile("./lib/apk/db/installed").read().decode()
     lines = ["The system image holds these Alpine Linux packages, each under the license named.", ""]

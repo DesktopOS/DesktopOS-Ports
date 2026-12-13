@@ -3,7 +3,8 @@
 This port builds the Linux that DesktopOS runs in a virtual machine for the `linux` command
 ([services/machines.md](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md)):
 a [Linux 7.3.8](https://kernel.org) kernel and a system image of
-[Alpine Linux 3.25](https://alpinelinux.org)'s root file system with the agent, as the `Linux`
+[Alpine Linux 3.25](https://alpinelinux.org)'s root file system with the agent and
+[Docker Engine 29.10.2](https://docs.docker.com/engine/)'s static programs, as the `Linux`
 bundle for x86_64 and aarch64. It is not a program: the Machines service reads its files. No release
 holds it.
 
@@ -24,6 +25,8 @@ Linux/Kernel                       the kernel: on x86_64 an ELF file whose entry
 Linux/System.img                   the system image, EROFS
 Linux/Licenses/Linux.txt           Linux's COPYING, with GPL-2.0.txt and Linux-syscall-note.txt
 Linux/Licenses/Alpine.txt          the image's Alpine packages and each one's license
+Linux/Licenses/Docker.txt          Docker's programs and each one's license, with Apache-2.0.txt and
+                                   MIT.txt
 ```
 
 Linux's source has files whose names differ only in case, so on a Mac its source, build and work
@@ -42,7 +45,9 @@ needs, and without `--mode` in the production build's.
   PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon, compaction, and
   the memory control group and pressure figures the agent's reclaim uses), the system image's file
   systems, the disk's and virtio-fs with DAX for the host's shared folders, inotify, BPF and the
-  network namespace the agent's socket lookup program is attached to, and nothing else, with no
+  network namespace the agent's socket lookup program is attached to, what Docker's containers
+  need (the other namespaces, the control groups Docker limits them with, seccomp, the overlay file
+  system and a bridge of virtual Ethernet pairs), and nothing else, with no
   modules and no initial RAM disk. A build stops when the configuration lacks an option the fragment
   turns on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without its
   symbols on x86_64, and `Image` on aarch64.
@@ -59,7 +64,7 @@ needs, and without `--mode` in the production build's.
   protocol](https://github.com/desktopos/DesktopOS/blob/master/services/machines/agent.md). It
   relays Linux's connections to the host ([the
   network](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#the-network)): it
-  routes every address to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
+  routes every address but Docker's bridge's to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
   that gives it each connection and datagram for an address outside loopback's. While commands run,
   it reads `/proc/net/tcp` and `tcp6` each second for the ports Linux's servers listen on, which the
   host then listens on, and connects the host's connections to them
@@ -77,14 +82,21 @@ needs, and without `--mode` in the production build's.
   It serves the Linux user's home to the host on four threads that hold the user's rights
   ([files.go](agent/files.go),
   [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#linux-files-on-the-host)).
+  It starts Docker's engine for the host's first connection to it and relays each to the engine's
+  socket, stops it 30 s after the last connection ends with no container running, watches Docker's
+  control group for a running container, and answers containers' name
+  lookups at their bridge's address ([docker.go](agent/docker.go),
+  [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#docker)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KiB blocks, a 64 MiB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash
   seed. Its blocks that are not zeroes are kept, gzipped, as `/usr/lib/desktop/disk.gz`, which the
   agent writes to a disk that has no file system ([port.py](port.py) describes the format). The agent
   mounts it without `nosuid`, so `sudo` works in the environments on it.
-- **The system image** is Alpine's minirootfs for the architecture as released, with the agent, the
-  disk's file system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
+- **The system image** is Alpine's minirootfs for the architecture as released, with the agent,
+  Docker's engine from its static release for the architecture (`dockerd`, `docker-proxy`,
+  `docker-init`, `containerd`, `containerd-shim-runc-v2` and `runc`, in `/usr/bin`), the disk's file
+  system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
   where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, and an
   `/etc/resolv.conf` naming the agent's DNS server at `127.0.0.53` added, made into an EROFS image
   with 4 KiB blocks, no compression and no file's end kept beside its inode, which Linux needs to

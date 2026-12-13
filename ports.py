@@ -128,10 +128,11 @@ def pinned(path: Path) -> str:
     return run(["git", "-C", path, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
 
 
-def download(url: str, sha256: str) -> Path:
-    """build/downloads/<file>: `url`, fetched once and checked against `sha256`."""
+def download(url: str, sha256: str, name: str | None = None) -> Path:
+    """build/downloads/<file>: `url`, fetched once and checked against `sha256`. The file is `name`, or the URL's
+    last part, which two downloads may share."""
     DOWNLOADS.mkdir(parents=True, exist_ok=True)
-    path = DOWNLOADS / url.rsplit("/", 1)[1]
+    path = DOWNLOADS / (name or url.rsplit("/", 1)[1])
     if path.is_file() and digest(path) == sha256:
         return path
     partial = path.with_name(path.name + ".partial")
@@ -1035,9 +1036,10 @@ class Port:
             return self.recipe.ARCHIVE["sha256"]
         return pinned(upstream(self.name, self.recipe))
 
-    def download(self, url: str, sha256: str) -> Path:
-        """build/downloads/<file>: a file the build needs besides its upstream, fetched once and checked."""
-        return download(url, sha256)
+    def download(self, url: str, sha256: str, name: str | None = None) -> Path:
+        """build/downloads/<file>: a file the build needs besides its upstream, fetched once and checked, and named
+        `name` if the URL's last part is not enough to tell it from another's."""
+        return download(url, sha256, name)
 
     def gn(self, targets: list[str], args: dict[str, object] | None = None, labels: list[str] | None = None) -> Path:
         """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/<port>-<arch>, and returns
