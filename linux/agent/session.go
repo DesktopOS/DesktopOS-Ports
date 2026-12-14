@@ -27,14 +27,14 @@ func commandEnvironment(user account, shell string, image, given []string) []str
 // behind on the terminal writes.
 const drainTime = 200 * time.Millisecond
 
-// A connection from the monitor, which runs one command.
+// A connection from the worker, which runs one command.
 type session struct {
 	connection *os.File
 	writing    sync.Mutex
 	terminal   bool
 	// The terminal's size, as it is when the command starts.
 	rows, columns uint16
-	// What the monitor sends after Start, until the connection ends.
+	// What the worker sends after Start, until the connection ends.
 	incoming chan message
 	// Input sent before the command started, which it is given first.
 	early []message
@@ -59,7 +59,7 @@ func (s *session) exit(status uint32) {
 	s.send(messageExit, append(u32Bytes(exitCode), u32Bytes(status)...))
 }
 
-// fail tells the monitor a command could not start, as a shell would: a message and status 127.
+// fail tells the worker a command could not start, as a shell would: a message and status 127.
 func (s *session) fail(format string, arguments ...any) {
 	s.say(fmt.Sprintf("linux: "+format+"\n", arguments...))
 	s.exit(127)
@@ -71,7 +71,7 @@ func (s *session) refuse(text string) {
 	s.exit(1)
 }
 
-// receive reads what the monitor sends after Start into incoming, until the connection ends.
+// receive reads what the worker sends after Start into incoming, until the connection ends.
 func (s *session) receive() {
 	defer close(s.incoming)
 	for {
@@ -104,7 +104,7 @@ func serve(connection *os.File) {
 	}
 	s.terminal = flags&startTerminal != 0
 	go s.receive()
-	// Once the session is done, what the monitor still sends is dropped, until the connection ends.
+	// Once the session is done, what the worker still sends is dropped, until the connection ends.
 	defer func() {
 		go func() {
 			for range s.incoming {
@@ -297,7 +297,7 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		}(output, uint32(index+1))
 	}
 
-	// Input and resizes from the monitor. The command is hung up on if the connection ends first.
+	// Input and resizes from the worker. The command is hung up on if the connection ends first.
 	go func() {
 		s.take(input, controller)
 		children.signal(pid, syscall.SIGHUP)
@@ -327,7 +327,7 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 	s.send(messageExit, binary.LittleEndian.AppendUint32(u32Bytes(kind), value))
 }
 
-// take passes what the monitor sends to the command, what it sent before the command started first,
+// take passes what the worker sends to the command, what it sent before the command started first,
 // until the connection ends.
 func (s *session) take(input io.WriteCloser, controller *os.File) {
 	early := s.early

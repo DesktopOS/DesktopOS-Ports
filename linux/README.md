@@ -1,11 +1,11 @@
 # linux
 
 This port builds the Linux that DesktopOS runs in a virtual machine for the `linux` command
-([services/machines.md](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md)):
+([services/vms.md](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md)):
 a [Linux 7.3.8](https://kernel.org) kernel and a system image of
 [Alpine Linux 3.25](https://alpinelinux.org)'s root file system with the agent and
 [Docker Engine 29.10.2](https://docs.docker.com/engine/)'s static programs, as the `Linux`
-bundle for x86_64 and aarch64. It is not a program: the Machines service reads its files. No release
+bundle for x86_64 and aarch64. It is not a program: VmManager reads its files. No release
 holds it.
 
 ## Building and installing
@@ -20,7 +20,7 @@ brew install make gnu-sed erofs-utils e2fsprogs
 stages `out/aarch64/Linux`:
 
 ```
-Linux/Kernel                       the kernel: on x86_64 an ELF file whose entry the monitor jumps
+Linux/Kernel                       the kernel: on x86_64 an ELF file whose entry the worker jumps
                                    to, and on aarch64 the image the arm64 boot protocol loads
 Linux/System.img                   the system image, EROFS
 Linux/Licenses/Linux.txt           Linux's COPYING, with GPL-2.0.txt and Linux-syscall-note.txt
@@ -62,40 +62,40 @@ needs, and without `--mode` in the production build's.
   define one.
 - **The agent** ([agent](agent)) is a static Go program built with the SDK's Go toolchain for Linux,
   with no cgo. It is the guest's first process, at `/usr/lib/desktop/agent`, and speaks [the agent's
-  protocol](https://github.com/desktopos/DesktopOS/blob/master/services/machines/agent.md). It
+  protocol](https://github.com/desktopos/DesktopOS/blob/master/services/vms/agent.md). It
   relays Linux's connections to the host ([the
-  network](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#the-network)): it
+  network](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-network)): it
   routes every address but Docker's bridge's to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
   that gives it each connection and datagram for an address outside loopback's. While commands run,
   it reads `/proc/net/tcp` and `tcp6` each second for the ports Linux's servers listen on, which the
   host then listens on, and connects the host's connections to them
   ([listening.go](agent/listening.go)). It pulls the images commands run in
-  ([environments](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#environments))
+  ([environments](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#environments))
   from their registries with Go's HTTP client and Alpine's certificates ([registry.go](agent/registry.go)),
   unpacks their layers on the disk ([unpack.go](agent/unpack.go)), and sets them up and runs
   commands in them chrooted ([environments.go](agent/environments.go)). It mounts the shared folders
-  with `dax=inode`, so Linux maps the files the monitor marks
-  ([mapped files](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#mapped-files)).
+  with `dax=inode`, so Linux maps the files the worker marks
+  ([mapped files](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#mapped-files)).
   One thread of its own makes again in Linux the changes the host makes in the shared folders, so
   inotify reports them
   ([replay.go](agent/replay.go),
-  [changes on the host](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#changes-on-the-host)).
+  [changes on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#changes-on-the-host)).
   It serves the Linux user's home to the host on four threads that hold the user's rights
   ([files.go](agent/files.go),
-  [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#linux-files-on-the-host)).
+  [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#linux-files-on-the-host)).
   It starts Docker's engine for the host's first connection to it and relays each to the engine's
   socket, stops it 30 s after the last connection ends with no container running, watches Docker's
   control group for a running container, and answers containers' name
   lookups at their bridge's address ([docker.go](agent/docker.go),
-  [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#docker)). A
+  [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#docker)). A
   pressure trigger on `/proc/pressure/memory` wakes it when Linux's processes wait for memory, and
-  it tells the monitor, which lets Linux grow ([memory.go](agent/memory.go),
-  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#memory)). It
-  mounts the disk and the shared folders only once the monitor says so, after saving the guest as it
+  it tells the worker, which lets Linux grow ([memory.go](agent/memory.go),
+  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#memory)). It
+  mounts the disk and the shared folders only once the worker says so, after saving the guest as it
   first starts, and readies Linux to be saved by writing out what Linux has not and dropping its
-  caches, the shared folders staying mounted; a resumed guest's agent connects to the monitor again
+  caches, the shared folders staying mounted; a resumed guest's agent connects to the worker again
   and reseeds Linux's random number generator from the host's ([saving.go](agent/saving.go),
-  [saved guests](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#saved-guests)).
+  [saved guests](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#saved-guests)).
 - **The disk's file system** is what `mke2fs` makes on an empty sparse file a terabyte long: ext4
   with 4 KB blocks, a 64 MB journal, two backups of the superblock and flex groups of 1024 groups,
   told the disk reads as zeroes, so it zeroes no inode table or journal, with a fixed UUID and hash

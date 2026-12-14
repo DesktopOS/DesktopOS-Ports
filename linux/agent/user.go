@@ -24,13 +24,13 @@ type account struct {
 }
 
 var (
-	// The user, once the monitor has named it; ready is closed then, and commands wait for it.
+	// The user, once the worker has named it; ready is closed then, and commands wait for it.
 	user      account
 	ready     = make(chan struct{})
 	readyOnce sync.Once
 )
 
-// waitForUser returns the user once the monitor has named it, and the disk and the shared folders
+// waitForUser returns the user once the worker has named it, and the disk and the shared folders
 // are mounted.
 func waitForUser() account {
 	<-ready
@@ -38,7 +38,7 @@ func waitForUser() account {
 	return user
 }
 
-// setUser makes the user `name`, once: the monitor names it after every Hello, the same each time.
+// setUser makes the user `name`, once: the worker names it after every Hello, the same each time.
 func setUser(name string) {
 	readyOnce.Do(func() {
 		if name == "" || strings.ContainsAny(name, ":\n/") || taken("/etc/passwd", name) || taken("/etc/group", name) {

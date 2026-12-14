@@ -1,12 +1,12 @@
 package main
 
-// Docker: the engine runs in Linux, from the image, as root. The monitor connects to dockerPort for each connection a
+// Docker: the engine runs in Linux, from the image, as root. The worker connects to dockerPort for each connection a
 // program on the host makes to Docker's socket, and the agent relays it to the engine's, starting the engine first if
 // it is not running. Containers' control groups are under dockerCgroup, which the agent watches: while it holds a
-// process, a container runs, and the monitor is told, so that it counts the guest as in use. The engine is stopped
+// process, a container runs, and the worker is told, so that it counts the guest as in use. The engine is stopped
 // once it has had neither a connection nor a running container for dockerIdle, since even idle it keeps the guest
 // from pausing. Containers look names up at their bridge's address, where the agent answers as it does at
-// 127.0.0.53. See DesktopOS's services/machines.md#docker.
+// 127.0.0.53. See DesktopOS's services/vms.md#docker.
 
 import (
 	"errors"
@@ -190,7 +190,7 @@ var devNull = sync.OnceValue(func() *os.File {
 	return file
 })
 
-// serveDocker relays each connection the monitor makes to dockerPort, which `listener` listens on, to the engine.
+// serveDocker relays each connection the worker makes to dockerPort, which `listener` listens on, to the engine.
 func serveDocker(listener int) {
 	for {
 		connection, err := vsockAccept(listener, true)
@@ -273,7 +273,7 @@ func watchContainers(send func(kind uint32, payload []byte) error) {
 			}
 			containersRunning(running)
 			if err := send(messageContainers, u32Bytes(flag)); err != nil {
-				logf("telling the monitor: %v", err)
+				logf("telling the worker: %v", err)
 			}
 		}
 		if _, err := syscall.Read(watcher, buffer); err != nil && err != syscall.EINTR {

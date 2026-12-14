@@ -4,7 +4,7 @@ This port builds [Docker CLI 29.10.2](../external/docker-cli), Docker's command-
 in Go, as the `docker` bundle for aarch64 and x86_64, with the SDK's `desktop-go` and cgo (see
 [Go ports](../README.md#go-ports)). It speaks to the Docker engine that DesktopOS runs in Linux,
 through `/dev/docker`
-([services/machines.md](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#docker)),
+([services/vms.md](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#docker)),
 so it needs the [linux](../linux/README.md) bundle installed too.
 
 ## Building and installing
@@ -45,7 +45,7 @@ serves the folder Terminal is in at `http://localhost:8080`, once the person all
   the program, without DWARF, and with the `grpcnotrace` tag.
 - [patches](patches): the default host is `unix:///dev/docker`. `DOCKER_HOST`, `-H` and contexts
   name others as usual.
-- Its manifest declares `machines.docker`, and `network:internet` and `network:local` for signing in
+- Its manifest declares `vms.docker`, and `network:internet` and `network:local` for signing in
   to Docker Hub in a browser and for engines elsewhere. Run from Terminal, it has them as Terminal's
   shell does. Pulling images is the engine's, in Linux.
 
@@ -56,4 +56,4 @@ serves the folder Terminal is in at `http://localhost:8080`, once the person all
   patch for the release the CLI locks.
 - Real-time signals are not passed on to a container.
 - Only images of the computer's architecture run
-  ([limitations](https://github.com/desktopos/DesktopOS/blob/master/services/machines.md#limitations)).
+  ([limitations](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#limitations)).

@@ -1,6 +1,6 @@
 package main
 
-// The processes the monitor lists under the guest, read from /proc.
+// The processes the worker lists under the guest, read from /proc.
 
 import (
 	"bytes"

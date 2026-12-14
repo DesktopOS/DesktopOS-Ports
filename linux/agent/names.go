@@ -1,7 +1,7 @@
 package main
 
 // Names, looked up on the host: Linux's resolv.conf names the agent at 127.0.0.53, which answers DNS questions over
-// UDP and TCP by asking the monitor on the control connection, so Linux sees the names the host does. It answers
+// UDP and TCP by asking the worker on the control connection, so Linux sees the names the host does. It answers
 // questions for addresses (A, AAAA) and the names of addresses (PTR), and no others.
 
 import (
@@ -20,7 +20,7 @@ const (
 	stubAddress = "127.0.0.53:53"
 	// How long Linux may keep an answer. The host keeps its own as long as the records allow.
 	answerTTL = 10
-	// How long a question waits for the monitor.
+	// How long a question waits for the worker.
 	questionWait = 15 * time.Second
 	// How long a TCP connection waits for its next question.
 	streamIdle = 10 * time.Second
@@ -43,7 +43,7 @@ const (
 	codeRefused  = 5
 )
 
-// The monitor's side of lookups: questions sent on the control connection and answered by ID.
+// The worker's side of lookups: questions sent on the control connection and answered by ID.
 var lookups = struct {
 	sync.Mutex
 	send    func(kind uint32, payload []byte) error
@@ -63,7 +63,7 @@ func connectLookups(send func(kind uint32, payload []byte) error) {
 	}
 }
 
-// answerLookup passes the monitor's answer, Resolved's or ResolvedAddress's payload, to the question with its ID.
+// answerLookup passes the worker's answer, Resolved's or ResolvedAddress's payload, to the question with its ID.
 func answerLookup(payload []byte) {
 	if len(payload) < 4 {
 		return
@@ -78,7 +78,7 @@ func answerLookup(payload []byte) {
 	}
 }
 
-// ask sends the monitor a question of `kind`, `body` after its ID, and returns the answer after the ID, or nothing if
+// ask sends the worker a question of `kind`, `body` after its ID, and returns the answer after the ID, or nothing if
 // none came.
 func ask(kind uint32, body []byte) ([]byte, bool) {
 	select {

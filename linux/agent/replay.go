@@ -1,11 +1,11 @@
 package main
 
-// Changes made on the host to the shared folders, made again in Linux. The monitor watches the
+// Changes made on the host to the shared folders, made again in Linux. The worker watches the
 // directories Linux holds and sends Changes for what Linux was told otherwise; one thread, locked
-// for the agent's life, makes each at its path under hostMount, and the monitor, which knows the
+// for the agent's life, makes each at its path under hostMount, and the worker, which knows the
 // thread by its ID, answers that thread's requests as done without changing anything on the host.
 // Linux then drops what it cached of the name and reports the change to inotify as it would one
-// made in Linux. See DesktopOS's services/machines.md#changes-on-the-host.
+// made in Linux. See DesktopOS's services/vms.md#changes-on-the-host.
 
 import (
 	"runtime"
@@ -30,7 +30,7 @@ func startReplaying(send func(kind uint32, payload []byte) error) *replayer {
 	r := &replayer{batches: make(chan []byte, 16)}
 	started := make(chan uint32)
 	go func() {
-		// Never unlocked, so the thread ends with the agent and the ID the monitor has stays this
+		// Never unlocked, so the thread ends with the agent and the ID the worker has stays this
 		// thread's.
 		runtime.LockOSThread()
 		started <- uint32(syscall.Gettid())
@@ -49,10 +49,10 @@ func startReplaying(send func(kind uint32, payload []byte) error) *replayer {
 				}
 			}
 			if body.failed {
-				logf("the monitor sent malformed changes")
+				logf("the worker sent malformed changes")
 			}
 			if err := send(messageReplayed, u32Bytes(batch)); err != nil {
-				logf("telling the monitor: %v", err)
+				logf("telling the worker: %v", err)
 			}
 		}
 	}()

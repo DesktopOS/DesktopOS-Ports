@@ -10,7 +10,7 @@ APPLICATION = None
 
 # The engine, and the internet and the local network for signing in to Docker Hub in a browser and for engines
 # elsewhere.
-USES = ["machines.docker", "network:internet", "network:local"]
+USES = ["vms.docker", "network:internet", "network:local"]
 
 VERSION = "29.10.2"
 

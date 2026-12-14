@@ -1,13 +1,13 @@
 package main
 
-// Saving and resuming. The monitor can save the guest to a file and resume it later, even in another
-// monitor, which ends every vsock connection: the control connection ends then, and control
-// connects again. The monitor says Save first, and the agent writes to the disk what Linux has not
-// and drops Linux's caches. The shared folders stay mounted: the monitor keeps what Linux holds in
+// Saving and resuming. The worker can save the guest to a file and resume it later, even in another
+// worker, which ends every vsock connection: the control connection ends then, and control
+// connects again. The worker says Save first, and the agent writes to the disk what Linux has not
+// and drops Linux's caches. The shared folders stay mounted: the worker keeps what Linux holds in
 // them and opens their files again as the guest resumes. A guest is first saved as it boots, before
-// the agent mounts either, and Prepare, which the monitor sends whenever the agent connects and
+// the agent mounts either, and Prepare, which the worker sends whenever the agent connects and
 // once that guest goes on, mounts what is not mounted, and only then do commands start. See
-// DesktopOS's services/machines.md#saved-guests.
+// DesktopOS's services/vms.md#saved-guests.
 
 import (
 	"os"

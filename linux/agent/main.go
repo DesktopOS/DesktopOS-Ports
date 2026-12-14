@@ -1,5 +1,5 @@
 // The agent: the first process of a DesktopOS Linux guest. It prepares the system, tells the
-// monitor it is ready, and runs the commands the monitor asks for. See README.md.
+// worker it is ready, and runs the commands the worker asks for. See README.md.
 package main
 
 import (
@@ -121,7 +121,7 @@ var link struct {
 	connection *os.File
 }
 
-var errNotConnected = errors.New("not connected to the monitor")
+var errNotConnected = errors.New("not connected to the worker")
 
 // send writes a message on the control connection.
 func send(kind uint32, payload []byte) error {
@@ -133,8 +133,8 @@ func send(kind uint32, payload []byte) error {
 	return writeMessage(link.connection, kind, payload)
 }
 
-// control tells the monitor the agent is ready, and connects again whenever the connection ends, as it does when the
-// guest is saved and resumed (saving.go). It mounts the disk and the shared folders when the monitor says Prepare,
+// control tells the worker the agent is ready, and connects again whenever the connection ends, as it does when the
+// guest is saved and resumed (saving.go). It mounts the disk and the shared folders when the worker says Prepare,
 // takes the time from it whenever it is sent, and what Linux may reach and the user's name, readies Linux to be
 // saved, reclaims memory and lists processes when asked, makes the changes on the host it sends, and carries the
 // questions names.go asks, the ports listening.go finds, whether docker.go finds containers running and when
@@ -152,7 +152,7 @@ func control() {
 		for most := range reclaims {
 			freed := reclaim(most)
 			if err := send(messageReclaimed, u64Bytes(freed)); err != nil {
-				logf("telling the monitor: %v", err)
+				logf("telling the worker: %v", err)
 			}
 		}
 	}()
@@ -160,7 +160,7 @@ func control() {
 	for {
 		connection, err := vsockConnect(controlPort)
 		if err != nil {
-			logf("connecting to the monitor: %v", err)
+			logf("connecting to the worker: %v", err)
 			time.Sleep(time.Second)
 			continue
 		}
@@ -175,11 +175,11 @@ func control() {
 		link.connection = nil
 		link.Unlock()
 		connection.Close()
-		logf("the monitor's connection ended: %v", err)
+		logf("the worker's connection ended: %v", err)
 	}
 }
 
-// serveControl answers what the monitor sends on `connection` until it ends.
+// serveControl answers what the worker sends on `connection` until it ends.
 func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64) error {
 	for {
 		received, err := readMessage(connection)
@@ -227,7 +227,7 @@ func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64
 			replays.batches <- received.payload
 		case messageProcesses:
 			if err := send(messageProcessList, processList()); err != nil {
-				logf("telling the monitor: %v", err)
+				logf("telling the worker: %v", err)
 			}
 		}
 	}
@@ -275,7 +275,7 @@ func main() {
 		}()
 	}
 	go serveForwards()
-	// Listening before the monitor hears the agent is ready, which is when it connects.
+	// Listening before the worker hears the agent is ready, which is when it connects.
 	if files, err := vsockListen(filesPort); err != nil {
 		logf("listening for the host's file requests: %v", err)
 	} else {

@@ -1,10 +1,10 @@
 package main
 
 // Servers in Linux, which the host can connect to. While commands run, and for a while after the last ends, the
-// agent looks for TCP sockets listening on loopback or every address, other than its own, and tells the monitor
-// which ports they are on whenever that changes. The monitor listens on the host's loopback at each, and passes each
+// agent looks for TCP sockets listening on loopback or every address, other than its own, and tells the worker
+// which ports they are on whenever that changes. The worker listens on the host's loopback at each, and passes each
 // connection it takes to the agent's forward port, saying where to; the agent connects there and relays it. See
-// DesktopOS's services/machines/agent.md.
+// DesktopOS's services/vms/agent.md.
 
 import (
 	"bufio"
@@ -148,7 +148,7 @@ func ownSockets() map[string]bool {
 	return own
 }
 
-// serveForwards takes the monitor's connections to servers in Linux.
+// serveForwards takes the worker's connections to servers in Linux.
 func serveForwards() {
 	listener, err := vsockListen(forwardPort)
 	if err != nil {

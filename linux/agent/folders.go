@@ -1,6 +1,6 @@
 package main
 
-// The host's folders a person shared with Linux, at the same paths as on the host: the monitor's
+// The host's folders a person shared with Linux, at the same paths as on the host: the worker's
 // virtio file system, tagged hostTag, mounted at hostMount, with its /User and /Volumes bound over
 // the image's empty directories of those names. Above the folders, the host shows only the names
 // that lead to them.
@@ -26,7 +26,7 @@ func prepareFolders() {
 		logf("making %s: %v", hostMount, err)
 		return
 	}
-	// The monitor says which files Linux maps into its window rather than copying (dax=inode).
+	// The worker says which files Linux maps into its window rather than copying (dax=inode).
 	if err := syscall.Mount(hostTag, hostMount, "virtiofs", syscall.MS_NOSUID|syscall.MS_NODEV, "dax=inode"); err != nil {
 		logf("mounting the shared folders: %v", err)
 		return

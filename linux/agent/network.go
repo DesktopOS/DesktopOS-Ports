@@ -1,9 +1,9 @@
 package main
 
-// Connections Linux makes elsewhere, which the monitor makes on the host. Linux has no network interface: steer.go
+// Connections Linux makes elsewhere, which the worker makes on the host. Linux has no network interface: steer.go
 // gives the agent what programs send to addresses other than loopback's, and the agent relays each TCP connection,
-// and each exchange of UDP datagrams between two endpoints, on a vsock connection of its own to the monitor, which
-// is told where it was for and answers whether the host could make it. See DesktopOS's services/machines/agent.md.
+// and each exchange of UDP datagrams between two endpoints, on a vsock connection of its own to the worker, which
+// is told where it was for and answers whether the host could make it. See DesktopOS's services/vms/agent.md.
 
 import (
 	"encoding/binary"
@@ -20,7 +20,7 @@ import (
 const (
 	// How long an exchange of datagrams lasts once nothing has passed either way.
 	exchangeIdle = 30 * time.Second
-	// The most datagrams an exchange holds while they wait for the monitor.
+	// The most datagrams an exchange holds while they wait for the worker.
 	exchangeBacklog = 64
 )
 
@@ -100,7 +100,7 @@ const (
 	ipv6Freebind                = 78
 )
 
-// openRelay asks the monitor for a connection to `destination` over `protocol`, and returns the vsock connection it
+// openRelay asks the worker for a connection to `destination` over `protocol`, and returns the vsock connection it
 // is relayed on once the host has made it.
 func openRelay(protocol uint32, destination netip.AddrPort) (*os.File, error) {
 	connection, err := vsockDial(relayPort)

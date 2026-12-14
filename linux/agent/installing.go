@@ -149,7 +149,7 @@ func (p *progress) finish() {
 	}
 }
 
-// watch takes what the monitor sends while the session readies its environment, until the function it returns is
+// watch takes what the worker sends while the session readies its environment, until the function it returns is
 // called. Control-C on a terminal, or the connection ending, cancels; a resize changes the size the command starts
 // with; and input is kept for the command.
 func (s *session) watch(cancel func()) func() {

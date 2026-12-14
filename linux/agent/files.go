@@ -1,11 +1,11 @@
 package main
 
-// Linux's files on the host. DesktopOS's Machines service serves the user's home directory to the
-// host as a volume, and asks for what is in it on a connection the monitor makes to filesPort. Each
+// Linux's files on the host. DesktopOS's VmManager serves the user's home directory to the
+// host as a volume, and asks for what is in it on a connection the worker makes to filesPort. Each
 // request names a path in the home directory, or a handle an Open or a Make gave, and is answered
 // with Answer as its work ends, in any order. A few threads do the work, each locked for its life
 // with the user's file-system user and group IDs, so the host can do there what the user can and
-// what it makes is the user's. See DesktopOS's services/machines/agent.md#files.
+// what it makes is the user's. See DesktopOS's services/vms/agent.md#files.
 
 import (
 	"encoding/binary"

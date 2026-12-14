@@ -1,11 +1,11 @@
 package main
 
 // Reclaim: making free the memory Linux can do without, which the balloon then reports to the
-// host. The monitor asks for it when the guest goes idle and when the host runs short of memory.
+// host. The worker asks for it when the guest goes idle and when the host runs short of memory.
 //
 // Growth: Linux starts with part of the memory it may have and plugs in more through virtio-mem
-// when the monitor asks. A pressure trigger wakes the agent when Linux's processes wait for memory,
-// and the agent tells the monitor with Pressure. See DesktopOS's services/machines.md#memory.
+// when the worker asks. A pressure trigger wakes the agent when Linux's processes wait for memory,
+// and the agent tells the worker with Pressure. See DesktopOS's services/vms.md#memory.
 
 import (
 	"bufio"
@@ -171,9 +171,9 @@ func watchPressure(send func(kind uint32, payload []byte) error) {
 		if descriptor.revents&pollPriority == 0 || reclaiming.Load() {
 			continue
 		}
-		// Without the control connection, the monitor is not told.
+		// Without the control connection, the worker is not told.
 		if err := send(messagePressure, nil); err != nil && err != errNotConnected {
-			logf("telling the monitor: %v", err)
+			logf("telling the worker: %v", err)
 		}
 	}
 }

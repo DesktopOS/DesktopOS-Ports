@@ -6,13 +6,13 @@ import (
 	"io"
 )
 
-// The agent's side of the protocol it and the monitor speak over vsock. DesktopOS's
-// services/machines/agent.md is its description, and services/machines/agent.h the monitor's side.
+// The agent's side of the protocol it and the worker speak over vsock. DesktopOS's
+// services/vms/agent.md is its description, and services/vms/agent.h the worker's side.
 
 const (
-	// The host port the agent tells the monitor it is ready on, the guest port it takes commands on, the host port it
-	// relays each connection elsewhere to, the guest port the monitor passes each connection to a server in Linux
-	// to, the guest port it serves the user's files to the host on, and the guest port the monitor passes each
+	// The host port the agent tells the worker it is ready on, the guest port it takes commands on, the host port it
+	// relays each connection elsewhere to, the guest port the worker passes each connection to a server in Linux
+	// to, the guest port it serves the user's files to the host on, and the guest port the worker passes each
 	// connection to Docker's socket to.
 	controlPort = 1024
 	commandPort = 1024

@@ -21,7 +21,7 @@ BUNDLE = "Linux"
 
 ARCHITECTURES = ("x86_64", "aarch64")
 
-# Not an application: the Machines service reads it.
+# Not an application: VmManager reads it.
 APPLICATION = None
 
 # How DesktopOS will fetch it at first use is not decided, so no release holds it yet.
@@ -64,7 +64,7 @@ MUSL = {
     "sha256": "a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4",
 }
 
-# Where the agent is in the image, which the monitor names as the first program.
+# Where the agent is in the image, which the worker names as the first program.
 AGENT = "usr/lib/desktop/agent"
 
 # Where the agent mounts the host's folders shared with Linux, at the same paths as on the host, and the link the
@@ -76,7 +76,7 @@ HOST_LINKS = {"Home": "User/Home"}
 ADDED_FILES = {"etc/resolv.conf": b"nameserver 127.0.0.53\n"}
 
 # The disk's file system as mke2fs makes it, which the agent writes to an empty disk, and where the agent mounts
-# the disk. DISK_SIZE is DesktopOS's kDiskSize (services/machines/machines.h).
+# the disk. DISK_SIZE is DesktopOS's kDiskSize (services/vms/vmmanager.h).
 DISK_TEMPLATE = "usr/lib/desktop/disk.gz"
 DISK_MOUNT = "var/lib/desktop"
 DISK_SIZE = 1 << 40
@@ -105,7 +105,7 @@ MKE2FS_CONF = """[defaults]
 	}
 """
 
-# The kernel's names for the architectures, and what the monitor starts: on x86_64 the ELF file, without its
+# The kernel's names for the architectures, and what the worker starts: on x86_64 the ELF file, without its
 # symbols, and on aarch64 the image the arm64 boot protocol loads.
 KERNEL_ARCHITECTURE = {"x86_64": "x86_64", "aarch64": "arm64"}
 KERNEL_TARGET = {"x86_64": "vmlinux", "aarch64": "Image"}
