@@ -114,6 +114,11 @@ GOARCH = {"x86_64": "amd64", "aarch64": "arm64"}
 # virtio-pmem maps the image in blocks of this size.
 IMAGE_ALIGNMENT = 2 << 20
 
+# The ports that build Linux's GPU drivers, by architecture, and where the drivers are in the image, which is where they
+# were built to be.
+GRAPHICS = {"x86_64": ("linux-mesa", "linux-media-driver")}
+GRAPHICS_DIRECTORY = "usr/lib/desktop/gpu"
+
 
 def tool(name, formula):
     found = shutil.which(name)
@@ -300,9 +305,37 @@ def build_disk_template(port):
     return template
 
 
-def build_image(port, agent, template):
-    """System.img: Alpine's files, the agent, Docker's engine, the disk's template and where the disk and the host's
-    folders are mounted, as a read-only EROFS image of whole blocks, every file root's."""
+def add_trees(tar, directories, name):
+    """Adds what is in each directory beneath one directory, `name`, with files readable by all and links as they
+    are."""
+    entry = tarfile.TarInfo(f"./{name}")
+    entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+    tar.addfile(entry)
+    found = {}
+    for directory in directories:
+        for path in directory.iterdir():
+            found.setdefault(path.name, []).append(path)
+    for leaf, paths in sorted(found.items()):
+        path, inside = paths[0], f"{name}/{leaf}"
+        if path.is_dir() and not path.is_symlink():
+            add_trees(tar, paths, inside)
+            continue
+        if len(paths) > 1:
+            raise SystemExit(f"linux: two ports have a {inside}")
+        entry = tarfile.TarInfo(f"./{inside}")
+        if path.is_symlink():
+            entry.type, entry.linkname, entry.mode = tarfile.SYMTYPE, os.readlink(path), 0o777
+            tar.addfile(entry)
+            continue
+        entry.size, entry.mode = path.stat().st_size, 0o755 if os.access(path, os.X_OK) else 0o644
+        with open(path, "rb") as contents:
+            tar.addfile(entry, contents)
+
+
+def build_image(port, agent, template, graphics):
+    """System.img: Alpine's files, the agent, Docker's engine, the disk's template, the GPU's drivers where there are
+    any and where the disk and the host's folders are mounted, as a read-only EROFS image of whole blocks, every file
+    root's."""
     alpine = ALPINE[port.architecture]
     combined = port.build / "image.tar"
     with tarfile.open(port.download(alpine["url"], alpine["sha256"])) as source, tarfile.open(combined, "w") as tar:
@@ -342,6 +375,8 @@ def build_image(port, agent, template):
                 entry = tarfile.TarInfo(f"./{DOCKER_DIRECTORY}/{program}")
                 entry.size, entry.mode = member.size, 0o755
                 tar.addfile(entry, engine.extractfile(member))
+        if graphics:
+            add_trees(tar, [bundle / "gpu" for bundle in graphics], GRAPHICS_DIRECTORY)
 
     image = port.build / "System.img"
     image.unlink(missing_ok=True)
@@ -365,9 +400,9 @@ def build_image(port, agent, template):
     return image
 
 
-def licenses(port, image_tar):
+def licenses(port, image_tar, graphics):
     """The licenses of what the bundle holds: Linux's, a list of the Alpine packages in the image, each with the
-    license its package names, and Docker's engine's."""
+    license its package names, Docker's engine's and the GPU drivers'."""
     found = {
         "Licenses/Linux.txt": port.source / "COPYING",
         "Licenses/GPL-2.0.txt": port.source / "LICENSES" / "preferred" / "GPL-2.0",
@@ -394,12 +429,15 @@ def licenses(port, image_tar):
     listing = port.build / "Alpine.txt"
     listing.write_text("\n".join(lines) + "\n")
     found["Licenses/Alpine.txt"] = listing
+    for bundle in graphics:
+        found.update({f"Licenses/{path.name}": path for path in sorted((bundle / "Licenses").iterdir())})
     return found
 
 
 def build(port):
     kernel = build_kernel(port)
     agent = build_agent(port)
-    image = build_image(port, agent, build_disk_template(port))
-    files = {"Kernel": kernel, "System.img": image, **licenses(port, port.build / "image.tar")}
+    graphics = [port.other(name).bundle for name in GRAPHICS.get(port.architecture, ())]
+    image = build_image(port, agent, build_disk_template(port), graphics)
+    files = {"Kernel": kernel, "System.img": image, **licenses(port, port.build / "image.tar", graphics)}
     port.stage(None, files=files)

@@ -1,0 +1,257 @@
+Subject: intel: speak DesktopOS's xe native context
+
+Upstream's virtio layer speaks i915's native context alone, which ANV cannot use for Xe3. A GPU whose capability set
+names the xe context is driven through ANV's xe backend, each request it makes turned into the protocol's command by
+the client the host's own Mesa uses, which the SDK exports. The host maps every buffer write-back and takes only the
+PAT indices the GPU snoops through.
+---
+ src/intel/dev/intel_device_info.c          | 18 ++++++++++++++++
+ src/intel/dev/intel_kmd.c                  |  4 ++++
+ src/intel/dev/meson.build                  | 25 +++++++++++++++++++++-
+ src/intel/dev/virtio/i915_virtio_ccmd.c    |  7 ++++++
+ src/intel/dev/virtio/intel_virtio.h        | 12 +++++++++++
+ src/intel/dev/virtio/intel_virtio.sym      |  7 ++++++
+ src/intel/dev/virtio/intel_virtio_device.c |  3 ++-
+ src/intel/dev/virtio/intel_virtio_priv.h   | 10 +++++++++
+ src/intel/dev/virtio/xe_virtio.c           |  3 +++
+ src/intel/vulkan/xe/anv_kmd_backend.c      |  8 ++++---
+ 10 files changed, 92 insertions(+), 5 deletions(-)
+ create mode 100644 src/intel/dev/virtio/intel_virtio.sym
+ create mode 100644 src/intel/dev/virtio/xe_virtio.c
+
+diff --git a/src/intel/dev/intel_device_info.c b/src/intel/dev/intel_device_info.c
+index a9fd2d7..2e8a40b 100644
+--- a/src/intel/dev/intel_device_info.c
++++ b/src/intel/dev/intel_device_info.c
+@@ -31,6 +31,7 @@
+ #include "util/libdrm.h"
+ 
+ #include "intel_device_info.h"
++#include "intel_debug.h"
+ #include "intel_hwconfig.h"
+ #include "intel_wa.h"
+ #include "i915/intel_device_info.h"
+@@ -2076,6 +2077,23 @@ intel_get_device_info_from_fd(int fd, struct intel_device_info *devinfo, int min
+          return false;
+ 
+       devinfo->is_virtio = true;
++      if (intel_virtio_is_xe(fd)) {
++         /* The host maps every buffer write-back and takes only the PAT indices the GPU snoops through, so every use
++          * takes the cached, coherent index, and compressed memory the coherent compressed one the host names. Where
++          * it names none, nothing is compressed, the debug variable read first so that reading it later keeps the
++          * bit. */
++         devinfo->pat.writecombining = devinfo->pat.cached_coherent;
++         devinfo->pat.writeback_incoherent = devinfo->pat.cached_coherent;
++         devinfo->pat.scanout = devinfo->pat.cached_coherent;
++         uint32_t compressed_pat = intel_virtio_xe_compressed_pat(fd);
++         if (compressed_pat) {
++            devinfo->pat.compressed.index = compressed_pat;
++            devinfo->pat.compressed_scanout.index = compressed_pat;
++         } else {
++            process_intel_debug_variable();
++            BITSET_SET(intel_debug, DEBUG_NO_CCS);
++         }
++      }
+    } else {
+       drmDevicePtr drmdev = NULL;
+       if (drmGetDevice2(fd, DRM_DEVICE_GET_PCI_REVISION, &drmdev)) {
+diff --git a/src/intel/dev/intel_kmd.c b/src/intel/dev/intel_kmd.c
+index 84cd676..ac7a095 100644
+--- a/src/intel/dev/intel_kmd.c
++++ b/src/intel/dev/intel_kmd.c
+@@ -32,6 +32,10 @@ enum intel_kmd_type
+ intel_get_kmd_type(int fd)
+ {
+    enum intel_kmd_type type = INTEL_KMD_TYPE_INVALID;
++
++   if (intel_virtio_is_xe(fd))
++      return INTEL_KMD_TYPE_XE;
++
+    drmVersionPtr version = drmGetVersion(fd);
+ 
+    if (!version)
+diff --git a/src/intel/dev/meson.build b/src/intel/dev/meson.build
+index 6e56a36..4a8d553 100644
+--- a/src/intel/dev/meson.build
++++ b/src/intel/dev/meson.build
+@@ -27,6 +27,7 @@ files_libintel_dev += files(
+   'virtio/intel_virtio_device.c',
+   'virtio/i915_virtio_ccmd.c',
+   'virtio/i915_virtio_ccmd_execbuf.c',
++  'virtio/xe_virtio.c',
+ )
+ 
+ inc_intel_dev_virtio += [
+@@ -62,7 +63,8 @@ idep_intel_dev_info_gen = declare_dependency(sources : [intel_dev_info_gen_src[0
+ libintel_dev = static_library(
+   'intel_dev',
+   [files_libintel_dev, sha1_h, [intel_dev_wa_src]],
+-  include_directories : [inc_include, inc_src, inc_intel, inc_intel_dev_virtio],
++  # The SDK's xe_virtio_desktop.c names the headers beside xe_virtio.c.
++  include_directories : [inc_include, inc_src, inc_intel, inc_intel_dev_virtio, include_directories('virtio')],
+   dependencies : [idep_nir, idep_nir_headers, dep_libdrm, idep_mesautil, idep_intel_dev_wa,
+                   idep_intel_dev_info_gen, idep_xmlconfig],
+   c_args : [no_override_init_args, soong_compat_c_args],
+@@ -70,6 +72,27 @@ libintel_dev = static_library(
+   link_with : [link_intel_dev_virtio],
+ )
+ 
++if with_intel_virtio
++# Intel's media driver reaches the GPU through the same layer, built again on its own with only its entry points
++# exported.
++shared_library(
++  'intel_virtio',
++  files(
++    'virtio/intel_virtio_bo.c',
++    'virtio/intel_virtio_device.c',
++    'virtio/i915_virtio_ccmd.c',
++    'virtio/i915_virtio_ccmd_execbuf.c',
++    'virtio/xe_virtio.c',
++  ),
++  include_directories : [inc_include, inc_src, inc_intel, inc_intel_dev_virtio, include_directories('virtio')],
++  dependencies : [dep_libdrm, idep_mesautil, idep_intel_dev_wa, idep_intel_dev_info_gen],
++  link_with : [link_intel_dev_virtio],
++  link_args : ['-Wl,--version-script=' + meson.current_source_dir() / 'virtio/intel_virtio.sym'],
++  link_depends : files('virtio/intel_virtio.sym'),
++  install : true,
++)
++endif
++
+ idep_intel_dev = declare_dependency(
+   link_with : libintel_dev,
+   dependencies : [idep_intel_dev_wa, idep_intel_dev_info_gen, idep_mesautil],
+diff --git a/src/intel/dev/virtio/i915_virtio_ccmd.c b/src/intel/dev/virtio/i915_virtio_ccmd.c
+index 32bbda5..75855f4 100644
+--- a/src/intel/dev/virtio/i915_virtio_ccmd.c
++++ b/src/intel/dev/virtio/i915_virtio_ccmd.c
+@@ -709,6 +709,13 @@ intel_virtio_ioctl(int fd, unsigned long cmd, void *req)
+       return ioctl(fd, cmd, req);
+    }
+ 
++   /* xe's ioctls share numbers with i915's, so a context speaking xe takes the driver's own, those in DRM's driver
++    * range, here. DRM's own (syncobjs above the range, prime and GEM_CLOSE below it) stay shared. */
++   if (dev->is_xe && _IOC_NR(cmd) >= DRM_COMMAND_BASE && _IOC_NR(cmd) < DRM_COMMAND_END) {
++      errno = xe_virtio_ioctl(dev, cmd, req);
++      goto out;
++   }
++
+    /*
+     * Special case for legacy ioctls that have same NR as extended ioctl
+     * and need to be handled differently.
+diff --git a/src/intel/dev/virtio/intel_virtio.h b/src/intel/dev/virtio/intel_virtio.h
+index 43866ef..c5d1dda 100644
+--- a/src/intel/dev/virtio/intel_virtio.h
++++ b/src/intel/dev/virtio/intel_virtio.h
+@@ -22,6 +22,8 @@ bool intel_virtio_get_pci_device_info(int fd,
+ bool is_intel_virtio_fd(int fd);
+ void *intel_virtio_bo_mmap(int fd, uint32_t handle, size_t size, void *placed_addr);
+ struct util_sync_provider *intel_virtio_sync_provider(int fd);
++bool intel_virtio_is_xe(int fd);
++uint32_t intel_virtio_xe_compressed_pat(int fd);
+ #else
+ static inline int intel_virtio_init_fd(int fd)
+ {
+@@ -54,6 +56,16 @@ intel_virtio_sync_provider(int fd)
+ {
+    return NULL;
+ }
++
++static inline bool intel_virtio_is_xe(int fd)
++{
++   return false;
++}
++
++static inline uint32_t intel_virtio_xe_compressed_pat(int fd)
++{
++   return 0;
++}
+ #endif /* HAVE_INTEL_VIRTIO */
+ 
+ #endif /* INTEL_VIRTIO_H_ */
+diff --git a/src/intel/dev/virtio/intel_virtio.sym b/src/intel/dev/virtio/intel_virtio.sym
+new file mode 100644
+index 0000000..31ea2fd
+--- /dev/null
++++ b/src/intel/dev/virtio/intel_virtio.sym
+@@ -0,0 +1,7 @@
++{
++  global:
++    intel_virtio_*;
++    is_intel_virtio_fd;
++  local:
++    *;
++};
+diff --git a/src/intel/dev/virtio/intel_virtio_device.c b/src/intel/dev/virtio/intel_virtio_device.c
+index 07dda2a..44ecfd7 100644
+--- a/src/intel/dev/virtio/intel_virtio_device.c
++++ b/src/intel/dev/virtio/intel_virtio_device.c
+@@ -106,7 +106,7 @@ int intel_virtio_init_fd(int fd)
+       dev->vdrm = vdrm_device_connect(fd, VIRTGPU_DRM_CONTEXT_I915);
+    }
+ 
+-   if (!dev->vdrm) {
++   if (!dev->vdrm && !(!dev->vpipe && xe_virtio_connect(dev, fd))) {
+       free(dev);
+       return -EINVAL;
+    }
+@@ -153,6 +153,7 @@ void intel_virtio_unref_fd(int fd)
+       dev->sync->finalize(dev->sync);
+       vdrm_device_close(dev->vdrm);
+       close(dev->fd);
++      free(dev->xe_timelines);
+       free(dev);
+    }
+ }
+diff --git a/src/intel/dev/virtio/intel_virtio_priv.h b/src/intel/dev/virtio/intel_virtio_priv.h
+index f520beb..8910f1a 100644
+--- a/src/intel/dev/virtio/intel_virtio_priv.h
++++ b/src/intel/dev/virtio/intel_virtio_priv.h
+@@ -57,10 +57,20 @@ struct intel_virtio_device {
+    uint32_t refcnt;
+ 
+    bool vpipe;
++
++   /* Whether the context speaks the xe native context, and each exec queue's timeline. */
++   bool is_xe;
++   /* The PAT index compressed memory is bound with, or 0 where none may be. */
++   uint32_t xe_compressed_pat;
++   uint32_t *xe_timelines;
++   uint32_t xe_timeline_count;
+ };
+ 
+ struct intel_virtio_device *fd_to_intel_virtio_device(int fd);
+ 
++bool xe_virtio_connect(struct intel_virtio_device *dev, int fd);
++int xe_virtio_ioctl(struct intel_virtio_device *dev, unsigned long cmd, void *arg);
++
+ int i915_virtio_gem_execbuffer2(struct intel_virtio_device *dev,
+                                 struct drm_i915_gem_execbuffer2 *exec);
+ 
+diff --git a/src/intel/dev/virtio/xe_virtio.c b/src/intel/dev/virtio/xe_virtio.c
+new file mode 100644
+index 0000000..5dd0ec5
+--- /dev/null
++++ b/src/intel/dev/virtio/xe_virtio.c
+@@ -0,0 +1,3 @@
++/* The xe native context, as DesktopOS's own Mesa speaks it: the file is in its SDK, with the protocol's header, so a
++ * guest's driver and the host's are built from one client of it. */
++#include <mesa/xe_virtio_desktop.c>
+diff --git a/src/intel/vulkan/xe/anv_kmd_backend.c b/src/intel/vulkan/xe/anv_kmd_backend.c
+index 0825247..3caf50f 100644
+--- a/src/intel/vulkan/xe/anv_kmd_backend.c
++++ b/src/intel/vulkan/xe/anv_kmd_backend.c
+@@ -171,9 +171,11 @@ xe_gem_mmap(struct anv_device *device, struct anv_bo *bo, uint64_t offset,
+    /* The Kernel uAPI doesn't allow us to map with an offset. To work around,
+     * overallocate and then unmap the unneeded region
+     */
+-   void *ptr = mmap(placed_addr, offset + size, PROT_READ | PROT_WRITE,
+-                    (placed_addr != NULL ? MAP_FIXED : 0) | MAP_SHARED,
+-                    device->fd, args.offset);
++   void *ptr = device->physical->info.is_virtio ?
++      intel_virtio_bo_mmap(device->fd, bo->gem_handle, offset + size, placed_addr) :
++      mmap(placed_addr, offset + size, PROT_READ | PROT_WRITE,
++           (placed_addr != NULL ? MAP_FIXED : 0) | MAP_SHARED,
++           device->fd, args.offset);
+    if (ptr == MAP_FAILED)
+       return ptr;
+ 

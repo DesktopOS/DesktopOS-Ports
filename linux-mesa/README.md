@@ -1,0 +1,74 @@
+# linux-mesa
+
+This port builds [Mesa 26.3.2](https://mesa3d.org)'s GPU drivers for the programs that run in
+DesktopOS's Linux, where they reach the computer's GPU through Linux's virtio-gpu driver
+([services/vms.md](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-gpu)).
+They are programs of Linux's, not of DesktopOS's: the [linux](../linux/README.md) port puts them in
+its system image, which mounts them in each environment at `/usr/lib/desktop/gpu`. No release holds
+the bundle.
+
+Mesa is the release DesktopOS's own drivers are built from (`external/mesa` there), so move both
+together.
+
+## Building
+
+```sh
+brew install meson ninja bison glslang llvm spirv-llvm-translator
+./ports.py build linux-mesa --arch x86_64
+```
+
+stages `out/x86_64/LinuxMesa`:
+
+```
+gpu/lib/libvulkan_radeon.so        Vulkan on AMD's GPUs (RADV)
+gpu/lib/libvulkan_intel.so         Vulkan on Intel's (ANV)
+gpu/lib/libEGL_mesa.so.0           EGL, for libglvnd
+gpu/lib/libgbm.so.1, gbm/          libgbm, which libEGL_mesa links, and its backend
+gpu/lib/libgallium-26.3.2.so       OpenGL: radeonsi on AMD's GPUs and Zink, over ANV, on Intel's
+gpu/lib/dri/radeonsi_drv_video.so  VA-API on AMD's GPUs, the same library
+gpu/lib/libintel_virtio.so         what linux-media-driver reaches Intel's GPUs through
+gpu/share                          the manifests that name the drivers, and libdrm's names of GPUs
+Licenses                           the notices of what is compiled in
+```
+
+It is built only for x86_64, which the computers with these GPUs are. `./ports.py build linux`
+builds it too.
+
+## How it is built
+
+- **For any distribution.** A driver is loaded into a program with its environment's C library, so
+  the drivers are built against an old one: the sysroot is Debian 11's development packages, which
+  [sysroot.json](sysroot.json) names with their digests, from
+  [snapshot.debian.org](https://snapshot.debian.org). They need glibc 2.29. libstdc++, libdrm,
+  zlib and zstd are linked in, since an environment may have others or none, and the window system's
+  libraries (libxcb, libxshmfence, libwayland-client) are the environment's. LLVM is left out: RADV
+  and radeonsi compile shaders with ACO, and there is no software renderer.
+- **With the SDK's compilers.** clang and lld build for `x86_64-linux-gnu` against the sysroot. Mesa's
+  generators are Python, whose modules the recipe downloads; wayland-scanner is built for the Mac
+  from the sysroot's release, and so are `mesa_clc` and `vtn_bindgen2`, which compile ANV's internal
+  shaders.
+- **The native contexts.** AMD's is upstream's (`-Damdgpu-virtio=true`), unchanged. Intel's is
+  DesktopOS's own: upstream's layer speaks i915's, which ANV cannot use for Xe3. The
+  [patch](patches) has the layer fall back to xe's, whose client is the file DesktopOS's own Mesa
+  uses. The SDK has it and the protocol's header
+  ([library/sdk.md](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md)), so a change
+  to the protocol there reaches both.
+- **Without libelf.** A [patch](patches) has radeonsi build without it where there is no LLVM, whose
+  shaders are what it reads.
+- **Without libxcb-keysyms.** Mesa uses it only for a key that starts a trace in an X11 window, and
+  environments often lack it, which would keep the Vulkan drivers from loading.
+- **Beside an environment's own Mesa.** A [patch](patches) leaves the Vulkan drivers without a
+  soname. An environment's manifests name its own drivers without a path, and with the same soname
+  the C library would take these for them and list the GPU twice.
+- **Names.** Functions of libdrm_amdgpu that have the names of gallium's are renamed, since both are
+  in one library here.
+
+## What doesn't work
+
+- GLX: OpenGL in an X11 program goes through EGL, or is drawn on the processor. libglvnd finds GLX's
+  vendor library by a name the X server gives.
+- A program in an environment with musl, or whose glibc is older than 2.29, cannot load the drivers.
+- `GBM_BACKENDS_PATH` is read by the libgbm of Mesa 21.3 and later, and `VK_ADD_DRIVER_FILES` by
+  Vulkan's loader since 1.3.207, so in Debian 11 neither finds these drivers.
+- Intel GPUs have OpenGL through Zink alone: iris does not speak xe's native context.
+- `drirc` files are not read. What Mesa says of each application is compiled in.

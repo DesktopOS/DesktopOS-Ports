@@ -1,0 +1,36 @@
+Subject: vulkan: give the AMD and Intel drivers no soname
+
+A distribution's driver manifests name its own drivers without a path. The C library takes such a name for a loaded
+library that has it as its soname, so with a driver of this build loaded, the distribution's manifest finds this one
+again and the loader lists the GPU twice. A module has no soname, and is found by its path alone.
+---
+ src/amd/vulkan/meson.build   | 2 +-
+ src/intel/vulkan/meson.build | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/src/amd/vulkan/meson.build b/src/amd/vulkan/meson.build
+index 0234b4e..3fc5fff 100644
+--- a/src/amd/vulkan/meson.build
++++ b/src/amd/vulkan/meson.build
+@@ -276,7 +276,7 @@ if radv_u_trace
+   radv_flags += '-DRADV_U_TRACE=1'
+ endif
+ 
+-libvulkan_radeon = shared_library(
++libvulkan_radeon = shared_module(
+   'vulkan_radeon',
+   [libradv_files, radv_entrypoints, radv_drirc, sha1_h, bvh_spv, radv_annotate_layer],
+   vs_module_defs : vulkan_api_def,
+diff --git a/src/intel/vulkan/meson.build b/src/intel/vulkan/meson.build
+index 21725fd..3a1793b 100644
+--- a/src/intel/vulkan/meson.build
++++ b/src/intel/vulkan/meson.build
+@@ -305,7 +305,7 @@ libanv_common = static_library(
+   dependencies : anv_deps
+ )
+ 
+-libvulkan_intel = shared_library(
++libvulkan_intel = shared_module(
+   'vulkan_intel',
+   [files('anv_gem.c'), anv_entrypoints[0], bvh_spv],
+   include_directories : [

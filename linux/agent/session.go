@@ -14,11 +14,11 @@ import (
 	"unsafe"
 )
 
-// What a command is given: defaults, then what its environment's image names, then the user's, then what the host
-// names.
-func commandEnvironment(user account, shell string, image, given []string) []string {
+// What a command is given: defaults, then what its environment has, where the GPU's drivers are and what its image
+// names, then the user's, then what the host names.
+func commandEnvironment(user account, shell string, has, given []string) []string {
 	environment := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
-	environment = append(environment, image...)
+	environment = append(environment, has...)
 	environment = append(environment, "HOME="+user.home, "USER="+user.name, "LOGNAME="+user.name, "SHELL="+shell)
 	return append(environment, given...)
 }
@@ -200,11 +200,15 @@ func value(environment []string, name string) string {
 // run runs a command in an environment, or in the image's own userland without one.
 func (s *session) run(inside *environment, user account, arguments, given []string, directory string) {
 	root, shell := "/", "/bin/sh"
-	var image []string
+	var has []string
 	if inside != nil {
-		root, shell, image = inside.root(), inside.shell, inside.image.Env
+		root, shell = inside.root(), inside.shell
+		if inside.graphics {
+			has = append(has, graphicsVariables()...)
+		}
+		has = append(has, inside.image.Env...)
 	}
-	environment := commandEnvironment(user, shell, image, given)
+	environment := commandEnvironment(user, shell, has, given)
 	var program string
 	var err error
 	if len(arguments) == 0 {

@@ -1,0 +1,314 @@
+Subject: xe: reach a virtual machine's GPU through Mesa's Intel virtio layer
+
+A virtual machine's GPU is a virtio one whose native context takes xe's requests. Mesa's Intel virtio layer, which ANV
+uses, turns the requests into the context's, so the driver makes its descriptor a context and gives it every DRM
+request, maps buffers through it, and binds memory only at the PAT indices the host takes.
+---
+ media_driver/linux/common/ddi/media_libva.cpp | 14 ++++++
+ .../common/ddi/media_libva_interface_next.cpp |  7 +++
+ .../common/os/i915/include/intel_virtio.h     | 35 +++++++++++++
+ .../common/os/i915/include/mos_bufmgr_api.h   |  5 ++
+ media_softlet/linux/common/os/i915/xf86drm.c  |  3 +-
+ .../linux/common/os/linux_system_info.h       |  1 +
+ .../linux/common/os/mos_interface.cpp         |  3 +-
+ .../linux/common/os/xe/mos_bufmgr_xe.c        | 50 +++++++++++++++----
+ .../linux/xe3_lpm/ddi/media_sku_wa_ptl.cpp    |  4 +-
+ .../linux/xe3_lpm/ddi/media_sysinfo_ptl.cpp   |  2 +-
+ 10 files changed, 109 insertions(+), 15 deletions(-)
+ create mode 100644 media_softlet/linux/common/os/i915/include/intel_virtio.h
+
+diff --git a/media_driver/linux/common/ddi/media_libva.cpp b/media_driver/linux/common/ddi/media_libva.cpp
+index 0f76f3f..23060ce 100755
+--- a/media_driver/linux/common/ddi/media_libva.cpp
++++ b/media_driver/linux/common/ddi/media_libva.cpp
+@@ -24,6 +24,7 @@
+ //! \brief    libva(and its extension) interface implementaion.
+ //!
+ 
++#include "intel_virtio.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -1574,6 +1575,13 @@ VAStatus DdiMedia_GetDeviceFD (
+     }
+     *pDevicefd = pDRMState->fd;
+ 
++    // A virtual machine's GPU is given its context before anything asks it what it is.
++    if (intel_virtio_init_fd(pDRMState->fd) < 0)
++    {
++        DDI_ASSERTMESSAGE("DDI: The virtio GPU has no context this driver speaks");
++        return VA_STATUS_ERROR_INVALID_PARAMETER;
++    }
++
+     return VA_STATUS_SUCCESS;
+ }
+ 
+@@ -2310,6 +2318,12 @@ VAStatus DdiMedia_Terminate (
+     mediaCtx         = nullptr;
+     ctx->pDriverData = nullptr;
+ 
++    // The context DdiMedia_GetDeviceFD made, where the GPU is a virtual machine's.
++    if (ctx->drm_state)
++    {
++        intel_virtio_unref_fd(((struct drm_state *)ctx->drm_state)->fd);
++    }
++
+     DdiMediaUtil_UnLockMutex(&GlobalMutex);
+ 
+     return VA_STATUS_SUCCESS;
+diff --git a/media_softlet/linux/common/ddi/media_libva_interface_next.cpp b/media_softlet/linux/common/ddi/media_libva_interface_next.cpp
+index 77de622..6ac90f8 100644
+--- a/media_softlet/linux/common/ddi/media_libva_interface_next.cpp
++++ b/media_softlet/linux/common/ddi/media_libva_interface_next.cpp
+@@ -25,6 +25,7 @@
+ //!
+ 
+ #if !defined(ANDROID) && defined(X11_FOUND)
++#include "intel_virtio.h"
+ #include <X11/Xutil.h>
+ #include "media_libva_putsurface_linux.h"
+ #endif
+@@ -775,6 +776,12 @@ VAStatus MediaLibvaInterfaceNext::Terminate(VADriverContextP ctx)
+     mediaCtx         = nullptr;
+     ctx->pDriverData = nullptr;
+ 
++    // The context DdiMedia_GetDeviceFD made, where the GPU is a virtual machine's.
++    if (ctx->drm_state)
++    {
++        intel_virtio_unref_fd(((struct drm_state *)ctx->drm_state)->fd);
++    }
++
+     MosUtilities::MosUnlockMutex(&m_GlobalMutex);
+ 
+     return VA_STATUS_SUCCESS;
+diff --git a/media_softlet/linux/common/os/i915/include/intel_virtio.h b/media_softlet/linux/common/os/i915/include/intel_virtio.h
+new file mode 100644
+index 0000000..525a131
+--- /dev/null
++++ b/media_softlet/linux/common/os/i915/include/intel_virtio.h
+@@ -0,0 +1,35 @@
++/*
++ * Mesa's Intel virtio layer, libintel_virtio.so: a virtual machine's GPU, whose native context takes xe's requests, as
++ * a DRM device that takes them itself.
++ */
++#ifndef INTEL_VIRTIO_H
++#define INTEL_VIRTIO_H
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* Makes a context on the virtio GPU `fd` has open: 1 when it did, 0 when the device is no virtio GPU, or a negative
++ * errno. A descriptor that has one gains a reference. */
++int intel_virtio_init_fd(int fd);
++void intel_virtio_unref_fd(int fd);
++bool is_intel_virtio_fd(int fd);
++bool intel_virtio_is_xe(int fd);
++/* The PAT index the GPU gives compressed memory, or 0 where it compresses nothing. */
++uint32_t intel_virtio_xe_compressed_pat(int fd);
++
++/* ioctl(2), with -1 and errno on failure. A descriptor without a context is passed on to ioctl. */
++int intel_virtio_ioctl(int fd, unsigned long request, void *argument);
++
++/* A buffer's whole mapping, or MAP_FAILED, which munmap undoes. */
++void *intel_virtio_bo_mmap(int fd, uint32_t handle, size_t size, void *placed_address);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif
+diff --git a/media_softlet/linux/common/os/i915/include/mos_bufmgr_api.h b/media_softlet/linux/common/os/i915/include/mos_bufmgr_api.h
+index 7dcab82..b0e5d35 100644
+--- a/media_softlet/linux/common/os/i915/include/mos_bufmgr_api.h
++++ b/media_softlet/linux/common/os/i915/include/mos_bufmgr_api.h
+@@ -31,6 +31,7 @@
+ #include <errno.h>
+ #include <stdio.h>
+ #include "drm.h"
++#include "intel_virtio.h"
+ #include "libdrm_macros.h"
+ #include "media_skuwa_specific.h"
+ 
+@@ -423,6 +424,10 @@ extern drm_export int drmIoctl(int fd, unsigned long request, void *arg);
+ static inline int mos_query_device_type(int fd)
+ {
+     int device_type = DEVICE_TYPE_COUNT;
++    if (is_intel_virtio_fd(fd))
++    {
++        return intel_virtio_is_xe(fd) ? DEVICE_TYPE_XE : DEVICE_TYPE_COUNT;
++    }
+     drm_version_t version;
+     char name[5] = "";
+ 
+diff --git a/media_softlet/linux/common/os/i915/xf86drm.c b/media_softlet/linux/common/os/i915/xf86drm.c
+index 9b2412c..197c423 100644
+--- a/media_softlet/linux/common/os/i915/xf86drm.c
++++ b/media_softlet/linux/common/os/i915/xf86drm.c
+@@ -63,6 +63,7 @@
+ #endif
+ 
+ #include "xf86drm.h"
++#include "intel_virtio.h"
+ //#include "xf86drmCSC.h"
+ #include "libdrm_macros.h"
+ #include "i915_drm.h"
+@@ -168,7 +169,7 @@ mosdrmIoctl(int fd, unsigned long request, void *arg)
+     int    ret;
+ 
+     do {
+-    ret = ioctl(fd, request, arg);
++    ret = intel_virtio_ioctl(fd, request, arg);
+     } while (ret == -1 && (errno == EINTR || errno == EAGAIN));
+     return ret;
+ }
+diff --git a/media_softlet/linux/common/os/linux_system_info.h b/media_softlet/linux/common/os/linux_system_info.h
+index dd6741e..680554a 100644
+--- a/media_softlet/linux/common/os/linux_system_info.h
++++ b/media_softlet/linux/common/os/linux_system_info.h
+@@ -58,6 +58,7 @@ struct LinuxDriverInfo
+     uint32_t hasPpgtt : 1;
+     uint32_t hasPreemption : 1;
+     uint32_t isServer : 1;
++    uint32_t noCompression : 1;
+ };
+ 
+ struct LinuxCodecInfo
+diff --git a/media_softlet/linux/common/os/mos_interface.cpp b/media_softlet/linux/common/os/mos_interface.cpp
+index 822f8e3..1cbc12e 100644
+--- a/media_softlet/linux/common/os/mos_interface.cpp
++++ b/media_softlet/linux/common/os/mos_interface.cpp
+@@ -609,7 +609,8 @@ MOS_STATUS MosInterface::GetAdapterBDF(PMOS_CONTEXT mosCtx, ADAPTER_BDF *adapter
+     drmDevicePtr device;
+     
+     MOS_OS_CHK_NULL_RETURN(mosCtx);
+-    if (drmGetDevice(mosCtx->fd, &device) == 0)
++    // A virtual machine's GPU is no PCI device.
++    if (!is_intel_virtio_fd(mosCtx->fd) && drmGetDevice(mosCtx->fd, &device) == 0)
+     {
+         adapterBDF->Bus      = device->businfo.pci->bus;
+         adapterBDF->Device   = device->businfo.pci->dev;
+diff --git a/media_softlet/linux/common/os/xe/mos_bufmgr_xe.c b/media_softlet/linux/common/os/xe/mos_bufmgr_xe.c
+index ce991b0..d27f873 100644
+--- a/media_softlet/linux/common/os/xe/mos_bufmgr_xe.c
++++ b/media_softlet/linux/common/os/xe/mos_bufmgr_xe.c
+@@ -68,6 +68,7 @@
+ #include "mos_util_debug.h"
+ #include "intel_hwconfig_types.h"
+ #include "xf86drm.h"
++#include "intel_virtio.h"
+ #include "mos_vma.h"
+ #include "libdrm_lists.h"
+ #include "mos_bufmgr_xe.h"
+@@ -1259,6 +1260,27 @@ __mos_bo_set_offset_xe(MOS_LINUX_BO *bo)
+     return 0;
+ }
+ 
++// The host maps a virtual machine's buffers write-back for the processor, and takes only PAT indices the GPU snoops
++// through: 1, cached and one-way coherent, and the compressed index its capability set names. A binding at an index
++// gmmlib compresses at takes the compressed index, and every other binding 1.
++static uint16_t virtio_pat_index(int fd, uint16_t pat_index)
++{
++    if (!is_intel_virtio_fd(fd))
++    {
++        return pat_index;
++    }
++    switch (pat_index)
++    {
++    case 9: case 10: case 11: case 12: case 14: case 15: case 16: case 21: case 25: case 29:
++    {
++        uint32_t compressed = intel_virtio_xe_compressed_pat(fd);
++        return compressed ? (uint16_t)compressed : 1;
++    }
++    default:
++        return 1;
++    }
++}
++
+ static int __mos_vm_bind_xe(int fd, uint32_t vm_id, uint32_t exec_queue_id, uint32_t bo_handle,
+           uint64_t offset, uint64_t addr, uint64_t size, uint16_t pat_index, uint32_t op, uint32_t flags,
+           struct drm_xe_sync *sync, uint32_t num_syncs, uint64_t ext)
+@@ -1274,7 +1296,7 @@ static int __mos_vm_bind_xe(int fd, uint32_t vm_id, uint32_t exec_queue_id, uint
+     bind.bind.obj = bo_handle;
+     bind.bind.obj_offset = offset;
+     bind.bind.range = size;
+-    bind.bind.pat_index = pat_index;
++    bind.bind.pat_index = virtio_pat_index(fd, pat_index);
+     bind.bind.addr = addr;
+     bind.bind.op = op;
+     bind.bind.flags = flags;
+@@ -2098,18 +2120,25 @@ mos_bo_map_xe(struct mos_linux_bo *bo, int write_enable)
+     bufmgr_gem->m_lock.lock();
+     if (nullptr == bo_gem->mem_virtual)
+     {
+-        struct drm_xe_gem_mmap_offset mmo;
+-        memclear(mmo);
+-        mmo.handle = bo->handle;
+-        ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_XE_GEM_MMAP_OFFSET, &mmo);
+-        if (ret)
++        if (is_intel_virtio_fd(bufmgr_gem->fd))
+         {
+-            bufmgr_gem->m_lock.unlock();
+-            return ret;
++            bo_gem->mem_virtual = intel_virtio_bo_mmap(bufmgr_gem->fd, bo->handle, bo->size, nullptr);
+         }
++        else
++        {
++            struct drm_xe_gem_mmap_offset mmo;
++            memclear(mmo);
++            mmo.handle = bo->handle;
++            ret = drmIoctl(bufmgr_gem->fd, DRM_IOCTL_XE_GEM_MMAP_OFFSET, &mmo);
++            if (ret)
++            {
++                bufmgr_gem->m_lock.unlock();
++                return ret;
++            }
+ 
+-        bo_gem->mem_virtual = drm_mmap(0, bo->size, PROT_READ | PROT_WRITE,
+-            MAP_SHARED, bufmgr_gem->fd, mmo.offset);
++            bo_gem->mem_virtual = drm_mmap(0, bo->size, PROT_READ | PROT_WRITE,
++                MAP_SHARED, bufmgr_gem->fd, mmo.offset);
++        }
+         if (MAP_FAILED == bo_gem->mem_virtual)
+         {
+             bo_gem->mem_virtual = nullptr;
+@@ -3411,6 +3440,7 @@ mos_get_driver_info_xe(struct mos_bufmgr *bufmgr, struct LinuxDriverInfo *drvInf
+     }
+ 
+     drvInfo->hasHuc = 1;
++    drvInfo->noCompression = is_intel_virtio_fd(fd) && intel_virtio_xe_compressed_pat(fd) == 0;
+     if (1 == drvInfo->hasHuc)
+     {
+         drvInfo->hasProtectedHuc = 1;
+diff --git a/media_softlet/linux/xe3_lpm/ddi/media_sku_wa_ptl.cpp b/media_softlet/linux/xe3_lpm/ddi/media_sku_wa_ptl.cpp
+index a999af4..babb187 100644
+--- a/media_softlet/linux/xe3_lpm/ddi/media_sku_wa_ptl.cpp
++++ b/media_softlet/linux/xe3_lpm/ddi/media_sku_wa_ptl.cpp
+@@ -198,8 +198,8 @@ static bool InitPtlMediaSkuExt(struct GfxDeviceInfo *devInfo,
+ 
+     MEDIA_WR_SKU(skuTable, FtrWithSlimVdbox, 0);
+ 
+-    MEDIA_WR_SKU(skuTable, FtrE2ECompression, 1);
+-    MEDIA_WR_SKU(skuTable, FtrXe2Compression , 1);
++    MEDIA_WR_SKU(skuTable, FtrE2ECompression, !drvInfo->noCompression);
++    MEDIA_WR_SKU(skuTable, FtrXe2Compression , !drvInfo->noCompression);
+     MEDIA_WR_SKU(skuTable, FtrHDR, 1);
+     MEDIA_WR_SKU(skuTable, FtrVideoFrameInterpolation, 1);
+     MEDIA_WR_SKU(skuTable, FtrDisableRenderTargetWidthAdjust, 1);
+diff --git a/media_softlet/linux/xe3_lpm/ddi/media_sysinfo_ptl.cpp b/media_softlet/linux/xe3_lpm/ddi/media_sysinfo_ptl.cpp
+index 159bcce..2b31b07 100644
+--- a/media_softlet/linux/xe3_lpm/ddi/media_sysinfo_ptl.cpp
++++ b/media_softlet/linux/xe3_lpm/ddi/media_sysinfo_ptl.cpp
+@@ -105,7 +105,7 @@ static bool InitPtlShadowSku(struct GfxDeviceInfo *devInfo,
+     skuTable->FtrDisplayYTiling = 1;
+     skuTable->FtrEDram = devInfo->hasERAM;
+ 
+-    bool disableMMC = false;
++    bool disableMMC = drvInfo->noCompression;
+     skuTable->FtrE2ECompression = 1;
+     skuTable->FtrXe2Compression = 1;
+     // Disable MMC for all components if set reg key

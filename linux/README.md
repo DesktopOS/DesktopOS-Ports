@@ -5,8 +5,10 @@ This port builds the Linux that DesktopOS runs in a virtual machine for the `lin
 a [Linux 7.3.8](https://kernel.org) kernel and a system image of
 [Alpine Linux 3.25](https://alpinelinux.org)'s root file system with the agent and
 [Docker Engine 29.10.2](https://docs.docker.com/engine/)'s static programs, as the `Linux`
-bundle for x86_64 and aarch64. It is not a program: VmManager reads its files. No release
-holds it.
+bundle for x86_64 and aarch64. On x86_64 the image also has the GPU drivers for Linux's programs,
+which [linux-mesa](../linux-mesa/README.md) and
+[linux-media-driver](../linux-media-driver/README.md) build. It is not a program: VmManager reads its
+files. No release holds it.
 
 ## Building and installing
 
@@ -27,7 +29,12 @@ Linux/Licenses/Linux.txt           Linux's COPYING, with GPL-2.0.txt and Linux-s
 Linux/Licenses/Alpine.txt          the image's Alpine packages and each one's license
 Linux/Licenses/Docker.txt          Docker's programs and each one's license, with Apache-2.0.txt and
                                    MIT.txt
+Linux/Licenses/Mesa.txt            on x86_64, Mesa's, with media-driver.txt and those of what is
+                                   linked into the two
 ```
+
+For x86_64 it builds the ports of the GPU drivers too, which need
+[more](../linux-mesa/README.md#building).
 
 Linux's source has files whose names differ only in case, so on a Mac its source, build and work
 tree are on a case-sensitive disk image (`CASE_SENSITIVE` in [the recipes](../README.md#recipes)).
@@ -49,7 +56,7 @@ needs, and without `--mode` in the production build's.
   network namespace the agent's socket lookup program is attached to, the parts of nftables that
   queue and reject the connections the agent holds, what Docker's containers
   need (the other namespaces, the control groups Docker limits them with, seccomp, the overlay file
-  system and a bridge of virtual Ethernet pairs), and nothing else, with no
+  system and a bridge of virtual Ethernet pairs), DRM's virtio-gpu driver, and nothing else, with no
   modules and no initial RAM disk. A build stops when the configuration lacks an option the fragment
   turns on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without its
   symbols on x86_64, and `Image` on aarch64.
@@ -84,6 +91,10 @@ needs, and without `--mode` in the production build's.
   inotify reports them
   ([replay.go](agent/replay.go),
   [changes on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#changes-on-the-host)).
+  Where Linux has a GPU, it lets every user open it, mounts the drivers in each environment that can
+  load them, and names them to the commands it starts there
+  ([graphics.go](agent/graphics.go),
+  [the GPU](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-gpu)).
   It serves the Linux user's home to the host on four threads that hold the user's rights
   ([files.go](agent/files.go),
   [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#linux-files-on-the-host)).
@@ -110,7 +121,8 @@ needs, and without `--mode` in the production build's.
   Docker's engine from its static release for the architecture (`dockerd`, `docker-proxy`,
   `docker-init`, `containerd`, `containerd-shim-runc-v2` and `runc`, in `/usr/bin`), the disk's file
   system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
-  where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, and an
+  where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, on x86_64 the
+  GPU's drivers in `/usr/lib/desktop/gpu`, and an
   `/etc/resolv.conf` naming the agent's DNS server at `127.0.0.53` added, made into an EROFS image
   with 4 KB blocks, no compression and no file's end kept beside its inode, which Linux needs to
   map its files in place. Every file is root's, and times and identity are fixed, so the same files

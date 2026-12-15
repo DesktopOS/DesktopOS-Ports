@@ -49,6 +49,7 @@ func prepare() {
 	if err := syscall.Sethostname([]byte("linux")); err != nil {
 		logf("setting the host name: %v", err)
 	}
+	openGraphicsNodes()
 	if err := bringUpLoopback(); err != nil {
 		logf("bringing up loopback: %v", err)
 	}

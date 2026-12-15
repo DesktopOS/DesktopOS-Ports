@@ -23,6 +23,8 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [fzf](fzf/README.md) | `fzf` | [fzf](external/fzf) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [linux](linux/README.md) | `Linux` | [Linux](https://kernel.org), a release archive, and [Alpine Linux](https://alpinelinux.org)'s root file system |
+| [linux-media-driver](linux-media-driver/README.md) | `LinuxMediaDriver` | [Intel's media driver](https://github.com/intel/media-driver), a release archive, for Linux |
+| [linux-mesa](linux-mesa/README.md) | `LinuxMesa` | [Mesa](https://mesa3d.org), a release archive, for Linux |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [tailscale](tailscale/README.md) | `tailscale` | [Tailscale](external/tailscale) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
@@ -244,6 +246,11 @@ The `port` passed to `build` provides:
   `ARCHIVE`'s SHA-256.
 - `port.download(url, sha256)` fetches a file the build needs besides its upstream to
   `build/downloads`, once, and fails if its SHA-256 is not the one given.
+- `port.other(name)` builds another port for the same architecture, once, and returns it as a `port`,
+  whose `bundle` and `build` directories then hold what it made, for a port that builds against
+  another or holds what it builds.
+- `port.license_notices(title, root, sources)` returns the text of the notices the source files carry,
+  each once with the files it is in, for an upstream with no one license file.
 - `port.gn(targets, args={...}, labels=[...])` builds a gclient port's GN targets for DesktopOS
   and returns the build directory. See [gclient ports](#gclient-ports).
 - `port.stage_gn_tests(tests)` stages test programs a GN build linked as the bundle. The first is

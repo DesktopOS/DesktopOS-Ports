@@ -1,0 +1,24 @@
+Subject: ddi: serve every libva since 2.11
+
+A driver's entry point is named for the VA-API version it was built against, and libva looks for its own version's and
+each older one's, so a driver built against a newer libva than a program loads is not found. The interface between the
+two has kept its layout since VA-API 1.11, which added the protected content functions.
+---
+ media_driver/linux/common/ddi/media_libva.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/media_driver/linux/common/ddi/media_libva.cpp b/media_driver/linux/common/ddi/media_libva.cpp
+index 23060ce..8153327 100755
+--- a/media_driver/linux/common/ddi/media_libva.cpp
++++ b/media_driver/linux/common/ddi/media_libva.cpp
+@@ -7527,7 +7527,9 @@ extern "C" {
+ //!
+ #define VA_DRV_INIT_DEF(_major,_minor) __vaDriverInit_##_major##_##_minor
+ #define VA_DRV_INIT_FUNC(va_major_version, va_minor_version) VA_DRV_INIT_DEF(va_major_version,va_minor_version)
+-#define VA_DRV_INIT_FUC_NAME VA_DRV_INIT_FUNC(VA_MAJOR_VERSION,VA_MINOR_VERSION)
++// libva looks for its own version's name, then each older one's, so the oldest whose driver interface is this one's
++// serves every libva since.
++#define VA_DRV_INIT_FUC_NAME VA_DRV_INIT_FUNC(VA_MAJOR_VERSION,11)
+ 
+ //!
+ //! \brief  VA driver init function name

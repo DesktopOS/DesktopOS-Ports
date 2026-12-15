@@ -51,8 +51,10 @@ type environment struct {
 	directory string
 	lock      sync.Mutex
 	image     *installedImage
-	// Whether its file systems are mounted and its user is made, since the guest started.
+	// Whether its file systems are mounted and its user is made, since the guest started, and whether the GPU's
+	// drivers are among them.
 	prepared bool
+	graphics bool
 	shell    string
 }
 
@@ -353,6 +355,7 @@ func (e *environment) prepare(user account) error {
 				return fmt.Errorf("mounting %s: %w", mount.target, err)
 			}
 		}
+		e.graphics = e.mountGraphics()
 		return e.makeUser(user)
 	}()
 	if err != nil {

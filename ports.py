@@ -42,6 +42,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from collections.abc import Iterable
 from pathlib import Path
 from types import ModuleType
 
@@ -769,6 +770,28 @@ class Port:
             self.source = patched(name, module)
             self.build = build_root(module) / self.architecture / name
 
+    def other(self, name: str) -> Port:
+        """Builds another port for the same architecture, once however many ask for it, for a port whose bundle holds
+        what the other builds or that builds against it."""
+        key = (name, self.architecture)
+        if key not in built_for_others:
+            port = Port(name, recipe(name), self.sdk)
+            port.recipe.build(port)
+            built_for_others[key] = port
+        return built_for_others[key]
+
+    def license_notices(self, title: str, root: Path, sources: Iterable[Path]) -> str:
+        """The license notices `sources` carry, each once with the files it is in, for an upstream whose files hold
+        their own rather than sharing a license file. Paths are given relative to `root`."""
+        tool = self.sdk.path / "share" / "license_notices.py"
+        if not tool.is_file():
+            fail(f"{self.sdk.path} has no share/license_notices.py; export the SDK again")
+        spec = importlib.util.spec_from_file_location("license_notices", tool)
+        assert spec and spec.loader
+        collector = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(collector)
+        return collector.collect(title, str(root), [str(path) for path in sources])
+
     def cmake(self, source: Path, name: str, options: dict[str, str] | None = None) -> Path:
         """Builds an upstream CMake dependency with the SDK toolchain, beside the port's Meson build."""
         directory = self.build.with_name(f"{self.name}-{name}")
@@ -1477,6 +1500,10 @@ class Port:
         if not compiler.is_file():
             fail(f"{self.sdk.path} has no share/mkicons.py; export the SDK again")
         run([sys.executable, "-I", compiler, "--manifest", self.directory / "icons.json", "--output", output])
+
+
+# The ports Port.other has built, by name and architecture.
+built_for_others: dict[tuple[str, str], Port] = {}
 
 
 def sdk_for(options: argparse.Namespace, architecture: str) -> SDK:
