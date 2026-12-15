@@ -1,0 +1,287 @@
+Subject: Delete text in Chromium with DesktopOS's keys, and go back on Super+[
+
+DesktopOSInputMethod makes the keys the rest of DesktopOS deletes text with the
+keys that do the same on Linux, as it does the ones that move: Control+H and D
+become Backspace and Delete, and Alt with Backspace and Delete becomes Control
+with them, which deletes to a word's start or end. Control+K selects to the end
+of the line with Shift+End and deletes that, or deletes what is selected, or the
+line break where the caret is at the line's end.
+
+Super+[ and Super+] go back and forward and Super+, opens the settings, as they
+do elsewhere in DesktopOS. The first two arrive as Control with the key and the
+last as the compositor's settings request, which is passed on as Control+comma;
+the three are accelerators on DesktopOS only.
+---
+ chrome/browser/ui/accelerator_table.cc        |  6 ++
+ .../desktopos/desktopos_input_method.cc       | 94 ++++++++++++++-----
+ .../desktopos/desktopos_input_method.h        | 27 ++++--
+ .../platform/desktopos/desktopos_window.cc    |  5 +
+ .../platform/desktopos/desktopos_window.h     |  4 +-
+ 5 files changed, 101 insertions(+), 35 deletions(-)
+
+diff --git a/chrome/browser/ui/accelerator_table.cc b/chrome/browser/ui/accelerator_table.cc
+index 1a68ca9232..4fb213abcd 100644
+--- a/chrome/browser/ui/accelerator_table.cc
++++ b/chrome/browser/ui/accelerator_table.cc
+@@ -249,6 +249,12 @@ const AcceleratorMapping kAcceleratorMap[] = {
+     {ui::VKEY_T, ui::EF_SHIFT_DOWN | ui::EF_ALT_DOWN, IDC_FOCUS_TOOLBAR},
+     {ui::VKEY_RIGHT, ui::EF_ALT_DOWN, IDC_FORWARD},
+     {ui::VKEY_RIGHT, ui::EF_ALTGR_DOWN, IDC_FORWARD},
++#if BUILDFLAG(IS_DESKTOPOS)
++    // The OS's own keys for these, Super with the same key, arrive as Control.
++    {ui::VKEY_OEM_4, ui::EF_CONTROL_DOWN, IDC_BACK},
++    {ui::VKEY_OEM_6, ui::EF_CONTROL_DOWN, IDC_FORWARD},
++    {ui::VKEY_OEM_COMMA, ui::EF_CONTROL_DOWN, IDC_OPTIONS},
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+     {ui::VKEY_HOME, ui::EF_ALT_DOWN, IDC_HOME},
+     {ui::VKEY_E, ui::EF_ALT_DOWN, IDC_SHOW_APP_MENU},
+     {ui::VKEY_F, ui::EF_ALT_DOWN, IDC_SHOW_APP_MENU},
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.cc b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+index b53bcb9d27..2b1330a5ee 100644
+--- a/ui/ozone/platform/desktopos/desktopos_input_method.cc
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+@@ -4,11 +4,13 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_input_method.h"
+ 
++#include "ui/base/ime/text_input_client.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+ #include "ui/events/event_dispatcher.h"
+ #include "ui/events/keycodes/dom/dom_key.h"
+ #include "ui/events/keycodes/keyboard_code_conversion.h"
++#include "ui/gfx/range/range.h"
+ 
+ namespace ui {
+ 
+@@ -30,48 +32,77 @@ EventDispatchDetails DesktopOSInputMethod::DispatchKeyEvent(KeyEvent* event) {
+     return InputMethodMinimal::DispatchKeyEvent(event);
+   }
+   auto held = held_.find(event->code());
+-  std::optional<Motion> motion;
++  std::optional<Becomes> becomes;
+   if (event->type() == EventType::kKeyReleased || event->is_repeat()) {
+     if (held != held_.end()) {
+-      motion = held->second;
++      becomes = held->second;
+     }
+   } else if (!IsTextInputTypeNone()) {
+-    motion = MotionFor(*event);
++    becomes = EditingKeyFor(*event);
+   }
+-  if (event->type() == EventType::kKeyPressed && motion) {
+-    held_.insert_or_assign(event->code(), *motion);
++  if (event->type() == EventType::kKeyPressed && becomes) {
++    held_.insert_or_assign(event->code(), *becomes);
+   } else if (held != held_.end()) {
+     held_.erase(held);
+   }
+-  if (!motion) {
++  if (!becomes) {
+     return InputMethodMinimal::DispatchKeyEvent(event);
+   }
+ 
+-  const int flags = (event->flags() & ~motion->loses) | motion->gains;
++  if (becomes->rest_of_line && event->type() == EventType::kKeyPressed &&
++      !HasSelection()) {
++    constexpr Becomes kToEnd{VKEY_END, DomCode::END, EF_CONTROL_DOWN,
++                             EF_SHIFT_DOWN};
++    for (EventType type : {EventType::kKeyPressed, EventType::kKeyReleased}) {
++      EventDispatchDetails details = DispatchAs(*event, type, kToEnd);
++      if (details.dispatcher_destroyed || details.target_destroyed) {
++        return details;
++      }
++    }
++  }
++  return DispatchAs(*event, event->type(), *becomes);
++}
++
++bool DesktopOSInputMethod::HasSelection() {
++  gfx::Range selected;
++  TextInputClient* client = GetTextInputClient();
++  return client && client->GetEditableSelectionRange(&selected) &&
++         !selected.is_empty();
++}
++
++EventDispatchDetails DesktopOSInputMethod::DispatchAs(const KeyEvent& event,
++                                                      EventType type,
++                                                      const Becomes& becomes) {
++  const int flags = (event.flags() & ~becomes.loses) | becomes.gains;
+   DomKey key;
+   KeyboardCode key_code;
+-  if (!DomCodeToUsLayoutDomKey(motion->code, flags, &key, &key_code)) {
++  if (!DomCodeToUsLayoutDomKey(becomes.code, flags, &key, &key_code)) {
+     key = DomKey::UNIDENTIFIED;
+   }
+-  KeyEvent moving(event->type(), motion->key_code, motion->code, flags, key,
+-                  event->time_stamp());
+-  Event::DispatcherApi(&moving).set_target(event->target());
+-  return InputMethodMinimal::DispatchKeyEvent(&moving);
++  KeyEvent editing(type, becomes.key_code, becomes.code, flags, key,
++                   event.time_stamp());
++  Event::DispatcherApi(&editing).set_target(event.target());
++  return InputMethodMinimal::DispatchKeyEvent(&editing);
+ }
+ 
+ // static
+-std::optional<DesktopOSInputMethod::Motion> DesktopOSInputMethod::MotionFor(
+-    const KeyEvent& event) {
++std::optional<DesktopOSInputMethod::Becomes>
++DesktopOSInputMethod::EditingKeyFor(const KeyEvent& event) {
+   const int modifiers = event.flags() & (EF_CONTROL_DOWN | EF_ALT_DOWN |
+                                          EF_COMMAND_DOWN | EF_ALTGR_DOWN);
+   if (modifiers == EF_ALT_DOWN) {
+     switch (event.key_code()) {
+       case VKEY_LEFT:
+-        return Motion{VKEY_LEFT, DomCode::ARROW_LEFT, EF_ALT_DOWN,
+-                      EF_CONTROL_DOWN};
++        return Becomes{VKEY_LEFT, DomCode::ARROW_LEFT, EF_ALT_DOWN,
++                       EF_CONTROL_DOWN};
+       case VKEY_RIGHT:
+-        return Motion{VKEY_RIGHT, DomCode::ARROW_RIGHT, EF_ALT_DOWN,
+-                      EF_CONTROL_DOWN};
++        return Becomes{VKEY_RIGHT, DomCode::ARROW_RIGHT, EF_ALT_DOWN,
++                       EF_CONTROL_DOWN};
++      case VKEY_BACK:
++        return Becomes{VKEY_BACK, DomCode::BACKSPACE, EF_ALT_DOWN,
++                       EF_CONTROL_DOWN};
++      case VKEY_DELETE:
++        return Becomes{VKEY_DELETE, DomCode::DEL, EF_ALT_DOWN, EF_CONTROL_DOWN};
+       default:
+         return std::nullopt;
+     }
+@@ -81,17 +112,32 @@ std::optional<DesktopOSInputMethod::Motion> DesktopOSInputMethod::MotionFor(
+   }
+   switch (event.key_code()) {
+     case VKEY_A:
+-      return Motion{VKEY_HOME, DomCode::HOME, EF_CONTROL_DOWN, 0};
++      return Becomes{VKEY_HOME, DomCode::HOME, EF_CONTROL_DOWN, 0};
+     case VKEY_E:
+-      return Motion{VKEY_END, DomCode::END, EF_CONTROL_DOWN, 0};
++      return Becomes{VKEY_END, DomCode::END, EF_CONTROL_DOWN, 0};
+     case VKEY_B:
+-      return Motion{VKEY_LEFT, DomCode::ARROW_LEFT, EF_CONTROL_DOWN, 0};
++      return Becomes{VKEY_LEFT, DomCode::ARROW_LEFT, EF_CONTROL_DOWN, 0};
+     case VKEY_F:
+-      return Motion{VKEY_RIGHT, DomCode::ARROW_RIGHT, EF_CONTROL_DOWN, 0};
++      return Becomes{VKEY_RIGHT, DomCode::ARROW_RIGHT, EF_CONTROL_DOWN, 0};
+     case VKEY_P:
+-      return Motion{VKEY_UP, DomCode::ARROW_UP, EF_CONTROL_DOWN, 0};
++      return Becomes{VKEY_UP, DomCode::ARROW_UP, EF_CONTROL_DOWN, 0};
+     case VKEY_N:
+-      return Motion{VKEY_DOWN, DomCode::ARROW_DOWN, EF_CONTROL_DOWN, 0};
++      return Becomes{VKEY_DOWN, DomCode::ARROW_DOWN, EF_CONTROL_DOWN, 0};
++    default:
++      break;
++  }
++  // Shift selects with the motions, and makes other keys of these.
++  if (event.flags() & EF_SHIFT_DOWN) {
++    return std::nullopt;
++  }
++  switch (event.key_code()) {
++    case VKEY_H:
++      return Becomes{VKEY_BACK, DomCode::BACKSPACE, EF_CONTROL_DOWN, 0};
++    case VKEY_D:
++      return Becomes{VKEY_DELETE, DomCode::DEL, EF_CONTROL_DOWN, 0};
++    case VKEY_K:
++      return Becomes{VKEY_DELETE, DomCode::DEL, EF_CONTROL_DOWN, 0,
++                     /*rest_of_line=*/true};
+     default:
+       return std::nullopt;
+   }
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.h b/ui/ozone/platform/desktopos/desktopos_input_method.h
+index 99d21875e5..4c39271995 100644
+--- a/ui/ozone/platform/desktopos/desktopos_input_method.h
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.h
+@@ -14,14 +14,16 @@
+ 
+ namespace ui {
+ 
+-// Moves through text by the keys the rest of the OS does, while text has the
+-// focus, in a page or in Chromium's own fields (the OS checkout's
++// Moves through text and deletes it by the keys the rest of the OS does, while
++// text has the focus, in a page or in Chromium's own fields (the OS checkout's
+ // library/ui/README.md, Text editing): Control with A and E goes to the start
+ // and end of the line, with B and F a character back and forward and with P and
+-// N a line up and down, and Alt with Left and Right goes by a word.
++// N a line up and down; Control with H and D deletes the character before and
++// after, and with K what is left of the line; and Alt with Left, Right,
++// Backspace and Delete goes or deletes by a word.
+ //
+ // Each becomes the key that does the same on Linux, Home for Control+A, before
+-// anything else sees it. So it moves in an editor written in JavaScript too,
++// anything else sees it. So it works in an editor written in JavaScript too,
+ // which takes Chromium's keys to be Linux's and has uses of its own for
+ // Control+B, and no accelerator is run by it. Without text to edit the keys are
+ // what they are: Control+F finds and Alt+Left goes back.
+@@ -35,7 +37,7 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+   ~DesktopOSInputMethod() override;
+ 
+   // Marks a key as made from one pressed with Super, which is Chromium's
+-  // Control with that key and no motion, so Super+F finds whatever has the
++  // Control with that key and no editing key, so Super+F finds whatever has the
+   // focus.
+   static void MarkFromSuper(KeyEvent& event);
+ 
+@@ -44,19 +46,26 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+ 
+  private:
+   // The key one becomes: its code, the modifier that asked for it, which it
+-  // loses, and one it gains.
+-  struct Motion {
++  // loses, and one it gains. With `rest_of_line`, what follows the caret on its
++  // line is selected first, unless something is selected already.
++  struct Becomes {
+     KeyboardCode key_code;
+     DomCode code;
+     int loses;
+     int gains;
++    bool rest_of_line = false;
+   };
+ 
+-  static std::optional<Motion> MotionFor(const KeyEvent& event);
++  static std::optional<Becomes> EditingKeyFor(const KeyEvent& event);
++
++  bool HasSelection();
++  EventDispatchDetails DispatchAs(const KeyEvent& event,
++                                  EventType type,
++                                  const Becomes& becomes);
+ 
+   // The keys held whose press became another, so that their repeats and
+   // release do too, whatever has the focus or is held with them by then.
+-  base::flat_map<DomCode, Motion> held_;
++  base::flat_map<DomCode, Becomes> held_;
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index bc62faf8ff..58f96bd990 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -845,6 +845,11 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         }
+         break;
+       }
++      case desktop::window::Input::kSettings:
++        if (DesktopOSWindow* target = KeyTarget()) {
++          target->DispatchSuper(DomCode::COMMA);
++        }
++        break;
+       case desktop::window::Input::kChord: {
+         const DomCode code = CodeForKey(event.key);
+         if (DesktopOSWindow* target = KeyTarget();
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 4e28e0679f..de93732b66 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -197,8 +197,8 @@ class DesktopOSWindow : public PlatformWindow,
+   void DispatchKey(const desktop::window::Event& event);
+   // A key pressed with Super, pressed and released as Control with the key,
+   // which is what Chromium copies, finds and opens a tab on. The compositor
+-  // sends C, X, V and A as editing requests and the rest it has no use for as
+-  // chords, none of which is released.
++  // sends C, X, V, A and the comma as standard requests and the rest it has no
++  // use for as chords, none of which is released.
+   void DispatchSuper(DomCode code, bool shift = false, bool repeat = false);
+   void DispatchPointer(const desktop::window::Event& event);
+   // A touchpad's or touchscreen's two-finger scrolling in one phase of its

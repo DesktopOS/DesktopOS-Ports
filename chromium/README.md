@@ -380,19 +380,24 @@ Linux where it is a Unix:
   `AcceleratedVideoEncoder`, as on Linux.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
   the key's character, through an input method of the platform's own
-  (`DesktopOSInputMethod`, `0107`).
+  (`DesktopOSInputMethod`, `0107` and `0108`).
   A key pressed with Super, which the compositor sends as an
   [editing request or a chord](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#input),
   arrives as Control with the key, whatever has the focus: Super+C copies, Super+Z undoes, Super+F
-  finds and Super+T opens a tab. Super+O and Super+, do nothing. While text has the focus, in a page
-  or in Chromium's own fields, the input method makes the [motions the OS's text
+  finds, Super+T opens a tab and Super+W closes it. Three Control keys Chromium has no use for on
+  Linux are accelerators here: Control+[ and Control+] go back and forward, and Control+, opens the
+  settings, so Super with each does. Super+Shift+O does nothing. While text has the focus, in a page
+  or in Chromium's own fields, the input method makes the [editing keys the OS's text
   has](https://github.com/desktopos/DesktopOS/blob/master/library/ui/README.md#text-editing) the keys
-  that do the same on Linux: Control+A, E, B, F, P and N become Home, End and the arrows, and
-  Alt+Left and Alt+Right become Control with the arrow, which goes to a word's start and its end.
-  Pages see the key it becomes, so it moves in an editor written in JavaScript, which would
+  that do the same on Linux: Control+A, E, B, F, P and N become Home, End and the arrows, Control+H
+  and D become Backspace and Delete, and Alt with Left, Right, Backspace and Delete becomes Control
+  with the same key, which goes or deletes to a word's start or its end. Control+K becomes Shift+End
+  and then Delete, or Delete alone where something is selected.
+  Pages see the keys it becomes, so it works in an editor written in JavaScript, which would
   otherwise take Control+B as Linux's bold. A terminal in a page is text too, so the program in it
-  gets the arrows and never those six Control keys, such as tmux's Control+B. Without text to
-  edit, Control+F finds and Alt+Left goes back, as on Linux. Pointer buttons, motion
+  gets those keys in place of the nine Control keys, such as the shell's Control+D. Super with the
+  letter sends it the Control key, except Super+N, which opens a window. Without text to edit,
+  Control+F finds and Alt+Left goes back, as on Linux. Pointer buttons, motion
   and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
   which go back and forward as they come up. A wheel's detent is one of Chromium's wheel ticks, as
   on Windows and Linux, and scrolls 120 DIPs. Two fingers' scrolling on a touchpad or a
@@ -481,7 +486,7 @@ Linux where it is a Unix:
   When nothing installed opens a file, the browser logs so and shows nothing.
 - **Web pages other programs open** come to the browser: the manifest declares the `http` and
   `https` schemes, so a web address the Open service opens, such as a Terminal's link or text
-  plumbed with Super+O, opens in a new tab, in the running browser through the
+  plumbed with Super+Shift+O, opens in a new tab, in the running browser through the
   [process singleton](#how-it-is-ported) or in one the service starts with the address
   ([intents](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#intents)). A person who chose another application
   for a scheme in `system.opening` keeps that choice.
