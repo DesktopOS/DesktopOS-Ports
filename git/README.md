@@ -39,7 +39,7 @@ everything the SDK does not export or the system cannot run: Rust, Perl, Python,
 iconv, PCRE2, Expat (so no `git http-push`), gitk, git-gui, gitweb, the tests and contrib. zlib,
 libcurl and OpenSSL come from the SDK. The runtime prefix is on, so Git finds its exec path and
 templates from where it was started. The default pager is toybox's `more` and the default editor
-toybox's `vi`.
+`vi`, which is Vim.
 
 Two [patches](patches) change Git:
 
