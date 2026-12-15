@@ -1,0 +1,337 @@
+Subject: Edit text in Chromium with the keys the rest of DesktopOS does
+
+DesktopOS's text moves by macOS's keys: Control with A, E, B, F, P and N to the
+start and end of the line, a character back and forward and a line up and down,
+and Alt with Left and Right by a word. DesktopOSInputMethod, the platform's
+input method in place of the minimal one, makes each the key that does the same
+on Linux while text has the focus, in a page or in Chromium's own fields, before
+a page or an accelerator sees it. Without text to edit they stay Chromium's:
+Control+F finds and Alt+Left goes back.
+
+The compositor gives a window the keys pressed with Super it has no use for, as
+chords. They and Super+A arrive as Control with the key, as Super+C, X and V
+do, and are no motion even in text, so Super+F finds, Super+Z undoes and
+Super+A selects everything.
+---
+ ui/ozone/platform/desktopos/BUILD.gn          |   2 +
+ .../desktopos/desktopos_input_method.cc       | 100 ++++++++++++++++++
+ .../desktopos/desktopos_input_method.h        |  64 +++++++++++
+ .../platform/desktopos/desktopos_window.cc    |  33 ++++--
+ .../platform/desktopos/desktopos_window.h     |   9 +-
+ .../desktopos/ozone_platform_desktopos.cc     |   4 +-
+ 6 files changed, 197 insertions(+), 15 deletions(-)
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_input_method.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_input_method.h
+
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index 8ea48dff8e..d1cf546db1 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -24,6 +24,8 @@ source_set("desktopos") {
+     "desktopos_gpu_host.h",
+     "desktopos_gpu_service.cc",
+     "desktopos_gpu_service.h",
++    "desktopos_input_method.cc",
++    "desktopos_input_method.h",
+     "desktopos_pixmap_allocator.cc",
+     "desktopos_pixmap_allocator.h",
+     "desktopos_presenter.cc",
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.cc b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+new file mode 100644
+index 0000000000..b53bcb9d27
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+@@ -0,0 +1,100 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_input_method.h"
++
++#include "ui/events/event.h"
++#include "ui/events/event_constants.h"
++#include "ui/events/event_dispatcher.h"
++#include "ui/events/keycodes/dom/dom_key.h"
++#include "ui/events/keycodes/keyboard_code_conversion.h"
++
++namespace ui {
++
++namespace {
++
++// The property MarkFromSuper gives an event.
++constexpr char kFromSuper[] = "desktopos-from-super";
++
++}  // namespace
++
++DesktopOSInputMethod::~DesktopOSInputMethod() = default;
++
++void DesktopOSInputMethod::MarkFromSuper(KeyEvent& event) {
++  event.SetProperty(kFromSuper, {});
++}
++
++EventDispatchDetails DesktopOSInputMethod::DispatchKeyEvent(KeyEvent* event) {
++  if (event->properties() && event->properties()->contains(kFromSuper)) {
++    return InputMethodMinimal::DispatchKeyEvent(event);
++  }
++  auto held = held_.find(event->code());
++  std::optional<Motion> motion;
++  if (event->type() == EventType::kKeyReleased || event->is_repeat()) {
++    if (held != held_.end()) {
++      motion = held->second;
++    }
++  } else if (!IsTextInputTypeNone()) {
++    motion = MotionFor(*event);
++  }
++  if (event->type() == EventType::kKeyPressed && motion) {
++    held_.insert_or_assign(event->code(), *motion);
++  } else if (held != held_.end()) {
++    held_.erase(held);
++  }
++  if (!motion) {
++    return InputMethodMinimal::DispatchKeyEvent(event);
++  }
++
++  const int flags = (event->flags() & ~motion->loses) | motion->gains;
++  DomKey key;
++  KeyboardCode key_code;
++  if (!DomCodeToUsLayoutDomKey(motion->code, flags, &key, &key_code)) {
++    key = DomKey::UNIDENTIFIED;
++  }
++  KeyEvent moving(event->type(), motion->key_code, motion->code, flags, key,
++                  event->time_stamp());
++  Event::DispatcherApi(&moving).set_target(event->target());
++  return InputMethodMinimal::DispatchKeyEvent(&moving);
++}
++
++// static
++std::optional<DesktopOSInputMethod::Motion> DesktopOSInputMethod::MotionFor(
++    const KeyEvent& event) {
++  const int modifiers = event.flags() & (EF_CONTROL_DOWN | EF_ALT_DOWN |
++                                         EF_COMMAND_DOWN | EF_ALTGR_DOWN);
++  if (modifiers == EF_ALT_DOWN) {
++    switch (event.key_code()) {
++      case VKEY_LEFT:
++        return Motion{VKEY_LEFT, DomCode::ARROW_LEFT, EF_ALT_DOWN,
++                      EF_CONTROL_DOWN};
++      case VKEY_RIGHT:
++        return Motion{VKEY_RIGHT, DomCode::ARROW_RIGHT, EF_ALT_DOWN,
++                      EF_CONTROL_DOWN};
++      default:
++        return std::nullopt;
++    }
++  }
++  if (modifiers != EF_CONTROL_DOWN) {
++    return std::nullopt;
++  }
++  switch (event.key_code()) {
++    case VKEY_A:
++      return Motion{VKEY_HOME, DomCode::HOME, EF_CONTROL_DOWN, 0};
++    case VKEY_E:
++      return Motion{VKEY_END, DomCode::END, EF_CONTROL_DOWN, 0};
++    case VKEY_B:
++      return Motion{VKEY_LEFT, DomCode::ARROW_LEFT, EF_CONTROL_DOWN, 0};
++    case VKEY_F:
++      return Motion{VKEY_RIGHT, DomCode::ARROW_RIGHT, EF_CONTROL_DOWN, 0};
++    case VKEY_P:
++      return Motion{VKEY_UP, DomCode::ARROW_UP, EF_CONTROL_DOWN, 0};
++    case VKEY_N:
++      return Motion{VKEY_DOWN, DomCode::ARROW_DOWN, EF_CONTROL_DOWN, 0};
++    default:
++      return std::nullopt;
++  }
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.h b/ui/ozone/platform/desktopos/desktopos_input_method.h
+new file mode 100644
+index 0000000000..99d21875e5
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.h
+@@ -0,0 +1,64 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_INPUT_METHOD_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_INPUT_METHOD_H_
++
++#include <optional>
++
++#include "base/containers/flat_map.h"
++#include "ui/base/ime/input_method_minimal.h"
++#include "ui/events/keycodes/dom/dom_code.h"
++#include "ui/events/keycodes/keyboard_codes.h"
++
++namespace ui {
++
++// Moves through text by the keys the rest of the OS does, while text has the
++// focus, in a page or in Chromium's own fields (the OS checkout's
++// library/ui/README.md, Text editing): Control with A and E goes to the start
++// and end of the line, with B and F a character back and forward and with P and
++// N a line up and down, and Alt with Left and Right goes by a word.
++//
++// Each becomes the key that does the same on Linux, Home for Control+A, before
++// anything else sees it. So it moves in an editor written in JavaScript too,
++// which takes Chromium's keys to be Linux's and has uses of its own for
++// Control+B, and no accelerator is run by it. Without text to edit the keys are
++// what they are: Control+F finds and Alt+Left goes back.
++class DesktopOSInputMethod : public InputMethodMinimal {
++ public:
++  using InputMethodMinimal::InputMethodMinimal;
++
++  DesktopOSInputMethod(const DesktopOSInputMethod&) = delete;
++  DesktopOSInputMethod& operator=(const DesktopOSInputMethod&) = delete;
++
++  ~DesktopOSInputMethod() override;
++
++  // Marks a key as made from one pressed with Super, which is Chromium's
++  // Control with that key and no motion, so Super+F finds whatever has the
++  // focus.
++  static void MarkFromSuper(KeyEvent& event);
++
++  // InputMethodMinimal:
++  EventDispatchDetails DispatchKeyEvent(KeyEvent* event) override;
++
++ private:
++  // The key one becomes: its code, the modifier that asked for it, which it
++  // loses, and one it gains.
++  struct Motion {
++    KeyboardCode key_code;
++    DomCode code;
++    int loses;
++    int gains;
++  };
++
++  static std::optional<Motion> MotionFor(const KeyEvent& event);
++
++  // The keys held whose press became another, so that their repeats and
++  // release do too, whatever has the focus or is held with them by then.
++  base::flat_map<DomCode, Motion> held_;
++};
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_INPUT_METHOD_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index a4a177a236..bc62faf8ff 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -47,6 +47,7 @@
+ #include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_drag.h"
++#include "ui/ozone/platform/desktopos/desktopos_input_method.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+ #include "ui/platform_window/wm/wm_drop_handler.h"
+ 
+@@ -832,13 +833,23 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         break;
+       case desktop::window::Input::kCopy:
+       case desktop::window::Input::kCut:
+-      case desktop::window::Input::kPaste: {
++      case desktop::window::Input::kPaste:
++      case desktop::window::Input::kSelectAll: {
+         const DomCode code =
+-            event.kind == desktop::window::Input::kCopy  ? DomCode::US_C
+-            : event.kind == desktop::window::Input::kCut ? DomCode::US_X
+-                                                         : DomCode::US_V;
++            event.kind == desktop::window::Input::kCopy    ? DomCode::US_C
++            : event.kind == desktop::window::Input::kCut   ? DomCode::US_X
++            : event.kind == desktop::window::Input::kPaste ? DomCode::US_V
++                                                           : DomCode::US_A;
+         if (DesktopOSWindow* target = KeyTarget()) {
+-          target->DispatchEditRequest(code);
++          target->DispatchSuper(code);
++        }
++        break;
++      }
++      case desktop::window::Input::kChord: {
++        const DomCode code = CodeForKey(event.key);
++        if (DesktopOSWindow* target = KeyTarget();
++            target && code != DomCode::NONE) {
++          target->DispatchSuper(code, event.shift, event.keyAction == kRepeat);
+         }
+         break;
+       }
+@@ -964,9 +975,10 @@ void DesktopOSWindow::DispatchKey(const desktop::window::Event& event) {
+   delegate_->DispatchEvent(&key_event);
+ }
+ 
+-void DesktopOSWindow::DispatchEditRequest(DomCode code) {
+-  const int flags = (modifiers_ & ~(EF_ALT_DOWN | EF_COMMAND_DOWN)) |
+-                    EF_CONTROL_DOWN;
++void DesktopOSWindow::DispatchSuper(DomCode code, bool shift, bool repeat) {
++  const int flags =
++      (modifiers_ & ~(EF_ALT_DOWN | EF_COMMAND_DOWN | EF_SHIFT_DOWN)) |
++      EF_CONTROL_DOWN | (shift ? EF_SHIFT_DOWN : 0);
+   const KeyboardCode key_code = DomCodeToUsLayoutKeyboardCode(code);
+   DomKey key;
+   KeyboardCode us_code;
+@@ -974,14 +986,17 @@ void DesktopOSWindow::DispatchEditRequest(DomCode code) {
+     key = DomKey::UNIDENTIFIED;
+   }
+   auto weak = weak_factory_.GetWeakPtr();
+-  KeyEvent pressed(EventType::kKeyPressed, key_code, code, flags, key,
++  KeyEvent pressed(EventType::kKeyPressed, key_code, code,
++                   flags | (repeat ? EF_IS_REPEAT : 0), key,
+                    base::TimeTicks::Now());
++  DesktopOSInputMethod::MarkFromSuper(pressed);
+   delegate_->DispatchEvent(&pressed);
+   if (!weak || closed_) {
+     return;
+   }
+   KeyEvent released(EventType::kKeyReleased, key_code, code, flags, key,
+                     base::TimeTicks::Now());
++  DesktopOSInputMethod::MarkFromSuper(released);
+   delegate_->DispatchEvent(&released);
+ }
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index d103ca5c81..4e28e0679f 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -195,10 +195,11 @@ class DesktopOSWindow : public PlatformWindow,
+   void ReleaseButtons();
+ 
+   void DispatchKey(const desktop::window::Event& event);
+-  // Super+C, X or V, which the compositor sends as editing requests rather
+-  // than keys, as Control with the key, which is what Chromium copies, cuts
+-  // and pastes on.
+-  void DispatchEditRequest(DomCode code);
++  // A key pressed with Super, pressed and released as Control with the key,
++  // which is what Chromium copies, finds and opens a tab on. The compositor
++  // sends C, X, V and A as editing requests and the rest it has no use for as
++  // chords, none of which is released.
++  void DispatchSuper(DomCode code, bool shift = false, bool repeat = false);
+   void DispatchPointer(const desktop::window::Event& event);
+   // A touchpad's or touchscreen's two-finger scrolling in one phase of its
+   // gesture, by `x` and `y` 120ths of a detent in Chromium's directions.
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index 4f86638a67..807660ce3f 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -11,7 +11,6 @@
+ #include "base/threading/thread.h"
+ #include "mojo/public/cpp/bindings/binder_map.h"
+ #include "ui/base/cursor/cursor_factory.h"
+-#include "ui/base/ime/input_method_minimal.h"
+ #include "ui/display/types/native_display_delegate.h"
+ #include "ui/events/ozone/layout/keyboard_layout_engine_manager.h"
+ #include "ui/events/ozone/layout/stub/stub_keyboard_layout_engine.h"
+@@ -21,6 +20,7 @@
+ #include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
+ #include "ui/ozone/platform/desktopos/desktopos_gpu_host.h"
+ #include "ui/ozone/platform/desktopos/desktopos_gpu_service.h"
++#include "ui/ozone/platform/desktopos/desktopos_input_method.h"
+ #include "ui/ozone/platform/desktopos/desktopos_screen.h"
+ #include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
+ #include "ui/ozone/platform/desktopos/desktopos_window.h"
+@@ -100,7 +100,7 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+   std::unique_ptr<InputMethod> CreateInputMethod(
+       ImeKeyEventDispatcher* ime_key_event_dispatcher,
+       gfx::AcceleratedWidget widget) override {
+-    return std::make_unique<InputMethodMinimal>(ime_key_event_dispatcher);
++    return std::make_unique<DesktopOSInputMethod>(ime_key_event_dispatcher);
+   }
+ 
+   bool InitializeUI(const InitParams& params) override {
