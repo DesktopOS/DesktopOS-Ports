@@ -129,7 +129,8 @@ func startEngine() error {
 		"dockerd",
 		"--data-root=" + data,
 		"--host=unix://" + dockerSocket,
-		// No firewall rules: Linux has no netfilter, and the agent relays what containers send elsewhere.
+		// No firewall rules: Linux's netfilter has no address translation, and the agent relays what containers send
+		// elsewhere.
 		"--iptables=false",
 		"--ip6tables=false",
 		"--bip=" + dockerBridge,

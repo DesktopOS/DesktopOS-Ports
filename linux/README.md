@@ -46,7 +46,8 @@ needs, and without `--mode` in the production build's.
   the memory control group and pressure figures the agent's reclaim uses), virtio-mem and the
   memory hot-plug it grows Linux by, the system image's file
   systems, the disk's and virtio-fs with DAX for the host's shared folders, inotify, BPF and the
-  network namespace the agent's socket lookup program is attached to, what Docker's containers
+  network namespace the agent's socket lookup program is attached to, the parts of nftables that
+  queue and reject the connections the agent holds, what Docker's containers
   need (the other namespaces, the control groups Docker limits them with, seccomp, the overlay file
   system and a bridge of virtual Ethernet pairs), and nothing else, with no
   modules and no initial RAM disk. A build stops when the configuration lacks an option the fragment
@@ -66,7 +67,10 @@ needs, and without `--mode` in the production build's.
   relays Linux's connections to the host ([the
   network](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-network)): it
   routes every address but Docker's bridge's to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
-  that gives it each connection and datagram for an address outside loopback's. While commands run,
+  that gives it each connection and datagram for an address outside loopback's. It adds an nftables
+  table, `desktop`, over netlink, whose rules queue the packet that opens each such connection to it,
+  and holds the packet until the host has made the connection, or has it rejected as the host's was
+  ([holding.go](agent/holding.go)). While commands run,
   it reads `/proc/net/tcp` and `tcp6` each second for the ports Linux's servers listen on, which the
   host then listens on, and connects the host's connections to them
   ([listening.go](agent/listening.go)). It pulls the images commands run in

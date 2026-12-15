@@ -90,6 +90,10 @@ var relayConnections = sync.OnceFunc(func() {
 		for _, closer := range closers {
 			closer.Close()
 		}
+		return
+	}
+	if err := holdConnections(); err != nil {
+		logf("holding connections until the host has made them: %v", err)
 	}
 })
 
@@ -100,8 +104,15 @@ const (
 	ipv6Freebind                = 78
 )
 
+// hostError is the error the host could not make a connection for, rather than one in asking for it.
+type hostError syscall.Errno
+
+func (e hostError) Error() string {
+	return syscall.Errno(e).Error()
+}
+
 // openRelay asks the worker for a connection to `destination` over `protocol`, and returns the vsock connection it
-// is relayed on once the host has made it.
+// is relayed on once the host has made it, or a hostError if it could not.
 func openRelay(protocol uint32, destination netip.AddrPort) (*os.File, error) {
 	connection, err := vsockDial(relayPort)
 	if err != nil {
@@ -139,7 +150,7 @@ func openRelay(protocol uint32, destination netip.AddrPort) (*os.File, error) {
 	}
 	if errno != 0 {
 		connection.Close()
-		return nil, syscall.Errno(errno)
+		return nil, hostError(errno)
 	}
 	return connection, nil
 }
@@ -166,19 +177,23 @@ func acceptRelayed(listener net.Listener) {
 	}
 }
 
-// relayStream relays a program's TCP connection, whose local address is where the program connected to. One the host
-// cannot make is reset, as is the program's when the host's is.
+// relayStream relays a program's TCP connection, whose local address is where the program connected to, on the host's
+// connection, which was made while it was held (holding.go). One that was not held, as when the rules that hold them
+// have been removed, is made now, and reset if the host cannot make it.
 func relayStream(guest *net.TCPConn) {
-	destination := guest.LocalAddr().(*net.TCPAddr).AddrPort()
-	if forContainerNames(destination) {
+	connection := endsOfSocket(guest)
+	if forContainerNames(connection.destination) {
 		serveStream(guest)
 		return
 	}
-	host, err := openRelay(protocolTCP, destination)
-	if err != nil {
-		guest.SetLinger(0)
-		guest.Close()
-		return
+	host := takeHeld(connection)
+	if host == nil {
+		var err error
+		if host, err = openRelay(protocolTCP, connection.destination); err != nil {
+			guest.SetLinger(0)
+			guest.Close()
+			return
+		}
 	}
 	relay(guest, host)
 }

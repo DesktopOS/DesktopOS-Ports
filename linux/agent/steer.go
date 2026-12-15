@@ -299,41 +299,16 @@ func addAnyRoute(family int, source net.IP) error {
 	}
 	defer syscall.Close(socket)
 
-	attribute := func(kind uint16, value []byte) []byte {
-		out := binary.NativeEndian.AppendUint16(nil, uint16(4+len(value)))
-		out = binary.NativeEndian.AppendUint16(out, kind)
-		out = append(out, value...)
-		for len(out)%4 != 0 {
-			out = append(out, 0)
-		}
-		return out
-	}
 	// struct rtmsg: the family, no prefix, the main table, a host-scoped local route.
 	body := []byte{byte(family), 0, 0, 0, syscall.RT_TABLE_MAIN, syscall.RTPROT_STATIC, syscall.RT_SCOPE_HOST,
 		syscall.RTN_LOCAL, 0, 0, 0, 0}
 	body = append(body, attribute(syscall.RTA_OIF, binary.NativeEndian.AppendUint32(nil, uint32(loopback.Index)))...)
 	body = append(body, attribute(syscall.RTA_PREFSRC, source)...)
 
-	message := binary.NativeEndian.AppendUint32(nil, uint32(16+len(body)))
-	message = binary.NativeEndian.AppendUint16(message, syscall.RTM_NEWROUTE)
-	message = binary.NativeEndian.AppendUint16(message,
-		syscall.NLM_F_REQUEST|syscall.NLM_F_ACK|syscall.NLM_F_CREATE|syscall.NLM_F_EXCL)
-	message = binary.NativeEndian.AppendUint32(message, 1)
-	message = binary.NativeEndian.AppendUint32(message, 0)
-	message = append(message, body...)
-	if err := syscall.Sendto(socket, message, 0, &syscall.SockaddrNetlink{Family: syscall.AF_NETLINK}); err != nil {
-		return err
+	flags := uint16(syscall.NLM_F_ACK | syscall.NLM_F_CREATE | syscall.NLM_F_EXCL)
+	err = netlinkRequest(socket, netlinkMessage(syscall.RTM_NEWROUTE, flags, 1, body), 1)
+	if err == syscall.EEXIST {
+		return nil
 	}
-	reply := make([]byte, 4096)
-	count, _, err := syscall.Recvfrom(socket, reply, 0)
-	if err != nil {
-		return err
-	}
-	if count < 20 || binary.NativeEndian.Uint16(reply[4:]) != syscall.NLMSG_ERROR {
-		return fmt.Errorf("an unexpected answer")
-	}
-	if errno := -int32(binary.NativeEndian.Uint32(reply[16:])); errno != 0 && syscall.Errno(errno) != syscall.EEXIST {
-		return syscall.Errno(errno)
-	}
-	return nil
+	return err
 }
