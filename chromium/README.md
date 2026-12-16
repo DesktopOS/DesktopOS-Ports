@@ -623,6 +623,16 @@ Linux where it is a Unix:
   process holds the streams, since Chromium's audio service runs inside it as on Fuchsia, and the
   manifest declares `audio`. There is one output, the service's, and no input: capture is
   silence.
+- **Media keys.** A keyboard's play/pause, next, previous and stop keys reach what plays in the
+  browser as they reach any program's: while the browser has the focus and something to play, or
+  when it started playing last
+  ([media keys](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#media-keys)).
+  `SystemMediaControlsDesktopOS` (`0109`) is Chromium's system media controls on DesktopOS, as its
+  MPRIS player is on Linux: it tells the OS whether the active media session plays, through the
+  window library's `MediaSession`, and gives the session each key. A page hears next and previous
+  through its Media Session action handlers. Where several tabs play, Chromium chooses the session.
+  The OS shows no title or picture of what plays, so those go nowhere. Chromium handles the keys
+  only with `kHardwareMediaKeyHandling`, on by default here as on Windows and macOS.
 - **Codecs.** The patented ones are built, as in Google's Chrome (`proprietary_codecs` and FFmpeg's
   `Chrome` configuration in [port.py](port.py)): MP4 and HLS, H.264 and AAC, which FFmpeg decodes
   in software, and H.264 encoding for WebRTC through OpenH264, built without the assembly

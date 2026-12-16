@@ -1,0 +1,295 @@
+Subject: Control what plays with DesktopOS's media keys
+
+DesktopOS had no system media controls, and left hardware media key
+handling off, so a keyboard's play/pause, next, previous and stop keys
+did nothing in the browser.
+
+SystemMediaControlsDesktopOS tells the OS whether the active media
+session plays, through the window library's MediaSession, and passes the
+keys the compositor gives the browser to its observers. The OS calls are
+made on one thread running the OS's executor, started when something
+first plays. The OS shows no title or picture of what plays, so the
+metadata goes nowhere.
+---
+ components/system_media_controls/BUILD.gn     |  12 ++
+ .../system_media_controls_desktopos.cc        | 147 ++++++++++++++++++
+ .../system_media_controls_desktopos.h         |  64 ++++++++
+ .../media/media_keys_listener_manager_impl.cc |   2 +-
+ media/base/media_switches.cc                  |   3 +-
+ 5 files changed, 226 insertions(+), 2 deletions(-)
+ create mode 100644 components/system_media_controls/desktopos/system_media_controls_desktopos.cc
+ create mode 100644 components/system_media_controls/desktopos/system_media_controls_desktopos.h
+
+diff --git a/components/system_media_controls/BUILD.gn b/components/system_media_controls/BUILD.gn
+index 8089e11d51..1a3f0345f4 100644
+--- a/components/system_media_controls/BUILD.gn
++++ b/components/system_media_controls/BUILD.gn
+@@ -78,6 +78,18 @@ component("system_media_controls") {
+       "Foundation.framework",
+       "MediaPlayer.framework",
+     ]
++  } else if (is_desktopos) {
++    sources = [
++      "desktopos/system_media_controls_desktopos.cc",
++      "desktopos/system_media_controls_desktopos.h",
++    ]
++
++    # The window library, for the media keys, and the OS library under it, from
++    # the SDK.
++    libs = [
++      "window",
++      "base-cpp",
++    ]
+   } else {
+     sources = [ "system_media_controls_stub.cc" ]
+   }
+diff --git a/components/system_media_controls/desktopos/system_media_controls_desktopos.cc b/components/system_media_controls/desktopos/system_media_controls_desktopos.cc
+new file mode 100644
+index 0000000000..3c4e8aa88a
+--- /dev/null
++++ b/components/system_media_controls/desktopos/system_media_controls_desktopos.cc
+@@ -0,0 +1,147 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/system_media_controls/desktopos/system_media_controls_desktopos.h"
++
++#include <base/executor.h>
++
++#include <optional>
++#include <utility>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/threading/platform_thread.h"
++
++namespace system_media_controls {
++
++namespace internal {
++
++namespace {
++
++// The thread the OS's executor runs on, started the first time something plays.
++class MediaKeysThread : public base::PlatformThread::Delegate {
++ public:
++  MediaKeysThread() {
++    CHECK(executor_.valid());
++    CHECK(base::PlatformThread::CreateNonJoinable(0, this));
++  }
++
++  desktop::base::Executor& executor() { return executor_; }
++
++  void ThreadMain() override {
++    base::PlatformThread::SetName("DesktopOSMediaKeys");
++    executor_.run();
++  }
++
++ private:
++  desktop::base::Executor executor_;
++};
++
++desktop::base::Executor& MediaKeysExecutor() {
++  static base::NoDestructor<MediaKeysThread> thread;
++  return thread->executor();
++}
++
++desktop::window::MediaPlayback PlaybackOf(
++    SystemMediaControls::PlaybackStatus status) {
++  switch (status) {
++    case SystemMediaControls::PlaybackStatus::kPlaying:
++      return desktop::window::MediaPlayback::kPlaying;
++    case SystemMediaControls::PlaybackStatus::kPaused:
++      return desktop::window::MediaPlayback::kPaused;
++    case SystemMediaControls::PlaybackStatus::kStopped:
++      return desktop::window::MediaPlayback::kNone;
++  }
++}
++
++}  // namespace
++
++// Used only on the executor's thread once made.
++struct SystemMediaControlsDesktopOS::Link {
++  std::optional<desktop::window::MediaSession> session;
++};
++
++SystemMediaControlsDesktopOS::SystemMediaControlsDesktopOS() = default;
++
++SystemMediaControlsDesktopOS::~SystemMediaControlsDesktopOS() {
++  if (link_) {
++    MediaKeysExecutor().post([link = link_] { link->session.reset(); });
++  }
++}
++
++void SystemMediaControlsDesktopOS::AddObserver(
++    SystemMediaControlsObserver* observer) {
++  observers_.AddObserver(observer);
++  observer->OnServiceReady();
++}
++
++void SystemMediaControlsDesktopOS::RemoveObserver(
++    SystemMediaControlsObserver* observer) {
++  observers_.RemoveObserver(observer);
++}
++
++void SystemMediaControlsDesktopOS::SetPlaybackStatus(PlaybackStatus value) {
++  if (value == status_) {
++    return;
++  }
++  status_ = value;
++  if (!link_) {
++    link_ = std::make_shared<Link>();
++    MediaKeysExecutor().post(
++        [link = link_, controls = weak_factory_.GetWeakPtr(),
++         task_runner = base::SequencedTaskRunner::GetCurrentDefault()] {
++          link->session.emplace(
++              MediaKeysExecutor(),
++              [controls, task_runner](desktop::window::MediaKey key) {
++                task_runner->PostTask(
++                    FROM_HERE,
++                    base::BindOnce(&SystemMediaControlsDesktopOS::OnKey,
++                                   controls, key));
++              });
++        });
++  }
++  MediaKeysExecutor().post([link = link_, playback = PlaybackOf(value)] {
++    link->session->report(playback);
++  });
++}
++
++bool SystemMediaControlsDesktopOS::GetVisibilityForTesting() const {
++  return false;
++}
++
++void SystemMediaControlsDesktopOS::OnKey(desktop::window::MediaKey key) {
++  for (auto& observer : observers_) {
++    switch (key) {
++      case desktop::window::MediaKey::kPlayPause:
++        observer.OnPlayPause(this);
++        break;
++      case desktop::window::MediaKey::kNext:
++        observer.OnNext(this);
++        break;
++      case desktop::window::MediaKey::kPrevious:
++        observer.OnPrevious(this);
++        break;
++      case desktop::window::MediaKey::kStop:
++        observer.OnStop(this);
++        break;
++    }
++  }
++}
++
++}  // namespace internal
++
++// static
++std::unique_ptr<SystemMediaControls> SystemMediaControls::Create(
++    const std::string& product_name,
++    int window) {
++  return std::make_unique<internal::SystemMediaControlsDesktopOS>();
++}
++
++// static
++void SystemMediaControls::SetVisibilityChangedCallbackForTesting(
++    base::RepeatingCallback<void(bool)>*) {}
++
++}  // namespace system_media_controls
+diff --git a/components/system_media_controls/desktopos/system_media_controls_desktopos.h b/components/system_media_controls/desktopos/system_media_controls_desktopos.h
+new file mode 100644
+index 0000000000..a8e9c8cb04
+--- /dev/null
++++ b/components/system_media_controls/desktopos/system_media_controls_desktopos.h
+@@ -0,0 +1,64 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_SYSTEM_MEDIA_CONTROLS_DESKTOPOS_SYSTEM_MEDIA_CONTROLS_DESKTOPOS_H_
++#define COMPONENTS_SYSTEM_MEDIA_CONTROLS_DESKTOPOS_SYSTEM_MEDIA_CONTROLS_DESKTOPOS_H_
++
++#include <window/media.h>
++
++#include <memory>
++#include <string>
++
++#include "base/memory/weak_ptr.h"
++#include "base/observer_list.h"
++#include "components/system_media_controls/system_media_controls.h"
++#include "components/system_media_controls/system_media_controls_observer.h"
++
++namespace system_media_controls::internal {
++
++// The keyboard's media keys on DesktopOS, through its window library's
++// MediaSession: says whether the browser has something to play and plays it,
++// and hears the keys the compositor gives it. DesktopOS shows no title or
++// picture of what plays, so those go nowhere.
++class SystemMediaControlsDesktopOS : public SystemMediaControls {
++ public:
++  SystemMediaControlsDesktopOS();
++  SystemMediaControlsDesktopOS(const SystemMediaControlsDesktopOS&) = delete;
++  SystemMediaControlsDesktopOS& operator=(const SystemMediaControlsDesktopOS&) =
++      delete;
++  ~SystemMediaControlsDesktopOS() override;
++
++  // SystemMediaControls:
++  void AddObserver(SystemMediaControlsObserver* observer) override;
++  void RemoveObserver(SystemMediaControlsObserver* observer) override;
++  void SetEnabled(bool enabled) override {}
++  void SetIsNextEnabled(bool value) override {}
++  void SetIsPreviousEnabled(bool value) override {}
++  void SetIsPlayPauseEnabled(bool value) override {}
++  void SetIsStopEnabled(bool value) override {}
++  void SetPlaybackStatus(PlaybackStatus value) override;
++  void SetTitle(const std::u16string& value) override {}
++  void SetArtist(const std::u16string& value) override {}
++  void SetAlbum(const std::u16string& value) override {}
++  void SetThumbnail(const SkBitmap& bitmap) override {}
++  void ClearThumbnail() override {}
++  void ClearMetadata() override {}
++  void UpdateDisplay() override {}
++  bool GetVisibilityForTesting() const override;
++
++ private:
++  // The OS's session, which lives on the thread its executor runs on.
++  struct Link;
++
++  void OnKey(desktop::window::MediaKey key);
++
++  std::shared_ptr<Link> link_;
++  PlaybackStatus status_ = PlaybackStatus::kStopped;
++  base::ObserverList<SystemMediaControlsObserver> observers_;
++  base::WeakPtrFactory<SystemMediaControlsDesktopOS> weak_factory_{this};
++};
++
++}  // namespace system_media_controls::internal
++
++#endif  // COMPONENTS_SYSTEM_MEDIA_CONTROLS_DESKTOPOS_SYSTEM_MEDIA_CONTROLS_DESKTOPOS_H_
+diff --git a/content/browser/media/media_keys_listener_manager_impl.cc b/content/browser/media/media_keys_listener_manager_impl.cc
+index 609e46ffd0..70d73fd712 100644
+--- a/content/browser/media/media_keys_listener_manager_impl.cc
++++ b/content/browser/media/media_keys_listener_manager_impl.cc
+@@ -331,7 +331,7 @@ void MediaKeysListenerManagerImpl::StartListeningForMediaKeysIfNecessary() {
+     return;
+   }
+ 
+-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN)
++#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_DESKTOPOS)
+   // Create SystemMediaControls with the SingletonHwnd.
+   browser_system_media_controls_ =
+       system_media_controls::SystemMediaControls::Create(
+diff --git a/media/base/media_switches.cc b/media/base/media_switches.cc
+index 42e1434da4..30f774941a 100644
+--- a/media/base/media_switches.cc
++++ b/media/base/media_switches.cc
+@@ -657,7 +657,8 @@ BASE_FEATURE(kH264SkipUnspecifiedNalus,
+ 
+ // Enables handling of hardware media keys for controlling media.
+ BASE_FEATURE(kHardwareMediaKeyHandling,
+-#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
++#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || \
++    BUILDFLAG(IS_DESKTOPOS)
+              base::FEATURE_ENABLED_BY_DEFAULT
+ #elif BUILDFLAG(IS_LINUX)
+ #if BUILDFLAG(USE_MPRIS)
