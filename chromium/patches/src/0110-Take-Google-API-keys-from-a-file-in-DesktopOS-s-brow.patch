@@ -1,0 +1,205 @@
+Subject: Take Google API keys from a file in DesktopOS's browser's state
+ directory
+
+The build has no Google API keys. Chromium takes them at run time from
+the environment or switches, but an application opened on DesktopOS
+starts with the session's environment and its launch entry's arguments,
+so a person with keys of their own could give them only by typing
+--gaia-config each time. Opened any other way the browser had no OAuth
+client and signed the profile out. --gaia-config also ends the browser
+on a file it cannot parse, and sends what the file holds to every
+renderer in its arguments.
+
+The cache of keys now reads GoogleKeys.json in the browser's state
+directory, where macOS reads Info.plist: before the environment, switches
+and the Gaia config, which replace what it gives. A file that cannot be
+used is logged, without what it holds, and gives no keys.
+---
+ google_apis/BUILD.gn                     |  7 +++
+ google_apis/api_key_cache.cc             | 13 ++++
+ google_apis/google_api_keys_desktopos.cc | 77 ++++++++++++++++++++++++
+ google_apis/google_api_keys_desktopos.h  | 35 +++++++++++
+ 4 files changed, 132 insertions(+)
+ create mode 100644 google_apis/google_api_keys_desktopos.cc
+ create mode 100644 google_apis/google_api_keys_desktopos.h
+
+diff --git a/google_apis/BUILD.gn b/google_apis/BUILD.gn
+index 6a84ddfc0f..4a9dde3198 100644
+--- a/google_apis/BUILD.gn
++++ b/google_apis/BUILD.gn
+@@ -202,6 +202,13 @@ component("google_apis") {
+     frameworks = [ "Foundation.framework" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [
++      "google_api_keys_desktopos.cc",
++      "google_api_keys_desktopos.h",
++    ]
++  }
++
+   if (is_android) {
+     deps += [ "gaia/android:jni_headers" ]
+   }
+diff --git a/google_apis/api_key_cache.cc b/google_apis/api_key_cache.cc
+index d4ec88d822..0f7323f937 100644
+--- a/google_apis/api_key_cache.cc
++++ b/google_apis/api_key_cache.cc
+@@ -29,6 +29,10 @@
+ #include "google_apis/google_api_keys_mac.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "google_apis/google_api_keys_desktopos.h"
++#endif
++
+ namespace google_apis {
+ 
+ namespace {
+@@ -53,6 +57,7 @@ std::string GetAPIKeyOverrideViaFeature() {
+ // 3. Environment variable
+ // 4. Value passed via a feature flag.
+ // 5. On macOS and iOS, the value passed in Info.plist
++//    On DesktopOS, the value in the GoogleKeys.json a person keeps
+ // 6. Baked into the build.
+ // |command_line_switch| may be NULL. Official Google Chrome builds will not
+ // use the value provided by an environment variable.
+@@ -78,6 +83,14 @@ static std::string CalculateKeyValue(
+     VLOG(1) << "Overriding API key " << environment_variable_name
+             << " with value from Info.plist.";
+   }
++#endif
++#if BUILDFLAG(IS_DESKTOPOS)
++  temp = GetAPIKeyFromKeysFile(environment_variable_name);
++  if (!temp.empty()) {
++    key_value = temp;
++    VLOG(1) << "Overriding API key " << environment_variable_name
++            << " with value from GoogleKeys.json.";
++  }
+ #endif
+   if (!feature_value.empty()) {
+     key_value = feature_value;
+diff --git a/google_apis/google_api_keys_desktopos.cc b/google_apis/google_api_keys_desktopos.cc
+new file mode 100644
+index 0000000000..6b08adb532
+--- /dev/null
++++ b/google_apis/google_api_keys_desktopos.cc
+@@ -0,0 +1,77 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "google_apis/google_api_keys_desktopos.h"
++
++#include <utility>
++
++#include "base/base_paths.h"
++#include "base/files/file_path.h"
++#include "base/files/file_util.h"
++#include "base/json/json_reader.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/path_service.h"
++#include "base/values.h"
++
++namespace google_apis {
++
++namespace {
++
++constexpr size_t kMaximumFileSize = 64 * 1024;
++
++// The browser makes the cache of keys, which calls this, as it starts, while
++// its main thread may still block. Its sandboxed children do not see the file,
++// so the keys stay in the browser's process.
++base::DictValue ReadKeys() {
++  base::FilePath program;
++  if (!base::PathService::Get(base::FILE_EXE, &program)) {
++    return base::DictValue();
++  }
++  // Where the profiles are too, unless --user-data-dir moves them
++  // (chrome/common/chrome_paths_desktopos.cc).
++  const base::FilePath path = base::FilePath("/User/State")
++                                  .Append(program.BaseName())
++                                  .Append("GoogleKeys.json");
++  if (!base::PathExists(path)) {
++    return base::DictValue();
++  }
++
++  std::string contents;
++  if (!base::ReadFileToStringWithMaxSize(path, &contents, kMaximumFileSize)) {
++    LOG(ERROR) << "Could not read " << path
++               << ", so the browser has no Google API keys from it.";
++    return base::DictValue();
++  }
++
++  auto parsed = base::JSONReader::ReadAndReturnValueWithError(
++      contents,
++      base::JSON_PARSE_CHROMIUM_EXTENSIONS | base::JSON_ALLOW_TRAILING_COMMAS);
++  if (!parsed.has_value()) {
++    // The parser's message is left out, since it may quote a key.
++    LOG(ERROR) << path << " is not valid JSON at line " << parsed.error().line
++               << ", column " << parsed.error().column
++               << ", so the browser has no Google API keys from it.";
++    return base::DictValue();
++  }
++
++  base::DictValue* keys =
++      parsed->is_dict() ? parsed->GetDict().FindDict("api_keys") : nullptr;
++  if (!keys) {
++    LOG(ERROR) << path << " has no \"api_keys\" object, so the browser has no "
++               << "Google API keys from it.";
++    return base::DictValue();
++  }
++  return std::move(*keys);
++}
++
++}  // namespace
++
++std::string GetAPIKeyFromKeysFile(std::string_view key_name) {
++  static const base::NoDestructor<base::DictValue> keys(ReadKeys());
++  const std::string* key = keys->FindString(key_name);
++  return key ? *key : std::string();
++}
++
++}  // namespace google_apis
+diff --git a/google_apis/google_api_keys_desktopos.h b/google_apis/google_api_keys_desktopos.h
+new file mode 100644
+index 0000000000..33c11a4b4e
+--- /dev/null
++++ b/google_apis/google_api_keys_desktopos.h
+@@ -0,0 +1,35 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef GOOGLE_APIS_GOOGLE_API_KEYS_DESKTOPOS_H_
++#define GOOGLE_APIS_GOOGLE_API_KEYS_DESKTOPOS_H_
++
++#include <string>
++#include <string_view>
++
++#include "base/component_export.h"
++
++namespace google_apis {
++
++// Returns the API key, OAuth2 client ID or client secret that a person keeps
++// under `key_name` in GoogleKeys.json in the program's state directory, or an
++// empty string if there is none. The file is read once, the first time this is
++// called, and has the "api_keys" object of the one --gaia-config names:
++//
++// {
++//   "api_keys": {
++//     "GOOGLE_API_KEY": "...",
++//     "GOOGLE_DEFAULT_CLIENT_ID": "...",
++//     "GOOGLE_DEFAULT_CLIENT_SECRET": "..."
++//   }
++// }
++//
++// It may hold comments and trailing commas, as DesktopOS's settings files may.
++// One that cannot be used is logged, without what it holds, and gives no keys.
++COMPONENT_EXPORT(GOOGLE_APIS)
++std::string GetAPIKeyFromKeysFile(std::string_view key_name);
++
++}  // namespace google_apis
++
++#endif  // GOOGLE_APIS_GOOGLE_API_KEYS_DESKTOPOS_H_

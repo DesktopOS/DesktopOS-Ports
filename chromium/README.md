@@ -88,6 +88,40 @@ downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which ta
 and a URL; Chromium's logging goes to standard error with `--enable-logging=stderr`. The browser
 keeps its profiles in `/User/State/Chromium`.
 
+### Google API keys
+
+The build has no Google API keys, which sync and [other services](#limitations) need. A person can
+give the installed browser [keys of their
+own](https://www.chromium.org/developers/how-tos/api-keys/) in
+`/User/State/Chromium/GoogleKeys.json`, so no build or repository holds them:
+
+```json
+{
+  "api_keys": {
+    "GOOGLE_API_KEY": "...",
+    "GOOGLE_DEFAULT_CLIENT_ID": "...",
+    "GOOGLE_DEFAULT_CLIENT_SECRET": "..."
+  }
+}
+```
+
+The browser reads the file each time it starts, however it is started (`0110`). The names are those
+of the environment variables Chromium takes keys from. The file has the form of the one
+`--gaia-config` names, of which only `api_keys` is read, and may also hold comments and trailing
+commas. A key from the environment, `--gaia-config` or a switch is used instead of the file's, as it
+is instead of one in `Info.plist` on macOS, whose place in Chromium's order the file takes.
+
+- **Who can read the keys.** Other applications opened from the desktop do not see the browser's
+  state directory, but a full-access program, such as a Terminal's shell, does. The keys stay in the
+  browser's own process: its sandboxed children do not see the file, where `--gaia-config` would put
+  what its file holds in each renderer's arguments.
+- **A file it cannot use.** The browser logs why, with the line and column where the JSON is wrong
+  but nothing the file holds, and starts without the keys.
+- **Starting without the keys signs out.** Chromium signs a profile out when it starts with no OAuth
+  client, so after the file is removed or broken a person signs in again.
+- **Who can sign in.** Google gives a Chromium build the tokens for sign-in and sync only for
+  accounts in its `google-browser-signin-testaccounts@chromium.org` group, whatever the keys.
+
 ## The checkout
 
 `build/gclient/chromium` holds the whole `chromium/src` tree without history and every
@@ -897,7 +931,8 @@ than the SDK's release has.
   ([next steps](#1-what-the-fundamentals-left-open)). It is intermittent, and the cause, in the
   browser's writes or the OS's file system, is not known.
 - **Google services.** The build has no Google API keys, so sync, translation, safe browsing's
-  lookups and the other services that need them are off, and an infobar says so.
+  lookups and the other services that need them are off, and an infobar says so, unless a person
+  [gives the browser keys](#google-api-keys).
 - **The log.** Expect Chromium's notes about what DesktopOS's Ozone platform and base do not
   implement (the screen saver and idle time, modal windows, the battery, resident page counts), a
   missing `liboptimization_guide_internal.so`, which it loads only if it is there, and a repeated
