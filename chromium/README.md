@@ -1032,8 +1032,9 @@ such a patch has not been tried. The SDK's Rust may be older than a new release 
 
 Builds set the pace. A release update rebuilds `chrome` for aarch64 in about three hours on the
 16 GB Mac mini. How long a full build takes, and what an SDK export rebuilds, should be measured on
-each architecture. ccache has missed nearly every compile in a rebuild after a clean build, for a
-reason not found.
+each architecture. On the Mac, ccache has missed nearly every compile in a rebuild after a clean
+build, for a reason not found. On an x86_64 Linux PC, a rebuild of V8 from nothing found every
+compile in the cache.
 
 Measure, once the browser is in daily use: cold start, resident memory per process, idle
 processor time, input and frame latency, and IPC load ([tracing](https://github.com/desktopos/DesktopOS/blob/master/library/trace.md)).

@@ -149,8 +149,9 @@ def build(port):
         # ThinLTO across the whole browser, its Rust included, as Chromium's official builds are linked: functions
         # are inlined across files, and the program is optimized again as a whole. Chromium's ThinLTO link optimizes
         # at -O0 unless the build is official; thin_lto_enable_optimizations makes it -O2. Each of the link's
-        # backends holds a module, what it imports and the code made from them, about 1 GB on top of the 4 GB the
-        # link itself takes. As many run at once as memory has room for: four, and 8 GB, on a 16 GB machine.
+        # backends holds a module, what it imports and the code made from them. As many run at once as memory has room
+        # for, and no more than there are processors: four on a 16 GB Mac, whose link took up to 8 GB, and 36 on a
+        # 62 GB PC, whose link from an empty cache took up to 9 GB and 7 minutes (2026-12-17).
         backends = port.jobs(1, reserved_gb=12)
         args.update(use_thin_lto=True, thin_lto_enable_optimizations=True, desktopos_thinlto_jobs=str(backends))
     port.gn(["chrome"], labels=["//chrome:chrome"], args=args)
