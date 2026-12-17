@@ -2,7 +2,7 @@
 """Build third-party software for DesktopOS against its SDK, and stage it as bundles.
 
     ports.py list                              the ports and the bundles they make
-    ports.py build doom                        build/aarch64/doom -> out/aarch64/Doom
+    ports.py build doom                        for this machine's architecture: build/<arch>/doom -> out/<arch>/Doom
     ports.py build --all --arch all            every port for both architectures
     ports.py test doom                         build, then run the port's checks on this machine
     ports.py install doom                      build, then put the bundle in the OS's production Data.img
@@ -35,11 +35,14 @@ import hashlib
 import importlib.util
 import json
 import os
+import platform
 import plistlib
 import re
+import shlex
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 from collections.abc import Iterable
@@ -48,6 +51,8 @@ from types import ModuleType
 
 ROOT = Path(__file__).resolve().parent
 ARCHITECTURES = ("aarch64", "x86_64")
+# The build machine's own, which QEMU runs on its processor: what a command that names none is for.
+NATIVE = "aarch64" if platform.machine() in ("arm64", "aarch64") else "x86_64"
 # Changes to crates.io crates, shared by every Rust port: crates/<name>-<version>/*.patch.
 CRATE_PATCHES = ROOT / "crates"
 # Changes to Go modules, shared by every Go port: modules/<module path>@<version>/*.patch.
@@ -67,7 +72,7 @@ GCLIENT_BRANCH = "desktopos"
 # Runtime dependencies of a Chromium test that run it on a build machine, not here: Python test runners, their
 # configuration, and the wrapper scripts in bin/.
 GN_TEST_RUNNERS = ("../../testing/", "../../build/util/", "../../vpython.toml", "bin/")
-# The compiler cache GN builds use when ccache is installed, shared by every port and architecture.
+# The compiler cache builds use when ccache is installed, shared by every port and architecture.
 CCACHE = ROOT / "build" / "ccache"
 # Crubit, which generates the C++ bindings to Rust that Chromium calls Rust through, where a Chromium checkout has it
 # when its recipe adds it, and build/crubit, where it is built for the build machine with the SDK's Rust.
@@ -95,10 +100,49 @@ def run(command: list[str], **keywords) -> subprocess.CompletedProcess:
 
 
 def find(name: str) -> str:
-    found = shutil.which(name) or shutil.which(name, path="/opt/homebrew/bin:/usr/local/bin:/usr/bin")
+    found = shutil.which(name) or shutil.which(name, path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/usr/sbin")
     if not found:
         fail(f"{name} was not found on PATH")
     return found
+
+
+def homebrew_keg(formula: str) -> Path | None:
+    """Where Homebrew keeps what it installed of a formula, which for a program macOS has its own version of is off
+    PATH. None where the formula, or Homebrew, is not installed."""
+    kegs = (Path(prefix) / "opt" / formula for prefix in ("/opt/homebrew", "/usr/local"))
+    return next((keg for keg in kegs if keg.is_dir()), None) if sys.platform == "darwin" else None
+
+
+def host_tool(name: str, homebrew: str, apt: str) -> Path:
+    """A program of the build machine's that a build runs, from the Homebrew formula or the Debian package that has
+    it, which the error names when it is missing."""
+    if keg := homebrew_keg(homebrew):
+        for directory in ("bin", "sbin"):
+            if (keg / directory / name).is_file():
+                return keg / directory / name
+    if found := shutil.which(name) or shutil.which(name, path="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/usr/sbin"):
+        return Path(found)
+    install = f"brew install {homebrew}" if sys.platform == "darwin" else f"sudo apt install {apt}"
+    fail(f"{name} was not found; `{install}`")
+
+
+def host_llvm() -> tuple[Path, Path]:
+    """The build machine's llvm-config, of an LLVM with its headers, and the directory of the pkg-config file of the
+    SPIRV-LLVM-Translator built with it: what Mesa builds its own OpenCL compiler with."""
+    if sys.platform == "darwin":
+        config = host_tool("llvm-config", "llvm", "")
+        packages = config.parents[3] / "lib" / "pkgconfig"
+        missing = "brew install spirv-llvm-translator"
+    else:
+        versions = [int(path.parts[3].removeprefix("llvm-")) for path in Path("/usr/lib").glob("llvm-*/include/llvm")]
+        version = max(versions, default=22)
+        config = Path(f"/usr/lib/llvm-{version}/bin/llvm-config")
+        packages = Path("/usr/lib") / (sysconfig.get_config_var("MULTIARCH") or ".") / "pkgconfig"
+        packages_needed = f"llvm-{version}-dev libclang-{version}-dev libclang-cpp{version}-dev libclc-{version}-dev"
+        missing = f"sudo apt install {packages_needed} libllvmspirvlib-{version}-dev spirv-tools-dev"
+    if not config.is_file() or not (packages / "LLVMSPIRVLib.pc").is_file():
+        fail(f"building Mesa needs LLVM and the SPIRV-LLVM-Translator; `{missing}`")
+    return config, packages
 
 
 def ports() -> list[str]:
@@ -305,12 +349,38 @@ def patched(name: str, module: ModuleType) -> Path:
     return copy
 
 
+def jobs(gb_each: float, reserved_gb: float) -> int:
+    """How many jobs that each take `gb_each` GB of memory to run at once: what fits in the build machine's memory
+    past `reserved_gb`, kept for everything else, and no more than the processors this may use."""
+    processors = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count() or 1
+    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES") / (1 << 30)
+    return max(1, min(processors, int((memory - reserved_gb) / gb_each)))
+
+
 def compile_jobs() -> int:
-    """How many compiles a GN build runs at once: one per 2 GB of memory past 4 GB kept for everything else,
-    and no more than there are processors. Chromium's largest compiles take 1-2 GB each, and Ninja's default of
-    a few more jobs than processors left a 16 GB Mac compressing and swapping memory for most of a build."""
-    memory = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-    return max(1, min(os.cpu_count() or 1, (memory - (4 << 30)) // (2 << 30)))
+    """How many compiles a GN build runs at once: six on a 16 GB Mac, which Ninja's default of a few more jobs than
+    processors leaves compressing and swapping memory for most of a build. A compile of Chromium's takes up to 2 GB,
+    and the 29 that ran together on a 62 GB machine never took more than 0.9 GB each on average."""
+    return jobs(1.5, reserved_gb=7)
+
+
+def compiler_launcher() -> list[str]:
+    """What to put ahead of a compiler that is not the SDK's driver, which puts it there itself: ccache, where it is
+    installed. `main` gives it its settings."""
+    ccache = shutil.which("ccache") or shutil.which("ccache", path="/opt/homebrew/bin:/usr/local/bin")
+    return [ccache] if ccache else []
+
+
+def use_compiler_cache() -> None:
+    """Has every compile this process starts that goes through ccache use CCACHE, and the SDK's driver run its compiles
+    through ccache. Where CCACHE has no size yet, it gets a tenth of the disk, from 80 GB to 400."""
+    if launcher := compiler_launcher():
+        configuration = CCACHE / "ccache.conf"
+        if not configuration.is_file():
+            CCACHE.mkdir(parents=True, exist_ok=True)
+            size = max(80, min(400, shutil.disk_usage(ROOT).total // 10 // 10**9))
+            configuration.write_text(f"max_size = {size}G\n")
+        os.environ.update(CCACHE_DIR=str(CCACHE), DESKTOP_COMPILER_LAUNCHER=shlex.join(launcher))
 
 
 def depot_tools() -> dict[str, str]:
@@ -755,6 +825,12 @@ class SDK:
 class Port:
     """What a recipe's build(port) is given."""
 
+    # What a recipe runs of the build machine's own, beside what the SDK has.
+    host_tool = staticmethod(host_tool)
+    host_llvm = staticmethod(host_llvm)
+    jobs = staticmethod(jobs)
+    compiler_launcher = staticmethod(compiler_launcher)
+
     def __init__(self, name: str, module: ModuleType, sdk: SDK) -> None:
         self.name = name
         self.recipe = module
@@ -901,9 +977,9 @@ class Port:
         return directory
 
     def make(self, targets: list[str] = (), directory: Path | None = None) -> None:
-        """Runs make in the port's build directory, or `directory`, one job per processor."""
+        """Runs make in the port's build directory, or `directory`, one job per processor where memory allows."""
         run(
-            [find("make"), "-C", directory or self.build, f"-j{os.cpu_count() or 1}", *targets],
+            [find("make"), "-C", directory or self.build, f"-j{jobs(0.5, reserved_gb=2)}", *targets],
             env=self.tool_environment(),
         )
 
@@ -1068,13 +1144,13 @@ class Port:
     def gn(self, targets: list[str], args: dict[str, object] | None = None, labels: list[str] | None = None) -> Path:
         """Builds GN targets of a gclient port for DesktopOS, in the checkout's out/<port>-<arch>, and returns
         that directory. The desktopos toolchain the port's patches add to Chromium's build/ compiles with the SDK's
-        clang against the SDK as sysroot. Host tools build with the checkout's own clang, as for any Mac build,
-        and Rust everywhere with the SDK's rustc. Where the checkout has Crubit, the standard library is compiled
-        from the SDK's source for everything but the host's build tools, which take the prebuilt one, and Chromium
-        calls Rust through Crubit, which this builds first (crubit()); elsewhere, the prebuilt standard library is
-        used throughout. `args` are the recipe's own
-        GN arguments. `labels`, when given, are the only targets GN defines, with what they depend on, in place of
-        everything the tree's root BUILD.gn names, much of which does not build for DesktopOS yet."""
+        clang against the SDK as sysroot. Host tools build with the checkout's own clang, and Rust everywhere
+        with the SDK's rustc. Where the checkout has Crubit, the standard library is compiled from the SDK's
+        source for everything but the host's build tools, which take the prebuilt one, and Chromium calls Rust
+        through Crubit, which this builds first (crubit()); elsewhere, the prebuilt standard library is used
+        throughout. `args` are the recipe's own GN arguments. `labels`, when given, are the only targets GN
+        defines, with what they depend on, in place of everything the tree's root BUILD.gn names, much of which
+        does not build for DesktopOS yet."""
         description = self.sdk.description
         clang = Path(description["tools"]["clang"]["resolved"])
         toolchain = clang.parent.parent
@@ -1111,9 +1187,9 @@ class Port:
         # Every compile through ccache when it is installed, which also turns off precompiled headers. ccache cannot
         # cache a compile that uses Clang modules, which the build machine's tools use with Chromium's libc++, so
         # those are off.
-        ccache = shutil.which("ccache") or shutil.which("ccache", path="/opt/homebrew/bin:/usr/local/bin")
+        ccache = compiler_launcher()
         if ccache:
-            values["cc_wrapper"] = ccache
+            values["cc_wrapper"] = shlex.join(ccache)
             values["use_clang_modules"] = False
 
         def literal(value: object) -> str:
@@ -1146,10 +1222,8 @@ class Port:
             # objects name it only as "."; so the build directories of one checkout share their objects. A
             # recently written header is cacheable, as one is after patches are applied.
             environment.update(
-                CCACHE_DIR=str(CCACHE),
                 CCACHE_BASEDIR=str(self.source),
                 CCACHE_NOHASHDIR="1",
-                CCACHE_MAXSIZE="80G",
                 CCACHE_SLOPPINESS="include_file_ctime,include_file_mtime,time_macros",
             )
         marker = self.build / "ports-sdk.json"
@@ -1229,13 +1303,14 @@ class Port:
         if previous != current:
             # Cargo knows the compiler only by its version, which a rebuilt rustc keeps.
             shutil.rmtree(target, ignore_errors=True)
+        install_name = "-Zosx-rpath-install-name " if sys.platform == "darwin" else ""
         environment = dict(
             os.environ,
             RUSTC=rust["rustc"],
             # Crubit uses rustc's unstable internals and features, which a release compiler gives only with this.
             RUSTC_BOOTSTRAP="1",
             # The program finds librustc_driver in the SDK's Rust, which it is not installed beside.
-            RUSTFLAGS=f"-Zosx-rpath-install-name -Clink-args=-Wl,-rpath,{sysroot / 'lib'}",
+            RUSTFLAGS=f"{install_name}-Clink-args=-Wl,-rpath,{sysroot / 'lib'}",
         )
         run(
             [
@@ -2023,6 +2098,7 @@ def main() -> int:
     # Every compile through the SDK names this checkout's files relative to it, so a bundle names no directory of this
     # machine. See ../DesktopOS/library/sdk.md#file-names.
     os.environ["DESKTOP_SOURCE_ROOT"] = str(ROOT)
+    use_compiler_cache()
     # Upstream scripts that ask git for their version, such as FFmpeg's, run in copies under build/ that have no
     # repository of their own, and would otherwise be answered with this checkout's tag and commit.
     ceilings = [str(ROOT / "build"), *filter(None, os.environ.get("GIT_CEILING_DIRECTORIES", "").split(os.pathsep))]
@@ -2041,7 +2117,7 @@ def main() -> int:
         parsed = commands.add_parser(command, help=text)
         parsed.add_argument("ports", nargs="*")
         parsed.add_argument("--all", action="store_true", help="every port")
-        parsed.add_argument("--arch", default="aarch64", choices=(*ARCHITECTURES, "all"))
+        parsed.add_argument("--arch", default=NATIVE, choices=(*ARCHITECTURES, "all"))
         parsed.add_argument("--os", default=str(ROOT.parent / "DesktopOS"), help="the DesktopOS checkout")
         parsed.add_argument("--sdk", help="an SDK directory, in place of the one --os names")
         if command == "install":

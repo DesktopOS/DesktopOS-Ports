@@ -181,5 +181,6 @@ shows, through `tailscale/testnet.py run`. Headscale answers there only on port 
 port 443 within two minutes of its last connection to the server, so signing in again that soon fails.
 To start over, turn Tailscale off, remove `/User/State/tailscale` and turn it on again.
 
-Its own description, at the top of the script, has the rest. It needs QEMU and an Apple silicon Mac,
-and builds with the Go in the OS checkout's toolchain.
+Its own description, at the top of the script, has the rest. It needs QEMU, and builds with
+the Go in the OS checkout's toolchain. The computer it starts is an aarch64 one, which is slow but on
+an Apple silicon Mac.

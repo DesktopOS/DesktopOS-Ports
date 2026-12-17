@@ -22,7 +22,8 @@ On the tailnet, http://peer/ is a page the peer serves only at its tailnet addre
 prints. Nothing reaches that address except through the tailnet.
 
 Nothing is kept: each start is a new tailnet with new keys. Alpine's packages are pinned by digest, and Headscale by
-commit; the peer and the relay are built from external/tailscale. All of it is for aarch64, as this computer is.
+commit; the peer and the relay are built from external/tailscale. All of it is for aarch64, which an Apple silicon Mac
+runs on its own processor and any other computer emulates.
 """
 
 import argparse
@@ -31,6 +32,7 @@ import gzip
 import hashlib
 import io
 import os
+import platform
 import re
 import shlex
 import shutil
@@ -307,7 +309,9 @@ def start() -> None:
     for name in ("network", "console", "log"):
         (BUILD / name).unlink(missing_ok=True)
     os.chdir(BUILD)  # A Unix socket's path has to be short.
-    command = ["qemu-system-aarch64", "-machine", "virt", "-accel", "hvf", "-cpu", "host", "-smp", "2", "-m", "1G"]
+    native = sys.platform == "darwin" and platform.machine() == "arm64"
+    processor = ["-accel", "hvf", "-cpu", "host"] if native else ["-accel", "tcg", "-cpu", "max"]
+    command = ["qemu-system-aarch64", "-machine", "virt", *processor, "-smp", "2", "-m", "1G"]
     command += ["-nodefaults", "-display", "none", "-kernel", "vmlinuz", "-initrd", "initramfs"]
     command += ["-append", "console=ttyAMA0 quiet panic=-1", "-no-reboot"]
     command += ["-chardev", "socket,id=console,path=console,server=on,wait=off,logfile=log"]

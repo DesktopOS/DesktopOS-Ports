@@ -163,16 +163,6 @@ INSTALLED = (
 LINKS = {f"{BUNDLE_DRIVERS}/lib/dri/radeonsi_drv_video.so": f"../libgallium-{VERSION}.so"}
 
 
-def tool(name, formula):
-    """A program of Homebrew's, which keeps one macOS has its own older version of off PATH."""
-    for directory in ("/opt/homebrew", "/usr/local"):
-        if (path := Path(directory) / "opt" / formula / "bin" / name).is_file():
-            return path
-    if found := shutil.which(name):
-        return Path(found)
-    raise SystemExit(f"linux-mesa: building Mesa needs {name}; `brew install {formula}`")
-
-
 def run(command, **keywords):
     subprocess.run([str(part) for part in command], check=True, **keywords)
 
@@ -291,17 +281,13 @@ def protocol(port, directory):
 
 
 def host_tools(port, environment, build):
-    """mesa_clc and vtn_bindgen2 for the build machine, with Homebrew's LLVM and SPIRV-LLVM-Translator, as the host's
+    """mesa_clc and vtn_bindgen2 for the build machine, with its own LLVM and SPIRV-LLVM-Translator, as the host's
     Mesa builds them. Returns the directory they are in."""
-    config = tool("llvm-config", "llvm")
-    packages = config.parents[3] / "lib" / "pkgconfig"
-    if not (packages / "LLVMSPIRVLib.pc").is_file():
-        raise SystemExit(
-            "linux-mesa: building Mesa needs the SPIRV-LLVM-Translator; `brew install spirv-llvm-translator`"
-        )
+    config, packages = port.host_llvm()
     native = build.with_name(build.name + ".ini")
     native.write_text(
-        "[binaries]\nc = '/usr/bin/clang'\ncpp = '/usr/bin/clang++'\nobjc = '/usr/bin/clang'\n"
+        f"[binaries]\nc = {[*port.compiler_launcher(), '/usr/bin/clang']!r}\n"
+        f"cpp = {[*port.compiler_launcher(), '/usr/bin/clang++']!r}\nobjc = '/usr/bin/clang'\n"
         f"llvm-config = '{config}'\n"
     )
     environment = dict(environment, PKG_CONFIG_PATH=str(packages))
@@ -331,13 +317,14 @@ def cross_file(port, path, toolchain, sysroot, scanner, own_headers):
     libraries += [sysroot / "usr" / "lib" / TARGET / "pkgconfig", sysroot / "usr" / "share" / "pkgconfig"]
     path.write_text(
         "[binaries]\n"
-        f"c = {[str(toolchain / 'clang'), *common]!r}\n"
-        f"cpp = {[str(toolchain / 'clang++'), *common]!r}\n"
+        f"c = {[*port.compiler_launcher(), str(toolchain / 'clang'), *common]!r}\n"
+        f"cpp = {[*port.compiler_launcher(), str(toolchain / 'clang++'), *common]!r}\n"
         "c_ld = 'lld'\ncpp_ld = 'lld'\n"
         f"ar = '{toolchain / 'llvm-ar'}'\nranlib = '{toolchain / 'llvm-ranlib'}'\nnm = '{toolchain / 'llvm-nm'}'\n"
         f"strip = '{toolchain / 'llvm-strip'}'\nobjcopy = '{toolchain / 'llvm-objcopy'}'\n"
         # Programs of the build machine's, which Meson and Mesa look for here.
-        f"pkg-config = 'pkg-config'\nwayland-scanner = '{scanner}'\nbison = '{tool('bison', 'bison')}'\n"
+        f"pkg-config = 'pkg-config'\nwayland-scanner = '{scanner}'\n"
+        f"bison = '{port.host_tool('bison', 'bison', 'bison')}'\n"
         "[built-in options]\n"
         f"c_args = {flags!r}\ncpp_args = {flags!r}\n"
         f"c_link_args = {links!r}\ncpp_link_args = {links!r}\n"

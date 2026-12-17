@@ -13,11 +13,10 @@ there), so move them together.
 ## Building
 
 ```sh
-brew install cmake
 ./ports.py build linux-media-driver --arch x86_64
 ```
 
-builds linux-mesa first, which needs [more](../linux-mesa/README.md#building), and stages
+builds linux-mesa first, and stages
 `out/x86_64/LinuxMediaDriver`:
 
 ```

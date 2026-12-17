@@ -57,7 +57,7 @@ MEDIA_DRIVER_DEFINITIONS = {
 }
 
 
-def toolchain_file(path, compilers, mesa, sysroot, gmm, sources):
+def toolchain_file(path, launcher, compilers, mesa, sysroot, gmm, sources):
     """CMake's description of the target, which is linux-mesa's: the SDK's compilers with its sysroot."""
     target, prefix = mesa.recipe.TARGET, mesa.recipe.PREFIX
     flags = " ".join(f"-ffile-prefix-map={source}/=" for source in sources)
@@ -66,6 +66,8 @@ def toolchain_file(path, compilers, mesa, sysroot, gmm, sources):
         "set(CMAKE_SYSTEM_NAME Linux)\nset(CMAKE_SYSTEM_PROCESSOR x86_64)\n"
         f'set(CMAKE_SYSROOT "{sysroot}")\n'
         f'set(CMAKE_C_COMPILER "{compilers / "clang"}")\nset(CMAKE_CXX_COMPILER "{compilers / "clang++"}")\n'
+        f'set(CMAKE_C_COMPILER_LAUNCHER "{";".join(launcher)}")\n'
+        f'set(CMAKE_CXX_COMPILER_LAUNCHER "{";".join(launcher)}")\n'
         f"set(CMAKE_C_COMPILER_TARGET {target})\nset(CMAKE_CXX_COMPILER_TARGET {target})\n"
         f'set(CMAKE_AR "{compilers / "llvm-ar"}")\nset(CMAKE_RANLIB "{compilers / "llvm-ranlib"}")\n'
         f'set(CMAKE_STRIP "{compilers / "llvm-strip"}")\n'
@@ -108,7 +110,7 @@ def build(port):
 
     gmm_source = made(work / "gmmlib", GMMLIB, lambda to: unpack(port.download(GMMLIB["url"], GMMLIB["sha256"]), to))
     toolchain, gmm_installed = work / "toolchain.cmake", work / "gmmlib-installed"
-    toolchain_file(toolchain, compilers, mesa, sysroot, gmm_installed, [port.source, work])
+    toolchain_file(toolchain, port.compiler_launcher(), compilers, mesa, sysroot, gmm_installed, [port.source, work])
 
     definitions = {"CMAKE_INSTALL_PREFIX": str(gmm_installed), "RUN_TEST_SUITE": "OFF"}
     cmake(run, gmm_source, work / "build-gmmlib", toolchain, definitions, [])

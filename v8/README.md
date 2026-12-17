@@ -80,11 +80,13 @@ whenever `build_with_chromium` is), so its array buffers come from malloc.
 
 ## Running mjsunit
 
-V8's runner cannot start a program in DesktopOS, so the suite takes three steps. On the Mac,
+V8's runner cannot start a program in DesktopOS, so the suite takes three steps. On the build
+machine,
 `tools/run-tests.py --variants=default` is given a command prefix that records each command it would
 run instead of running it, along with the variables a test's `// Environment Variables:` line sets.
 In DesktopOS, a script runs those commands with the staged `d8`, from a copy of `test/mjsunit` and
-the `tools` modules its tests import, keeping each one's status and output. Back on the Mac,
+the `tools` modules its tests import, keeping each one's status and output. Back on the build
+machine,
 `run-tests.py` runs again with a prefix that plays each command's recorded result back, so V8's own
 status files judge them. The prefixes and the script are not in this repository.
 

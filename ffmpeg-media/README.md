@@ -24,7 +24,6 @@ they are, so this decodes those only for a stream the system's decoder refuses.
 ## Building and installing
 
 ```sh
-brew install nasm                          # once: x86_64's assembly
 ./ports.py build ffmpeg-media --arch all
 ```
 

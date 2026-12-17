@@ -8,6 +8,7 @@ import platform
 import shutil
 import struct
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 
@@ -120,26 +121,24 @@ GRAPHICS = {"x86_64": ("linux-mesa", "linux-media-driver")}
 GRAPHICS_DIRECTORY = "usr/lib/desktop/gpu"
 
 
-def tool(name, formula):
-    found = shutil.which(name)
-    if not found:
-        raise SystemExit(f"linux: building the kernel needs {name}; `brew install {formula}`")
-    return found
-
-
-# The toolchain's clang has no macOS SDK, so the kernel's programs for the build machine are built by Apple's, and
-# linked by its linker, not lld.
-HOST_COMPILER = ["HOSTCC=/usr/bin/clang", "HOSTCXX=/usr/bin/clang++", "HOSTLDFLAGS=--ld-path=/usr/bin/ld"]
+# The kernel's programs for the build machine are built by its own compiler: the toolchain's clang has no macOS SDK. On
+# a Mac its linker links them too, not lld.
+HOST_COMPILER = ["HOSTCC=/usr/bin/clang", "HOSTCXX=/usr/bin/clang++"]
+if sys.platform == "darwin":
+    HOST_COMPILER.append("HOSTLDFLAGS=--ld-path=/usr/bin/ld")
 
 
 def make(port, environment, arguments):
-    subprocess.run([tool("gmake", "make"), "-C", port.source, *arguments], env=environment, check=True)
+    subprocess.run(
+        [port.host_tool("gmake", "make", "make"), "-C", port.source, *arguments], env=environment, check=True
+    )
 
 
 def host_headers(port, environment, toolchain):
     """The headers the kernel's programs for the build machine include that macOS lacks, in two directories: one
     searched before the system's, with musl's <elf.h> and the port's own <byteswap.h> and <endian.h>, and one after
-    it, with Linux's interface for the build machine's processor, as a Linux system installs it."""
+    it, with Linux's interface for the build machine's processor, as a Linux system installs it. Returns the compiler
+    arguments that search them."""
     directory = port.build / "host"
     stamp = directory / "ports-host.json"
     first, last = directory / "first", directory / "installed" / "include"
@@ -150,8 +149,9 @@ def host_headers(port, environment, toolchain):
             "headers": sorted((path.name, path.read_text()) for path in (port.directory / "host").iterdir()),
         }
     )
+    searched = f"-I{first} -idirafter {last}"
     if stamp.is_file() and stamp.read_text() == identity:
-        return first, last
+        return searched
     shutil.rmtree(directory, ignore_errors=True)
     first.mkdir(parents=True)
     with tarfile.open(port.download(MUSL["url"], MUSL["sha256"])) as archive:
@@ -162,25 +162,25 @@ def host_headers(port, environment, toolchain):
     install = [f"O={directory / 'build'}", f"ARCH={machine}", f"LLVM={toolchain}/", *HOST_COMPILER, "headers_install"]
     make(port, environment, [*install, f"INSTALL_HDR_PATH={directory / 'installed'}"])
     stamp.write_text(identity)
-    return first, last
+    return searched
 
 
 def build_kernel(port):
     toolchain = Path(port.sdk.description["tools"]["ar"]["resolved"]).parent
     environment = dict(os.environ)
-    # The kernel's scripts are written for GNU sed.
-    sed = Path(tool("gsed", "gnu-sed")).resolve().parent.parent / "libexec" / "gnubin"
-    environment["PATH"] = f"{sed}{os.pathsep}{environment['PATH']}"
-
-    first, last = host_headers(port, environment, toolchain)
     output = port.build / "kernel"
     arguments = [
         f"O={output}",
         f"ARCH={KERNEL_ARCHITECTURE[port.architecture]}",
         f"LLVM={toolchain}/",
+        "CC=" + " ".join([*port.compiler_launcher(), f"{toolchain}/clang"]),
         *HOST_COMPILER,
-        f"HOSTCFLAGS=-I{first} -idirafter {last}",
     ]
+    if sys.platform == "darwin":
+        # The kernel's scripts are written for GNU sed.
+        sed = port.host_tool("gsed", "gnu-sed", "sed").resolve().parent.parent / "libexec" / "gnubin"
+        environment["PATH"] = f"{sed}{os.pathsep}{environment['PATH']}"
+        arguments.append(f"HOSTCFLAGS={host_headers(port, environment, toolchain)}")
 
     fragment = port.directory / "config" / f"{port.architecture}.config"
     stamp = output / "ports-config.json"
@@ -192,7 +192,7 @@ def build_kernel(port):
             raise SystemExit(f"linux: the configuration lacks {', '.join(missing)}; check what they depend on")
         stamp.write_text(identity)
     target = KERNEL_TARGET[port.architecture]
-    make(port, environment, [*arguments, f"-j{os.cpu_count() or 1}", target])
+    make(port, environment, [*arguments, f"-j{port.jobs(0.5, reserved_gb=2)}", target])
 
     kernel = port.build / "Kernel"
     if target == "vmlinux":
@@ -236,9 +236,7 @@ def build_disk_template(port):
     runs of blocks, each its first block's number, its count and its bytes; then a run of none. The UUID and hash
     seed are fixed. mke2fs is told the disk reads as zeroes, which the host's sparse file does, so it zeroes no inode
     table or journal, and ext4 does not either once mounted."""
-    mke2fs = shutil.which("mke2fs") or "/opt/homebrew/opt/e2fsprogs/sbin/mke2fs"
-    if not Path(mke2fs).exists():
-        raise SystemExit("linux: building the disk's file system needs mke2fs; `brew install e2fsprogs`")
+    mke2fs = port.host_tool("mke2fs", "e2fsprogs", "e2fsprogs")
     configuration = port.build / "mke2fs.conf"
     configuration.write_text(MKE2FS_CONF)
     disk = port.build / "disk.ext4"
@@ -384,7 +382,7 @@ def build_image(port, agent, template, graphics):
     # times and identity, so the same files make the same image. Blocks are the guest's page, which reading in
     # place also needs: mkfs.erofs takes the build machine's otherwise, 16 KB on Apple silicon.
     command = [
-        tool("mkfs.erofs", "erofs-utils"),
+        port.host_tool("mkfs.erofs", "erofs-utils", "erofs-utils"),
         "--quiet",
         "-b",
         "4096",

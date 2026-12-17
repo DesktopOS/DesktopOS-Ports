@@ -12,10 +12,7 @@ files. No release holds it.
 
 ## Building and installing
 
-Building it on a Mac needs GNU make, GNU sed, erofs-utils and e2fsprogs:
-
 ```sh
-brew install make gnu-sed erofs-utils e2fsprogs
 ./ports.py build linux --arch aarch64
 ```
 
@@ -33,8 +30,7 @@ Linux/Licenses/Mesa.txt            on x86_64, Mesa's, with media-driver.txt and 
                                    linked into the two
 ```
 
-For x86_64 it builds the ports of the GPU drivers too, which need
-[more](../linux-mesa/README.md#building).
+For x86_64 it builds the ports of the GPU drivers too.
 
 Linux's source has files whose names differ only in case, so on a Mac its source, build and work
 tree are on a case-sensitive disk image (`CASE_SENSITIVE` in [the recipes](../README.md#recipes)).
@@ -60,10 +56,10 @@ needs, and without `--mode` in the production build's.
   modules and no initial RAM disk. A build stops when the configuration lacks an option the fragment
   turns on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without its
   symbols on x86_64, and `Image` on aarch64.
-- **Programs for the build machine**, which the kernel's build runs, are compiled by Apple's clang
-  and linked by its linker. They include headers macOS lacks: musl's `<elf.h>`, downloaded,
-  [host](host)'s `<byteswap.h>` and `<endian.h>`, and Linux's own interface, installed from the
-  source for the build machine's processor.
+- **Programs for the build machine**, which the kernel's build runs, are compiled by its own
+  clang. On a Mac its own linker links them, and they include headers macOS lacks: musl's `<elf.h>`,
+  downloaded, [host](host)'s `<byteswap.h>` and `<endian.h>`, and Linux's own interface, installed
+  from the source for the build machine's processor.
 - [patches](patches): the x86 kernel is built without objtool, which needs libelf, which macOS
   lacks. Static calls then go through their trampolines, and the checks objtool makes are skipped;
   the mitigations that need it are off. modpost's `uuid_t` is renamed on macOS, whose headers

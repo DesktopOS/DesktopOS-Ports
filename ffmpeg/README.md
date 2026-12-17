@@ -9,7 +9,6 @@ serves one; see DesktopOS's [drivers/video.md](https://github.com/desktopos/Desk
 ## Building and installing
 
 ```sh
-brew install nasm                          # once: x86_64's assembly
 ./ports.py build ffmpeg --arch all
 ```
 

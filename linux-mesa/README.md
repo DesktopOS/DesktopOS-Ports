@@ -13,7 +13,6 @@ together.
 ## Building
 
 ```sh
-brew install meson ninja bison glslang llvm spirv-llvm-translator
 ./ports.py build linux-mesa --arch x86_64
 ```
 
@@ -44,8 +43,8 @@ builds it too.
   libraries (libxcb, libxshmfence, libwayland-client) are the environment's. LLVM is left out: RADV
   and radeonsi compile shaders with ACO, and there is no software renderer.
 - **With the SDK's compilers.** clang and lld build for `x86_64-linux-gnu` against the sysroot. Mesa's
-  generators are Python, whose modules the recipe downloads; wayland-scanner is built for the Mac
-  from the sysroot's release, and so are `mesa_clc` and `vtn_bindgen2`, which compile ANV's internal
+  generators are Python, whose modules the recipe downloads; wayland-scanner is built for the build
+  machine from the sysroot's release, and so are `mesa_clc` and `vtn_bindgen2`, which compile ANV's internal
   shaders.
 - **The native contexts.** AMD's is upstream's (`-Damdgpu-virtio=true`), unchanged. Intel's is
   DesktopOS's own: upstream's layer speaks i915's, which ANV cannot use for Xe3. The

@@ -77,7 +77,8 @@ to any compiler flag compiles every object again, and the link optimizes the who
 takes several minutes and up to about 8 GB of memory. The link's `thinlto-cache`, in the build
 directory, makes later links quicker, since a module whose inputs did not change keeps its code.
 Chromium runs a ThinLTO backend on every hardware thread; `desktopos_thinlto_jobs` (a patch) limits
-it to four, each holding a module and what it imports, so the link fits on a 16 GB build machine.
+them to what the build machine's memory has room for, four on one with 16 GB, since each holds a
+module and what it imports.
 aarch64, the build tested under QEMU, links without ThinLTO, which is quicker to build.
 
 With the machine stopped, `./ports.py install chromium --arch <arch>` puts the bundle in the
@@ -145,9 +146,9 @@ toolchain and the host tools' compilers are described with the
 
 These choices shape the whole checkout:
 
-- **The build machine is the Mac.** Chromium's GN restricts the build machine only for Android,
-  Apple and Fuchsia targets, and every host tool a desktop build runs (GN, Ninja, `mksnapshot`,
-  Torque, `protoc`, the Python generators, Node) builds or ships for macOS.
+- **The build machine is a Mac or an x86_64 Linux PC.** Chromium's GN restricts the build machine only
+  for Android, Apple and Fuchsia targets, and every host tool a desktop build runs (GN, Ninja,
+  `mksnapshot`, Torque, `protoc`, the Python generators, Node) builds or ships for both.
 - **The SDK's libc++** keeps its default, stable ABI, where Chromium's uses version 2, so a
   process has one C++ library when Chromium calls the OS's C++ libraries. Code that takes
   `std::string_view`'s iterators for `std::string`'s, or a `std::vector<bool>`'s elements for

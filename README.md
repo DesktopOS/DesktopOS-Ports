@@ -59,6 +59,7 @@ build/go/modules/                the Go module cache Go ports vendor through
 build/go/vendor/<port>/          a Go port's modules, vendored from its go.sum
 build/gclient/<port>/            a gclient port's checkout, patched in place
 build/gclient/depot_tools/       depot_tools at the revision ports.py pins
+build/ccache/                    the compiler cache, with its settings in ccache.conf
 out/<arch>/<Bundle>/             the staged bundles
 work/<port>/                     an upstream checkout being edited
 work/crates/<name>-<version>/    a crate being edited
@@ -67,9 +68,25 @@ work/modules/<module>@<version>/ a Go module being edited
 
 ## Building
 
+The ports build on the machines [the OS builds
+on](https://github.com/desktopos/DesktopOS#build-it), a Mac or an x86_64 Linux PC, with what its build
+uses installed, and a few of them use more. On a Mac:
+
+```sh
+brew install bison make gnu-sed erofs-utils e2fsprogs
+```
+
+On Ubuntu:
+
+```sh
+sudo apt install bison flex bc erofs-utils e2fsprogs
+```
+
+Then:
+
 ```sh
 git submodule update --init
-./ports.py build doom                      # aarch64
+./ports.py build doom                      # for the build machine's own architecture
 ./ports.py build --all --arch all
 ./ports.py test doom                       # build, then run the port's checks on this machine
 ```
@@ -94,6 +111,14 @@ because nothing in a port's own build tracks the base libraries the compiler dri
 link or the flags it adds to every compile.
 
 After an OS change, `./ports.py build --all --arch all` finds the ports it broke.
+
+### The compiler cache
+
+With ccache installed, every port's C and C++ compiles go through it, so building again what was built
+before, as after `build/<arch>/<port>` is deleted or an SDK export that changed nothing the port reads,
+takes a fraction of the time. The ports, their build directories and both architectures share one cache,
+`build/ccache`. `ports.py` sizes it when it makes it, at a tenth of the disk but no less than 80 GB and
+no more than 400 GB; change `max_size` in `build/ccache/ccache.conf` for another size.
 
 ## Installing
 
@@ -428,21 +453,21 @@ build directory inside the tree its paths are relative to.
 - **Arguments.** `ports.py` writes `args.gn` with `target_os = "desktopos"`, the SDK, the SDK's
   toolchain, and the toolchain's Rust, bindgen and libclang, followed by the recipe's own
   arguments. It runs `gn gen` when they change.
-- **Ninja.** The build runs the checkout's own Ninja, with one compile per 2 GB of memory past
-  4 GB, and no more than there are processors.
+- **Ninja.** The build runs the checkout's own Ninja, with one compile per 1.5 GB of memory past
+  7 GB, and no more than there are processors.
 - **SDK changes.** Depfiles name the sysroot's headers too (`system_headers_in_deps`), so a new
   SDK export recompiles only what reads a header it changed. Nothing names the SDK's libraries, so
   a new export also removes what the `desktopos` toolchain linked, and Ninja links it again. The
   SDK is recorded before the build runs, so a build that stops partway carries on from where it
   got to.
-- **ccache.** With ccache installed, every compile goes through it (`cc_wrapper`). The cache is
-  in `build/ccache` and is shared by every gclient port, build directory and architecture. Clang
-  modules, which ccache cannot cache, are then off for the build machine's tools, as are
+- **ccache.** With ccache installed, every compile goes through it (`cc_wrapper`) and shares [the
+  ports' cache](#the-compiler-cache). Clang modules, which ccache cannot cache, are then off for the build machine's tools, as are
   precompiled headers, which Chromium turns off itself.
 - **Compilers.** The `desktopos` toolchain that the patches add to Chromium's `build/` compiles
   and links with the SDK's clang, against the SDK as sysroot. The host tools, such as V8's
-  snapshot generator, build with the checkout's own clang as in any Mac build. They need Xcode
-  itself and not only its Command Line Tools, because `gn gen` runs `xcodebuild -version`.
+  snapshot generator, build with the checkout's own clang, as in any build for the build machine's
+  own system. On a Mac they need Xcode itself and not only its Command Line Tools, because `gn gen`
+  runs `xcodebuild -version`. On Linux they build against Debian's sysroot, which the checkout has.
 - **Rust.** Both use the SDK's rustc, which Chromium's rules run with `RUSTC_BOOTSTRAP=1`. The
   host tools take its prebuilt standard library, and DesktopOS programs take one compiled from its
   source ([Rust](chromium/README.md#rust)). bindgen and libclang come from
