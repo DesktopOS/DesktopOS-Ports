@@ -9,7 +9,7 @@ there, as the RegionExt and RegionUtilitiesExt imports are.
  1 file changed, 3 insertions(+)
 
 diff --git a/cc_bindings_from_rs/generate_bindings/format_type.rs b/cc_bindings_from_rs/generate_bindings/format_type.rs
-index f891a23..1154224 100644
+index f891a23c65..1154224957 100644
 --- a/cc_bindings_from_rs/generate_bindings/format_type.rs
 +++ b/cc_bindings_from_rs/generate_bindings/format_type.rs
 @@ -52,6 +52,9 @@ use rustc_middle::ty::RegionExt as _;

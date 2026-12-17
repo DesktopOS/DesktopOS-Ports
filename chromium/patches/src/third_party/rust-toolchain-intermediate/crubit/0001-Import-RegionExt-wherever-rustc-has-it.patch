@@ -11,7 +11,7 @@ import below does.
  1 file changed, 1 insertion(+), 2 deletions(-)
 
 diff --git a/cc_bindings_from_rs/generate_bindings/format_type.rs b/cc_bindings_from_rs/generate_bindings/format_type.rs
-index f1bd196..f891a23 100644
+index f1bd19611b..f891a23c65 100644
 --- a/cc_bindings_from_rs/generate_bindings/format_type.rs
 +++ b/cc_bindings_from_rs/generate_bindings/format_type.rs
 @@ -45,8 +45,7 @@ use rustc_span::symbol::{sym, Symbol};

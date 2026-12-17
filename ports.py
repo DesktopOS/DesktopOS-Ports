@@ -199,8 +199,9 @@ def patch_owner(name: str, module: ModuleType) -> str:
 
 # A patch file holds its commit's subject, message and diff, and not its author, its date or its place in the series:
 # this repository's history records who changed what, and a header naming the series' length would change every patch
-# whenever one was added. The commits ports.py makes of patches are its own, at a fixed date, so applying the same
-# patches again makes the same commits.
+# whenever one was added. Its hashes have one length, which git otherwise takes from how much of the upstream's history
+# the checkout has. The commits ports.py makes of patches are its own, at a fixed date, so applying the same patches
+# again makes the same commits.
 PATCH_AUTHOR = ("ports.py", "ports@localhost")
 PATCH_DATE = "Sat, 1 Jan 2000 00:00:00 +0000"
 
@@ -209,8 +210,8 @@ def write_patches(repository: Path, revisions: str, directory: Path, environment
     """Writes the commits `revisions` names in `repository` to `directory` as patch files, numbered in order, and
     returns how many there are."""
     directory.mkdir(parents=True, exist_ok=True)
-    export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "--keep-subject", "-o", directory]
-    run(["git", "-C", repository, *export, revisions], env=environment)
+    export = ["format-patch", "--quiet", "--zero-commit", "--no-signature", "--keep-subject", "--abbrev=10"]
+    run(["git", "-C", repository, *export, "-o", directory, revisions], env=environment)
     written = sorted(directory.glob("*.patch"))
     for patch in written:
         patch.write_bytes(without_identity(patch.read_bytes()))

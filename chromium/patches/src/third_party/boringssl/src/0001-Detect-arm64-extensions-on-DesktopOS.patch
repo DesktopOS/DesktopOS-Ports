@@ -8,7 +8,7 @@ kernel gives AT_HWCAP and AT_HWCAP2 in Linux's encoding.
  2 files changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/crypto/cpu_aarch64_linux.cc b/crypto/cpu_aarch64_linux.cc
-index 527c7f0..4208f0d 100644
+index 527c7f03e2..4208f0da27 100644
 --- a/crypto/cpu_aarch64_linux.cc
 +++ b/crypto/cpu_aarch64_linux.cc
 @@ -14,7 +14,9 @@
@@ -30,7 +30,7 @@ index 527c7f0..4208f0d 100644
 +#endif  // OPENSSL_AARCH64 && (OPENSSL_LINUX || OPENSSL_DESKTOPOS) &&
 +        // !OPENSSL_STATIC_ARMCAP
 diff --git a/include/openssl/target.h b/include/openssl/target.h
-index 2372a05..ca4e9c9 100644
+index 2372a055d0..ca4e9c9d6c 100644
 --- a/include/openssl/target.h
 +++ b/include/openssl/target.h
 @@ -105,6 +105,10 @@

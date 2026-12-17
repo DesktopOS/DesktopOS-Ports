@@ -11,7 +11,7 @@ gettid for thread IDs and no mincore in the test utilities.
  5 files changed, 38 insertions(+), 7 deletions(-)
 
 diff --git a/gn/perfetto.gni b/gn/perfetto.gni
-index 32429b38..10bd7a46 100644
+index 32429b383f..10bd7a46e0 100644
 --- a/gn/perfetto.gni
 +++ b/gn/perfetto.gni
 @@ -169,10 +169,11 @@ declare_args() {
@@ -29,7 +29,7 @@ index 32429b38..10bd7a46 100644
    # Makes the heap profiling daemon target reachable. It works only on Android,
    # but is built on Linux as well for test/compiler coverage.
 diff --git a/include/perfetto/base/build_config.h b/include/perfetto/base/build_config.h
-index 0c519a31..d7a5c613 100644
+index 0c519a313b..d7a5c6139c 100644
 --- a/include/perfetto/base/build_config.h
 +++ b/include/perfetto/base/build_config.h
 @@ -38,6 +38,7 @@
@@ -122,7 +122,7 @@ index 0c519a31..d7a5c613 100644
  #error OS not supported (see build_config.h)
  #endif
 diff --git a/include/perfetto/base/thread_utils.h b/include/perfetto/base/thread_utils.h
-index 0cc0803f..e090a082 100644
+index 0cc0803ff3..e090a08281 100644
 --- a/include/perfetto/base/thread_utils.h
 +++ b/include/perfetto/base/thread_utils.h
 @@ -29,7 +29,8 @@ __declspec(dllimport) unsigned long __stdcall GetCurrentThreadId();
@@ -146,7 +146,7 @@ index 0cc0803f..e090a082 100644
  inline PlatformThreadId GetThreadId() {
    return gettid();
 diff --git a/src/base/test/vm_test_utils.cc b/src/base/test/vm_test_utils.cc
-index 16ac2780..783eefda 100644
+index 16ac2780a1..783eefda01 100644
 --- a/src/base/test/vm_test_utils.cc
 +++ b/src/base/test/vm_test_utils.cc
 @@ -92,8 +92,9 @@ bool IsMapped(void* start, size_t size) {
@@ -162,7 +162,7 @@ index 16ac2780..783eefda 100644
    return true;
  #else
 diff --git a/src/tracing/platform_posix.cc b/src/tracing/platform_posix.cc
-index c45d9bcd..3e8dd6be 100644
+index c45d9bcde1..3e8dd6be87 100644
 --- a/src/tracing/platform_posix.cc
 +++ b/src/tracing/platform_posix.cc
 @@ -20,7 +20,8 @@

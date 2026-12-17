@@ -11,7 +11,7 @@ for.
  2 files changed, 9 insertions(+), 2 deletions(-)
 
 diff --git a/core/fxge/BUILD.gn b/core/fxge/BUILD.gn
-index 4743d2216..65dd6b3cc 100644
+index 4743d2216f..65dd6b3cc1 100644
 --- a/core/fxge/BUILD.gn
 +++ b/core/fxge/BUILD.gn
 @@ -171,7 +171,7 @@ source_set("fxge") {
@@ -24,7 +24,7 @@ index 4743d2216..65dd6b3cc 100644
    }
  
 diff --git a/core/fxge/linux/fx_linux_impl.cpp b/core/fxge/linux/fx_linux_impl.cpp
-index 3cf0a2cf3..603164201 100644
+index 3cf0a2cf3e..6031642012 100644
 --- a/core/fxge/linux/fx_linux_impl.cpp
 +++ b/core/fxge/linux/fx_linux_impl.cpp
 @@ -18,7 +18,8 @@

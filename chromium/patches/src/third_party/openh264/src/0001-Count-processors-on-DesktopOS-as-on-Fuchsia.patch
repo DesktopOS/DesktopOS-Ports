@@ -7,7 +7,7 @@ online.
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/codec/common/src/WelsThreadLib.cpp b/codec/common/src/WelsThreadLib.cpp
-index 4e44f24..3985101 100644
+index 4e44f24831..398510165f 100644
 --- a/codec/common/src/WelsThreadLib.cpp
 +++ b/codec/common/src/WelsThreadLib.cpp
 @@ -50,7 +50,7 @@
