@@ -1,0 +1,74 @@
+Subject: Name DesktopOS as a target system
+
+Tools for the build machine, mksnapshot above all, otherwise take the build
+machine's own system for the target's. On a Mac the arm64 snapshot then uses
+what every Apple processor has (LSE, DOTPROD, JSCVT and PMULL1Q), and on Linux
+V8_TARGET_OS_LINUX is defined empty, which #if refuses.
+---
+ BUILD.gn           | 4 ++++
+ include/v8config.h | 9 +++++++--
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/BUILD.gn b/BUILD.gn
+index 8651a808ab..1b5d47b714 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -1116,6 +1116,7 @@ external_v8_defines = [
+   "V8_TARGET_OS_MACOS",
+   "V8_TARGET_OS_WIN",
+   "V8_TARGET_OS_CHROMEOS",
++  "V8_TARGET_OS_DESKTOPOS",
+   "V8_TARGET_ARCH_ARM64",
+   "V8_TARGET_ARCH_PPC64",
+   "V8_TARGET_ARCH_MIPS64",
+@@ -1205,6 +1206,9 @@ if (target_os == "android") {
+ } else if (target_os == "chromeos") {
+   enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
+   enabled_external_v8_defines += [ "V8_TARGET_OS_CHROMEOS" ]
++} else if (target_os == "desktopos") {
++  enabled_external_v8_defines += [ "V8_HAVE_TARGET_OS" ]
++  enabled_external_v8_defines += [ "V8_TARGET_OS_DESKTOPOS" ]
+ }
+ 
+ # Some V8_TARGET_ARCH_ defines that affect Api constants (see usages of
+diff --git a/include/v8config.h b/include/v8config.h
+index 6773b6072b..5225f9d5aa 100644
+--- a/include/v8config.h
++++ b/include/v8config.h
+@@ -202,6 +202,7 @@ path. Add it with -I<path> to the command line
+ //  V8_TARGET_OS_MACOS
+ //  V8_TARGET_OS_WIN
+ //  V8_TARGET_OS_CHROMEOS
++//  V8_TARGET_OS_DESKTOPOS
+ //
+ // If not set explicitly, these fall back to corresponding V8_OS_ values.
+ 
+@@ -215,7 +216,8 @@ path. Add it with -I<path> to the command line
+   && !defined(V8_TARGET_OS_LINUX) \
+   && !defined(V8_TARGET_OS_MACOS) \
+   && !defined(V8_TARGET_OS_WIN) \
+-  && !defined(V8_TARGET_OS_CHROMEOS)
++  && !defined(V8_TARGET_OS_CHROMEOS) \
++  && !defined(V8_TARGET_OS_DESKTOPOS)
+ #  error No known target OS defined.
+ # endif
+ 
+@@ -228,7 +230,8 @@ path. Add it with -I<path> to the command line
+   || defined(V8_TARGET_OS_LINUX) \
+   || defined(V8_TARGET_OS_MACOS) \
+   || defined(V8_TARGET_OS_WIN) \
+-  || defined(V8_TARGET_OS_CHROMEOS)
++  || defined(V8_TARGET_OS_CHROMEOS) \
++  || defined(V8_TARGET_OS_DESKTOPOS)
+ #  error A target OS is defined but V8_HAVE_TARGET_OS is unset.
+ # endif
+ 
+@@ -275,6 +278,8 @@ path. Add it with -I<path> to the command line
+ # define V8_TARGET_OS_STRING "macos"
+ #elif defined(V8_TARGET_OS_WINDOWS)
+ # define V8_TARGET_OS_STRING "windows"
++#elif defined(V8_TARGET_OS_DESKTOPOS)
++# define V8_TARGET_OS_STRING "desktopos"
+ #else
+ # define V8_TARGET_OS_STRING "unknown"
+ #endif
