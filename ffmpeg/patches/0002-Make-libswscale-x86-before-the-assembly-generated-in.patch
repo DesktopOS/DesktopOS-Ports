@@ -1,0 +1,20 @@
+Subject: Make libswscale/x86 before the assembly generated in it
+
+Nothing else the rule needs makes the directory, so a parallel build whose
+objects there are not yet under way fails to open the file.
+---
+ libswscale/x86/Makefile | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libswscale/x86/Makefile b/libswscale/x86/Makefile
+index 5fae34a832..7d5306ffdf 100644
+--- a/libswscale/x86/Makefile
++++ b/libswscale/x86/Makefile
+@@ -31,6 +31,6 @@ $(SUBDIR)x86/ops_common.o: $(SUBDIR)x86/uops_macros.gen.asm
+ $(SUBDIR)x86/ops_int.o: $(SUBDIR)x86/uops_macros.gen.asm
+ $(SUBDIR)x86/ops_float.o: $(SUBDIR)x86/uops_macros.gen.asm
+ $(SUBDIR)x86/uops_macros.gen.asm: $(SRC_PATH)/libswscale/x86/uops_macros.asm.h \
+-                                  $(SRC_PATH)/libswscale/uops_macros.h | $(MSCL)
++                                  $(SRC_PATH)/libswscale/uops_macros.h | $(MSCL) $(SUBDIR)x86/
+ 	$(HOSTCC) $(HOSTCC_E) $(HOSTCPPFLAGS) $<
+ endif

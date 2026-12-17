@@ -10,10 +10,10 @@ type "desktop".
  2 files changed, 34 insertions(+), 3 deletions(-)
 
 diff --git a/configure b/configure
-index 374bd5c..cd1c76f 100755
+index f5e1fbb71b..ca6b5d89ee 100755
 --- a/configure
 +++ b/configure
-@@ -2612,6 +2612,7 @@ SYSTEM_FUNCS="
+@@ -2553,6 +2553,7 @@ SYSTEM_FUNCS="
  
  SYSTEM_LIBRARIES="
      bcrypt
@@ -21,7 +21,7 @@ index 374bd5c..cd1c76f 100755
      vaapi_drm
      vaapi_x11
      vaapi_win32
-@@ -4371,7 +4372,7 @@ shader_compression_suggest="zlib"
+@@ -4353,7 +4354,7 @@ shader_compression_suggest="zlib"
  
  avcodec_extralibs="pthreads_extralibs iconv_extralibs dxva2_extralibs liblcevc_dec_extralibs lcms2_extralibs"
  avfilter_extralibs="pthreads_extralibs"
@@ -30,7 +30,7 @@ index 374bd5c..cd1c76f 100755
  
  # programs
  ffmpeg_deps="avcodec avfilter avformat threads"
-@@ -6377,6 +6378,11 @@ case $target_os in
+@@ -6301,6 +6302,11 @@ case $target_os in
          ;;
      minix)
          ;;
@@ -42,7 +42,7 @@ index 374bd5c..cd1c76f 100755
      none)
          ;;
      *)
-@@ -7735,6 +7741,9 @@ if enabled vaapi; then
+@@ -7644,6 +7650,9 @@ if enabled vaapi; then
          mingw32*|mingw64*|win32|win64)
              check_pkg_config vaapi_win32 "libva-win32" "va/va_win32.h" vaGetDisplayWin32
              ;;
@@ -53,7 +53,7 @@ index 374bd5c..cd1c76f 100755
              check_pkg_config vaapi_drm "libva-drm" "va/va_drm.h" vaGetDisplayDRM
              ;;
 diff --git a/libavutil/hwcontext_vaapi.c b/libavutil/hwcontext_vaapi.c
-index 98130f9..618a9c6 100644
+index b04bf243ca..54c52e7806 100644
 --- a/libavutil/hwcontext_vaapi.c
 +++ b/libavutil/hwcontext_vaapi.c
 @@ -33,6 +33,9 @@ typedef HRESULT (WINAPI *PFN_CREATE_DXGI_FACTORY)(REFIID riid, void **ppFactory)
@@ -66,7 +66,7 @@ index 98130f9..618a9c6 100644
  
  #if CONFIG_LIBDRM
  #   include <va/va_drmcommon.h>
-@@ -1715,7 +1718,7 @@ static int vaapi_device_create(AVHWDeviceContext *ctx, const char *device,
+@@ -1717,7 +1720,7 @@ static int vaapi_device_create(AVHWDeviceContext *ctx, const char *device,
      VAAPIDevicePriv *priv;
      VADisplay display = NULL;
      const AVDictionaryEntry *ent;
@@ -75,7 +75,7 @@ index 98130f9..618a9c6 100644
  
      priv = av_mallocz(sizeof(*priv));
      if (!priv)
-@@ -1728,13 +1731,15 @@ static int vaapi_device_create(AVHWDeviceContext *ctx, const char *device,
+@@ -1730,13 +1733,15 @@ static int vaapi_device_create(AVHWDeviceContext *ctx, const char *device,
  
      ent = av_dict_get(opts, "connection_type", NULL, 0);
      if (ent) {
@@ -92,7 +92,7 @@ index 98130f9..618a9c6 100644
          } else {
              av_log(ctx, AV_LOG_ERROR, "Invalid connection type %s.\n",
                     ent->value);
-@@ -1745,7 +1750,24 @@ static int vaapi_device_create(AVHWDeviceContext *ctx, const char *device,
+@@ -1747,7 +1752,24 @@ static int vaapi_device_create(AVHWDeviceContext *ctx, const char *device,
          try_drm = HAVE_VAAPI_DRM;
          try_x11 = HAVE_VAAPI_X11;
          try_win32 = HAVE_VAAPI_WIN32;
