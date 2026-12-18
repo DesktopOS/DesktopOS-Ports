@@ -1,0 +1,1 @@
+option('desktop', type: 'string', description: 'A directory with the SDK\'s vms/bridge.h.')

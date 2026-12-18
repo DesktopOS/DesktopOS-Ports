@@ -1,0 +1,61 @@
+Subject: xwayland: take a display's sockets from the compositor
+
+DesktopOS's agent makes X's sockets and listens on them, so that the first program to connect starts the compositor.
+---
+ include/wlr/xwayland/server.h |  6 ++++++
+ xwayland/server.c             | 16 ++++++++++++----
+ 2 files changed, 18 insertions(+), 4 deletions(-)
+
+diff --git a/include/wlr/xwayland/server.h b/include/wlr/xwayland/server.h
+index b699b8f4fa..e48e915334 100644
+--- a/include/wlr/xwayland/server.h
++++ b/include/wlr/xwayland/server.h
+@@ -20,6 +20,12 @@ struct wlr_xwayland_server_options {
+ 	bool no_touch_pointer_emulation;
+ 	bool force_xrandr_emulation;
+ 	int terminate_delay; // in seconds, 0 to terminate immediately
++
++	// With listening, the server is `display`, whose abstract and named
++	// sockets someone else made, listens on and removes.
++	bool listening;
++	int display;
++	int listen_fd[2];
+ };
+ 
+ struct wlr_xwayland_server {
+diff --git a/xwayland/server.c b/xwayland/server.c
+index 0e8ad44fef..f7dacb15b3 100644
+--- a/xwayland/server.c
++++ b/xwayland/server.c
+@@ -182,11 +182,13 @@ static void server_finish_display(struct wlr_xwayland_server *server) {
+ 		return;
+ 	}
+ 
+-	safe_close(server->x_fd[0]);
+-	safe_close(server->x_fd[1]);
++	if (!server->options.listening) {
++		safe_close(server->x_fd[0]);
++		safe_close(server->x_fd[1]);
++		unlink_display_sockets(server->display);
++	}
+ 	server->x_fd[0] = server->x_fd[1] = -1;
+ 
+-	unlink_display_sockets(server->display);
+ 	server->display = -1;
+ 	server->display_name[0] = '\0';
+ }
+@@ -309,7 +311,13 @@ static bool server_start_display(struct wlr_xwayland_server *server,
+ 	server->display_destroy.notify = handle_display_destroy;
+ 	wl_display_add_destroy_listener(wl_display, &server->display_destroy);
+ 
+-	server->display = open_display_sockets(server->x_fd);
++	if (server->options.listening) {
++		server->x_fd[0] = server->options.listen_fd[0];
++		server->x_fd[1] = server->options.listen_fd[1];
++		server->display = server->options.display;
++	} else {
++		server->display = open_display_sockets(server->x_fd);
++	}
+ 	if (server->display < 0) {
+ 		server_finish_display(server);
+ 		return false;

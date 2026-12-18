@@ -1,0 +1,30 @@
+Subject: scene: leave a translucent output's background clear
+
+A DesktopOS window with rounded corners or a shadow is an output whose format has alpha.
+---
+ types/scene/wlr_scene.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index e823d62ae1..6335084437 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -14,6 +14,7 @@
+ #include <wlr/util/log.h>
+ #include <wlr/util/region.h>
+ #include <wlr/util/transform.h>
++#include "render/pixel_format.h"
+ #include "types/wlr_output.h"
+ #include "types/wlr_scene.h"
+ #include "util/array.h"
+@@ -2284,8 +2285,9 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 
+ 	wlr_render_pass_add_rect(render_pass, &(struct wlr_render_rect_options){
+ 		.box = { .width = buffer->width, .height = buffer->height },
+-		.color = { .r = 0, .g = 0, .b = 0, .a = 1 },
++		.color = { .r = 0, .g = 0, .b = 0, .a = pixel_format_has_alpha(output->render_format) ? 0 : 1 },
+ 		.clip = &background,
++		.blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+ 	});
+ 	pixman_region32_fini(&background);
+ 

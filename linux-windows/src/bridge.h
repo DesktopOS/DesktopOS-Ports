@@ -1,0 +1,209 @@
+// The window bridge: a Wayland compositor without a screen, whose every window is a window of the DesktopOS the
+// guest runs on. See README.md, and services/vms/bridge.md in DesktopOS for what it says to the host.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <vms/bridge.h>
+#include <wayland-server-core.h>
+#include <wlr/backend/interface.h>
+#include <wlr/interfaces/wlr_keyboard.h>
+#include <wlr/interfaces/wlr_output.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_linux_dmabuf_v1.h>
+#include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_scene.h>
+#include <wlr/types/wlr_seat.h>
+#include <wlr/util/log.h>
+
+#define LOG(...) wlr_log(WLR_ERROR, __VA_ARGS__)
+
+// What a host window is for: a Wayland toplevel or popup (xdg.c), an X11 window (x11.c) or a drag's icon
+// (transfer.c), which each fill in what they do when the host says something of it.
+struct window;
+struct window_kind {
+	// The host gave the window a size, in window->configuration: have the program take it, then call window_apply.
+	void (*configured)(struct window *window);
+	// The host placed a popup in its parent.
+	void (*placed)(struct window *window, const struct desktop_bridge_placed *place);
+	// A person asked for the window to close.
+	void (*close)(struct window *window);
+	// The host has no window for it any more.
+	void (*lost)(struct window *window);
+	// The window has the keyboard, or no longer.
+	void (*activate)(struct window *window, bool active);
+	// The window is on the screen, or went off it.
+	void (*shown)(struct window *window, bool shown);
+	// The pointer came over it.
+	void (*pointed)(struct window *window);
+	// The surface that takes the keyboard.
+	struct wlr_surface *(*surface)(struct window *window);
+};
+
+// GPU memory attached to a host window.
+struct attached {
+	struct wl_list link;
+	uint32_t id;
+	struct window *window;
+	struct wlr_buffer *buffer;
+	// Whether the host took it, once it has said.
+	bool answered, taken;
+	// Whether the host may be reading it, which holds a lock on the buffer.
+	bool held;
+	struct wl_listener destroyed;
+};
+
+struct window {
+	struct wl_list link;
+	const struct window_kind *kind;
+	void *owner;
+	uint32_t id;
+
+	// What the host was asked for, so that it can be asked again of another worker.
+	struct desktop_bridge_open request;
+	struct window *parent;
+	char *title, *application;
+
+	// What the host last gave, and whether it has given anything.
+	struct desktop_bridge_configure configuration;
+	bool configured;
+	bool shown;
+
+	// What is drawn, and the output that draws it, once the window is configured.
+	struct wlr_scene *scene;
+	struct wlr_scene_rect *backdrop;
+	struct wlr_scene_tree *content;
+	struct wlr_output output;
+	struct wlr_scene_output *view;
+	struct wl_listener frame;
+	bool lit;
+	// The size, scale and generation it is drawn at, and whether the output is yet to take them.
+	struct desktop_bridge_configure drawn;
+	bool changed;
+	struct wl_event_source *late;
+
+	// The commit the host has not answered, and the frame it was.
+	uint32_t sequence;
+	uint32_t commit_sequence;
+	bool waiting;
+	// Whether the host has the whole picture, so that damage alone can be sent.
+	bool whole;
+	struct wl_list attached;
+	// A frame whose GPU memory is still being drawn.
+	struct pending_frame *pending;
+
+	bool captures_pointer, captures_keyboard;
+};
+
+struct bridge {
+	struct wl_display *display;
+	struct wl_event_loop *loop;
+	struct wlr_backend backend;
+	struct wlr_renderer *renderer;
+	struct wlr_allocator *allocator;
+	struct wlr_compositor *compositor;
+	struct wlr_linux_dmabuf_v1 *dmabuf;
+	// The GPU's render node, or -1.
+	int gpu;
+	// The screen programs are told of, and where it is.
+	struct wlr_output screen;
+	struct wlr_output_layout *layout;
+	struct wl_list windows;
+	struct wlr_seat *seat;
+	bool dark;
+	// Whether the host has been asked to keep the screen on.
+	bool holding;
+};
+extern struct bridge bridge;
+
+// host.c: the connection to the worker.
+void host_start(void);
+bool host_ready(void);
+void host_send(uint32_t type, const void *structure, size_t size, const void *rest, size_t length);
+// A message's payload of `size` bytes after `structure_size` of structure, to be filled in before anything else
+// is sent.
+void *host_reserve(uint32_t type, const void *structure, size_t structure_size, size_t size);
+
+// output.c: windows' outputs, and the backend they are of.
+bool output_start(void);
+void output_light(struct window *window);
+void output_put_out(struct window *window);
+void output_done(struct window *window, const struct desktop_bridge_done *done, const uint32_t *released);
+void output_attached(struct window *window, const struct desktop_bridge_attached *attached);
+void output_forget(struct window *window);
+void screen_set(uint32_t width, uint32_t height, uint32_t scale);
+// The layouts of GPU memory the host takes, from WELCOME, before any window is configured.
+void output_set_modifiers(const uint64_t *modifiers, size_t count);
+uint32_t pixels_for(uint32_t logical, uint32_t scale);
+
+// window.c: host windows.
+struct window *window_create(const struct window_kind *kind, void *owner);
+void window_destroy(struct window *window);
+// Asks the host for the window, with window->request, parent, title and application as they are.
+void window_open(struct window *window);
+// Gives the window a number without asking the host for it, as DRAG does for an icon.
+uint32_t window_adopt(struct window *window);
+// Gives up the host's window, keeping this one for the program to show again.
+void window_close(struct window *window);
+void window_retitle(struct window *window, const char *title);
+void window_resize(struct window *window, uint32_t width, uint32_t height);
+void window_place(struct window *window, const struct desktop_bridge_anchor *anchor, uint32_t width, uint32_t height);
+void window_set_fullscreen(struct window *window, bool fullscreen);
+// The program has taken the size the host gave, or is not going to: draw at it from now on.
+void window_apply(struct window *window);
+// The same, if it has not been called within a moment.
+void window_apply_late(struct window *window);
+struct window *window_find(uint32_t id);
+struct window *window_of(struct wlr_surface *surface);
+struct window *window_root(struct window *window);
+bool window_is_open(const struct window *window);
+// What has the host open a popup at `box`, beside `rectangle`, both of the parent's content.
+void window_anchor(const struct wlr_box *box, const struct wlr_box *rectangle, struct desktop_bridge_anchor *anchor);
+// For host.c: a worker answered, and what it says of windows.
+void windows_welcomed(void);
+void windows_lost(void);
+void window_handle_configure(const struct desktop_bridge_configure *configure);
+void window_handle_closed(uint32_t id);
+
+// xdg.c, x11.c: programs' windows.
+void xdg_start(void);
+void x11_start(int display, int abstract, int named);
+// The one pixel, as ARGB8888, of the cursor X has where no program gave one, which stands for the host's arrow.
+#define X11_ARROW 0x01000001u
+
+// input.c: the keyboard and the pointer.
+void input_start(void);
+void input_handle(const struct desktop_bridge_input *input);
+void input_window_gone(struct window *window);
+void input_reset(void);
+// The focused window has a surface to give the keyboard to that it did not.
+void input_refresh(void);
+uint32_t now_milliseconds(void);
+struct window *input_focused(void);
+
+// transfer.c: the clipboard, and drags.
+void transfer_start(void);
+void transfer_reset(void);
+void transfer_handle_formats(const struct desktop_bridge_formats *formats, const char *names, size_t length);
+void transfer_handle_data(const struct desktop_bridge_data *data, const void *bytes, size_t length);
+// Takes INPUT's kinds that are about a drag, and the pointer's while the host drags a program's data. False for
+// any other.
+bool transfer_handle_input(struct window *window, const struct desktop_bridge_input *input);
+void transfer_window_gone(struct window *window);
+
+// portal.c: what programs ask of the desktop over D-Bus.
+void portal_start(void);
+// Whether a program waits for a dialog's answer.
+bool portal_busy(void);
+void portal_appearance(void);
+// The worker is gone, and with it every dialog.
+void portal_lost(void);
+void portal_handle_chosen(const struct desktop_bridge_chosen *chosen, const char *paths, size_t length);
+// The window an xdg-foreign handle names, or a program's X11 window, as a portal's parent_window gives it.
+struct window *xdg_exported(const char *handle);
+struct window *x11_by_id(uint32_t id);
