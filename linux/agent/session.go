@@ -15,10 +15,13 @@ import (
 )
 
 // What a command is given: defaults, then what its environment has, where the GPU's drivers are and what its image
-// names, then the user's, then what the host names.
+// names, then where the session's sockets are, then the user's, then what the host names.
 func commandEnvironment(user account, shell string, has, given []string) []string {
 	environment := []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LANG=C.UTF-8"}
 	environment = append(environment, has...)
+	if sessionServed {
+		environment = append(environment, windowVariables...)
+	}
 	environment = append(environment, "HOME="+user.home, "USER="+user.name, "LOGNAME="+user.name, "SHELL="+shell)
 	return append(environment, given...)
 }

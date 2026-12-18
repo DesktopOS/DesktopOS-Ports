@@ -249,11 +249,15 @@ func serveHost(listener int) {
 }
 
 func main() {
+	if len(os.Args) > 2 && os.Args[1] == activateCommand && os.Getpid() != 1 {
+		activate(os.Args[2:])
+	}
 	if os.Getpid() == 1 {
 		prepare()
 	}
 	reap()
 	serveNames()
+	serveSession()
 
 	listener, err := vsockListen(commandPort)
 	if err != nil {

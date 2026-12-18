@@ -120,6 +120,12 @@ IMAGE_ALIGNMENT = 2 << 20
 GRAPHICS = {"x86_64": ("linux-mesa", "linux-media-driver")}
 GRAPHICS_DIRECTORY = "usr/lib/desktop/gpu"
 
+# The port that builds the window bridge, and where the root the agent runs it and the rest of the session in is.
+WINDOWS = "linux-windows"
+SESSION_DIRECTORY = "usr/lib/desktop/session"
+# Where the agent mounts things in it.
+SESSION_MOUNTS = ("dev", "proc", "run", "sys", "tmp", "usr/lib/desktop/gpu")
+
 
 # The kernel's programs for the build machine are built by its own compiler: the toolchain's clang has no macOS SDK. On
 # a Mac its linker links them too, not lld.
@@ -330,10 +336,10 @@ def add_trees(tar, directories, name):
             tar.addfile(entry, contents)
 
 
-def build_image(port, agent, template, graphics):
-    """System.img: Alpine's files, the agent, Docker's engine, the disk's template, the GPU's drivers where there are
-    any and where the disk and the host's folders are mounted, as a read-only EROFS image of whole blocks, every file
-    root's."""
+def build_image(port, agent, template, graphics, windows):
+    """System.img: Alpine's files, the agent, Docker's engine, the disk's template, the session's root, the GPU's
+    drivers where there are any and where the disk and the host's folders are mounted, as a read-only EROFS image of
+    whole blocks, every file root's."""
     alpine = ALPINE[port.architecture]
     combined = port.build / "image.tar"
     with tarfile.open(port.download(alpine["url"], alpine["sha256"])) as source, tarfile.open(combined, "w") as tar:
@@ -346,6 +352,8 @@ def build_image(port, agent, template, graphics):
             Path(DISK_MOUNT),
             *Path(DISK_MOUNT).parents,
             *map(Path, HOST_FOLDERS),
+            *(Path(SESSION_DIRECTORY, name) for name in SESSION_MOUNTS),
+            *Path(SESSION_DIRECTORY, "usr/lib/desktop/gpu").parents,
         }
         for directory in sorted(wanted - {Path(".")}, key=lambda path: len(path.parts)):
             if not {str(directory), f"./{directory}"} & names:
@@ -375,6 +383,7 @@ def build_image(port, agent, template, graphics):
                 tar.addfile(entry, engine.extractfile(member))
         if graphics:
             add_trees(tar, [bundle / "gpu" for bundle in graphics], GRAPHICS_DIRECTORY)
+        add_trees(tar, [windows / "session"], SESSION_DIRECTORY)
 
     image = port.build / "System.img"
     image.unlink(missing_ok=True)
@@ -398,9 +407,9 @@ def build_image(port, agent, template, graphics):
     return image
 
 
-def licenses(port, image_tar, graphics):
+def licenses(port, image_tar, bundles):
     """The licenses of what the bundle holds: Linux's, a list of the Alpine packages in the image, each with the
-    license its package names, Docker's engine's and the GPU drivers'."""
+    license its package names, Docker's engine's, and those of the bundles whose files it has."""
     found = {
         "Licenses/Linux.txt": port.source / "COPYING",
         "Licenses/GPL-2.0.txt": port.source / "LICENSES" / "preferred" / "GPL-2.0",
@@ -427,7 +436,7 @@ def licenses(port, image_tar, graphics):
     listing = port.build / "Alpine.txt"
     listing.write_text("\n".join(lines) + "\n")
     found["Licenses/Alpine.txt"] = listing
-    for bundle in graphics:
+    for bundle in bundles:
         found.update({f"Licenses/{path.name}": path for path in sorted((bundle / "Licenses").iterdir())})
     return found
 
@@ -436,6 +445,8 @@ def build(port):
     kernel = build_kernel(port)
     agent = build_agent(port)
     graphics = [port.other(name).bundle for name in GRAPHICS.get(port.architecture, ())]
-    image = build_image(port, agent, build_disk_template(port), graphics)
-    files = {"Kernel": kernel, "System.img": image, **licenses(port, port.build / "image.tar", graphics)}
+    windows = port.other(WINDOWS).bundle
+    image = build_image(port, agent, build_disk_template(port), graphics, windows)
+    found = licenses(port, port.build / "image.tar", [*graphics, windows])
+    files = {"Kernel": kernel, "System.img": image, **found}
     port.stage(None, files=files)
