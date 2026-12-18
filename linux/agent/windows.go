@@ -27,8 +27,10 @@ const (
 	agentProgram    = "/usr/lib/desktop/agent"
 	activateCommand = "activate"
 
-	// The priority the sound server may take for its threads, as a system's rtkit would give them.
-	soundPriority = 20
+	// The priority the sound server may take for its threads, as a system's rtkit would give them: what PipeWire asks
+	// for, and what its limit on being nice is for a niceness of -11.
+	soundPriority = 88
+	soundNiceness = 31
 
 	// How long a service that ends at once waits before it can be started again.
 	serviceRest = time.Second
@@ -251,6 +253,7 @@ func startProgram(program serviceProgram, listeners []int) (int, chan syscall.Wa
 	environment := []string{
 		"PATH=/usr/bin",
 		"LANG=C.UTF-8",
+		"WIREPLUMBER_DEBUG=W",
 		// What they keep is gone with Linux.
 		"HOME=" + runtimeDirectory,
 		"XDG_RUNTIME_DIR=" + runtimeDirectory,
@@ -282,9 +285,10 @@ func activate(arguments []string) {
 			os.Exit(126)
 		}
 	}
-	limit := syscall.Rlimit{Cur: soundPriority, Max: soundPriority}
-	const realTimePriority = 14 // RLIMIT_RTPRIO
-	fail("raising the priority it may take", syscall.Setrlimit(realTimePriority, &limit))
+	for limit, value := range map[int]uint64{13 /* RLIMIT_NICE */ : soundNiceness, 14 /* RLIMIT_RTPRIO */ : soundPriority} {
+		fail("raising the priority it may take",
+			syscall.Setrlimit(limit, &syscall.Rlimit{Cur: value, Max: value}))
+	}
 	fail("entering the session's root", syscall.Chroot(sessionRoot))
 	fail("entering the session's root", syscall.Chdir("/"))
 	fail("leaving root's groups", syscall.Setgroups([]int{userID}))

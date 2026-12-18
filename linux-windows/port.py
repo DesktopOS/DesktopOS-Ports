@@ -67,6 +67,8 @@ OPENED = (
             "adapter",
             "client-device",
             "client-node",
+            # The sink there is when the sound card cannot be used.
+            "fallback-sink",
             "link-factory",
             "metadata",
             "profiler",
@@ -135,6 +137,8 @@ DATA = (
 # What the port's own session directory adds, by where it goes.
 ADDED = {
     "pipewire.conf": "usr/share/pipewire/pipewire.conf.d/10-desktop.conf",
+    "pipewire-pulse.conf": "usr/share/pipewire/pipewire-pulse.conf.d/10-desktop.conf",
+    "wireplumber.conf": "usr/share/wireplumber/wireplumber.conf.d/10-desktop.conf",
     # X lets in whoever has the name of the user it runs as.
     "passwd": "etc/passwd",
     "group": "etc/group",
