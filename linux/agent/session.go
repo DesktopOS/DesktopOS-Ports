@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,9 +27,13 @@ func commandEnvironment(user account, shell string, has, given []string) []strin
 	return append(environment, given...)
 }
 
-// How long output is still read after a command's process ends, for what a process it left
-// behind on the terminal writes.
-const drainTime = 200 * time.Millisecond
+// How long output is still waited for after a command's process ends, for what a process it left
+// behind on the terminal writes, and the most then read of what is there already: as much as a pipe
+// is let hold.
+const (
+	drainTime = 200 * time.Millisecond
+	mostLeft  = 1 << 20
+)
 
 // A connection from the worker, which runs one command.
 type session struct {
@@ -154,8 +159,19 @@ func lookPath(root, name string, environment []string) (string, error) {
 	return "", fmt.Errorf("%s: not found", name)
 }
 
-func ioctl(fd uintptr, request uintptr, argument unsafe.Pointer) error {
-	if _, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, request, uintptr(argument)); errno != 0 {
+// ioctl leaves the file as it is for Go to wait on, which File.Fd does not.
+func ioctl(file *os.File, request uintptr, argument unsafe.Pointer) error {
+	raw, err := file.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var errno syscall.Errno
+	if err := raw.Control(func(fd uintptr) {
+		_, _, errno = syscall.Syscall(syscall.SYS_IOCTL, fd, request, uintptr(argument))
+	}); err != nil {
+		return err
+	}
+	if errno != 0 {
 		return errno
 	}
 	return nil
@@ -163,7 +179,7 @@ func ioctl(fd uintptr, request uintptr, argument unsafe.Pointer) error {
 
 func resize(terminal *os.File, rows, columns uint16) {
 	size := struct{ rows, columns, x, y uint16 }{rows, columns, 0, 0}
-	ioctl(terminal.Fd(), syscall.TIOCSWINSZ, unsafe.Pointer(&size))
+	ioctl(terminal, syscall.TIOCSWINSZ, unsafe.Pointer(&size))
 }
 
 // openTerminal makes a pseudoterminal, and returns its two ends.
@@ -174,8 +190,8 @@ func openTerminal() (*os.File, *os.File, error) {
 	}
 	var unlock int32
 	var number uint32
-	if err = ioctl(controller.Fd(), syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err == nil {
-		err = ioctl(controller.Fd(), syscall.TIOCGPTN, unsafe.Pointer(&number))
+	if err = ioctl(controller, syscall.TIOCSPTLCK, unsafe.Pointer(&unlock)); err == nil {
+		err = ioctl(controller, syscall.TIOCGPTN, unsafe.Pointer(&number))
 	}
 	if err != nil {
 		controller.Close()
@@ -283,25 +299,10 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		return
 	}
 
-	// Output, until every writer has closed its end or, after the process ends, it stops coming.
+	// Output, until every writer has closed its end or, after the process ends, long enough has passed.
 	var reading sync.WaitGroup
 	for index, output := range outputs {
-		reading.Add(1)
-		go func(output *os.File, stream uint32) {
-			defer reading.Done()
-			buffer := make([]byte, 16<<10)
-			for {
-				count, err := output.Read(buffer)
-				if count > 0 {
-					if s.send(messageOutput, append(u32Bytes(stream), buffer[:count]...)) != nil {
-						return
-					}
-				}
-				if err != nil {
-					return
-				}
-			}
-		}(output, uint32(index+1))
+		reading.Go(func() { s.relay(output, uint32(index+1)) })
 	}
 
 	// Input and resizes from the worker. The command is hung up on if the connection ends first.
@@ -311,15 +312,10 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 	}()
 
 	status := <-ended
-	finished := make(chan struct{})
-	go func() {
-		reading.Wait()
-		close(finished)
-	}()
-	select {
-	case <-finished:
-	case <-time.After(drainTime):
+	for _, output := range outputs {
+		output.SetReadDeadline(time.Now().Add(drainTime))
 	}
+	reading.Wait()
 	for _, output := range outputs {
 		output.Close()
 	}
@@ -332,6 +328,45 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		kind, value = exitSignal, uint32(status.Signal())
 	}
 	s.send(messageExit, binary.LittleEndian.AppendUint32(u32Bytes(kind), value))
+}
+
+// relay sends what is written to `output` until there is no more or its deadline, and then what is there already:
+// nothing a command wrote before it ended is lost, however slowly it is read.
+func (s *session) relay(output *os.File, stream uint32) {
+	buffer := make([]byte, 16<<10)
+	pass := func(count int) bool {
+		return s.send(messageOutput, append(u32Bytes(stream), buffer[:count]...)) == nil
+	}
+	for {
+		count, err := output.Read(buffer)
+		if count > 0 && !pass(count) {
+			return
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			break
+		}
+		if err != nil {
+			return
+		}
+	}
+	output.SetReadDeadline(time.Time{})
+	raw, err := output.SyscallConn()
+	if err != nil {
+		return
+	}
+	raw.Read(func(fd uintptr) bool {
+		for left := mostLeft; left > 0; {
+			count, err := syscall.Read(int(fd), buffer)
+			if err == syscall.EINTR {
+				continue
+			}
+			if err != nil || count == 0 || !pass(count) {
+				break
+			}
+			left -= count
+		}
+		return true
+	})
 }
 
 // take passes what the worker sends to the command, what it sent before the command started first,
