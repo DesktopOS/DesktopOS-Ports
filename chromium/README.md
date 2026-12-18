@@ -431,9 +431,10 @@ Linux where it is a Unix:
   gets those keys in place of the nine Control keys, such as the shell's Control+D. Super with the
   letter sends it the Control key, except Super+N, which opens a window. Without text to edit,
   Control+F finds and Alt+Left goes back, as on Linux. Pointer buttons, motion
-  and wheel steps become Chromium's events; a mouse's side buttons are its back and forward buttons,
-  which go back and forward as they come up. A wheel's detent is one of Chromium's wheel ticks, as
-  on Windows and Linux, and scrolls 120 DIPs. Two fingers' scrolling on a touchpad or a
+  and wheel steps become Chromium's events. Chromium counts double and triple clicks as on Linux,
+  from presses within 500 ms and two pixels of the last. A mouse's side buttons are its back and
+  forward buttons, which go back and forward as they come up. A wheel's detent is one of Chromium's
+  wheel ticks, as on Windows and Linux, and scrolls 120 DIPs. Two fingers' scrolling on a touchpad or a
   touchscreen, which the compositor reports in the [phases of its gesture](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#scrolling), becomes scroll events
   with the phases Windows gives a precision touchpad's, with the momentum the compositor computes
   and no scroll end before it, as Windows sends none when momentum follows. It moves content 40 DIPs

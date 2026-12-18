@@ -1,0 +1,94 @@
+Subject: Count double and triple clicks in DesktopOS windows
+
+Double-clicking a word in a page selected nothing, a triple click did not
+select the paragraph, and no page was sent a dblclick event: every press
+said it was a first click. Chromium counts clicks only as it makes a
+MouseEvent from a platform's event, which other Ozone platforms do through
+DispatchEventFromNativeUiEvent, and DesktopOSWindow dispatched the events it
+made itself. Its own text fields count for themselves, so a double click
+worked in the address bar.
+
+DesktopOSWindow makes each press and release from a platform event, in one
+place for those the compositor sends and those it makes up itself when a
+window loses its input.
+---
+ .../platform/desktopos/desktopos_window.cc    | 38 +++++++++++--------
+ .../platform/desktopos/desktopos_window.h     |  2 +
+ 2 files changed, 24 insertions(+), 16 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 58f96bd990..a32e28a014 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -691,6 +691,26 @@ void DesktopOSWindow::DispatchLocated(LocatedEvent* event) {
+   delegate_->DispatchEvent(event);
+ }
+ 
++void DesktopOSWindow::DispatchButton(int button,
++                                     bool pressed,
++                                     base::TimeTicks now) {
++  // A press carries the button it pressed; a release carries it too, as the
++  // button changing.
++  if (pressed) {
++    buttons_ |= button;
++  }
++  MouseEvent platform_event(
++      pressed ? EventType::kMousePressed : EventType::kMouseReleased, pointer_,
++      pointer_, now, modifiers_ | buttons_, button);
++  if (!pressed) {
++    buttons_ &= ~button;
++  }
++  // Only an event made from a platform event has its clicks counted, which is
++  // how a page knows a double or triple click.
++  MouseEvent event{PlatformEvent(&platform_event)};
++  DispatchLocated(&event);
++}
++
+ void DesktopOSWindow::UpdateActivation() {
+   // Only a top-level window is activated; a popup that owns a popup is not.
+   if (closed_ || kind_ != Kind::kTiled) {
+@@ -1054,18 +1074,7 @@ void DesktopOSWindow::DispatchPointer(const desktop::window::Event& event) {
+       if (pressed == ((buttons_ & button) != 0)) {
+         return;
+       }
+-      // A press carries the button it pressed; a release carries it too, as
+-      // the button changing.
+-      if (pressed) {
+-        buttons_ |= button;
+-      }
+-      MouseEvent mouse(
+-          pressed ? EventType::kMousePressed : EventType::kMouseReleased,
+-          pointer_, pointer_, now, modifiers_ | buttons_, button);
+-      if (!pressed) {
+-        buttons_ &= ~button;
+-      }
+-      DispatchLocated(&mouse);
++      DispatchButton(button, pressed, now);
+       break;
+     }
+     case desktop::window::Input::kScroll: {
+@@ -1389,10 +1398,7 @@ void DesktopOSWindow::ReleaseButtons() {
+        {EF_LEFT_MOUSE_BUTTON, EF_MIDDLE_MOUSE_BUTTON, EF_RIGHT_MOUSE_BUTTON,
+         EF_BACK_MOUSE_BUTTON, EF_FORWARD_MOUSE_BUTTON}) {
+     if (buttons_ & button) {
+-      MouseEvent release(EventType::kMouseReleased, pointer_, pointer_, now,
+-                         modifiers_ | buttons_, button);
+-      buttons_ &= ~button;
+-      DispatchLocated(&release);
++      DispatchButton(button, /*pressed=*/false, now);
+       if (!weak) {
+         return;
+       }
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index de93732b66..c3eef3860c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -212,6 +212,8 @@ class DesktopOSWindow : public PlatformWindow,
+   // Gives a pointer event to this window's delegate, or if another popup of
+   // its chain has capture, to that popup's, at the same place on the screen.
+   void DispatchLocated(LocatedEvent* event);
++  // Notes `button` pressed or released, and dispatches that at `pointer_`.
++  void DispatchButton(int button, bool pressed, base::TimeTicks now);
+   // Releases held keys and buttons, as after lost input or focus.
+   void ReleaseHeld();
+   // A position in the window's logical units, in pixels.
