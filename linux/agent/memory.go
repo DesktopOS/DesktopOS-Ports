@@ -30,6 +30,10 @@ const (
 	// Stalls for memory longer than this, in microseconds, during one step mean the step took
 	// memory something uses, and reclaim stops.
 	reclaimStall = 10_000
+
+	// So does a step that frees less than this: Linux also counts as reclaimed what it keeps, such as its record of the
+	// pages of files it maps directly, as it does the image's, and would be asked for more of that without end.
+	reclaimLeast = 4 << 20
 )
 
 // reclaim writes what Linux has not yet written to its disk, then frees up to `most` bytes of what
@@ -50,12 +54,12 @@ func reclaim(most uint64) uint64 {
 		if most != 0 && most-done < step {
 			step = most - done
 		}
-		stalled := memoryStalls()
+		stalled, free := memoryStalls(), freeMemory()
 		// Linux refuses a step it could not reclaim in full: nothing is left to take.
 		if writeFile("/sys/fs/cgroup/memory.reclaim", strconv.FormatUint(step, 10)) != nil {
 			break
 		}
-		if memoryStalls()-stalled > reclaimStall {
+		if memoryStalls()-stalled > reclaimStall || freeMemory() < free+reclaimLeast {
 			break
 		}
 	}
