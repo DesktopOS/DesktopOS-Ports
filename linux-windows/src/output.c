@@ -260,9 +260,9 @@ static bool commit_attached(struct window *window, struct attached *attached, co
 	return true;
 }
 
-// Copies a rectangle of the frame into PIXELS messages.
+// Copies a rectangle of the frame into PIXELS messages. Pixels that are `opaque` have no alpha, and are given one.
 static void send_pixels(struct window *window, struct wlr_buffer *buffer, const uint8_t *pixels, size_t stride,
-		const pixman_box32_t *box) {
+		bool opaque, const pixman_box32_t *box) {
 	uint32_t width = box->x2 - box->x1;
 	size_t row = (size_t)width * 4;
 	const size_t room = DESKTOP_BRIDGE_MOST_PAYLOAD - sizeof(struct desktop_bridge_pixels);
@@ -278,7 +278,11 @@ static void send_pixels(struct window *window, struct wlr_buffer *buffer, const 
 		};
 		uint8_t *to = host_reserve(DESKTOP_BRIDGE_PIXELS, &message, sizeof(message), rows * row);
 		for (uint32_t line = 0; line < rows; ++line) {
-			memcpy(to + line * row, pixels + (y + line) * stride + (size_t)box->x1 * 4, row);
+			uint8_t *into = to + line * row;
+			memcpy(into, pixels + (y + line) * stride + (size_t)box->x1 * 4, row);
+			for (size_t alpha = 3; opaque && alpha < row; alpha += 4) {
+				into[alpha] = 0xff;
+			}
 		}
 		y += rows;
 	}
@@ -286,7 +290,7 @@ static void send_pixels(struct window *window, struct wlr_buffer *buffer, const 
 
 static bool commit_pixels(struct window *window, struct wlr_buffer *buffer, const pixman_region32_t *damage) {
 	void *pixels;
-	uint32_t format;
+	uint32_t format = DRM_FORMAT_ARGB8888;
 	size_t stride;
 	uint8_t *copied = NULL;
 	bool accessed = wlr_buffer_begin_data_ptr_access(buffer, WLR_BUFFER_DATA_PTR_ACCESS_READ, &pixels, &format, &stride);
@@ -313,6 +317,8 @@ static bool commit_pixels(struct window *window, struct wlr_buffer *buffer, cons
 		}
 		pixels = copied;
 	}
+	// The host has no use for the alpha of a window that shows nothing through.
+	bool opaque = format == DRM_FORMAT_XRGB8888 && (window->request.flags & DESKTOP_BRIDGE_TRANSLUCENT);
 	int count;
 	const pixman_box32_t *boxes = pixman_region32_rectangles(damage, &count);
 	if (count > (int)DESKTOP_BRIDGE_MOST_RECTANGLES) {
@@ -320,7 +326,7 @@ static bool commit_pixels(struct window *window, struct wlr_buffer *buffer, cons
 		count = 1;
 	}
 	for (int i = 0; i < count; ++i) {
-		send_pixels(window, buffer, pixels, stride, &boxes[i]);
+		send_pixels(window, buffer, pixels, stride, opaque, &boxes[i]);
 	}
 	if (accessed) {
 		wlr_buffer_end_data_ptr_access(buffer);
