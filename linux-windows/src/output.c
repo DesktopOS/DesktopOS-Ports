@@ -25,6 +25,13 @@ static struct wlr_drm_format_set attachable;
 
 static uint32_t next_buffer = 1;
 
+static struct wl_listener renderer_lost;
+
+// Whether windows are drawn in GPU memory the host shows as it is.
+static bool shows_memory(void) {
+	return bridge.gpu >= 0 && attachable.len;
+}
+
 // A frame whose GPU memory is being drawn: it is sent to the host once it is finished.
 struct pending_frame {
 	struct window *window;
@@ -349,7 +356,7 @@ static bool output_test(struct wlr_output *output, const struct wlr_output_state
 	return wlr_fbox_empty(&state->buffer_src_box) &&
 		(wlr_box_empty(&state->buffer_dst_box) || wlr_box_equal(&state->buffer_dst_box, &whole)) &&
 		state->buffer->width == whole.width && state->buffer->height == whole.height &&
-		(!attachable.len || !wlr_buffer_get_dmabuf(state->buffer, &memory) ||
+		(!shows_memory() || !wlr_buffer_get_dmabuf(state->buffer, &memory) ||
 			wlr_drm_format_set_has(&attachable, memory.format, memory.modifier)) &&
 		(!attached || !attached->answered || attached->taken);
 }
@@ -372,9 +379,11 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
 		.height = buffer->height,
 		.scale = window->drawn.scale,
 	};
+	struct attached *attached = attach(window, buffer);
 	pixman_region32_t damage;
 	pixman_region32_init_rect(&damage, 0, 0, buffer->width, buffer->height);
-	if (window->whole && (state->committed & WLR_OUTPUT_STATE_DAMAGE) && !(state->committed & WLR_OUTPUT_STATE_MODE)) {
+	// Pixels are changes to the last ones sent, which a frame shown from GPU memory was not of.
+	if ((attached || window->whole) && (state->committed & WLR_OUTPUT_STATE_DAMAGE) && !(state->committed & WLR_OUTPUT_STATE_MODE)) {
 		pixman_region32_intersect(&damage, &damage, &state->damage);
 	}
 	struct desktop_bridge_rectangle rectangles[DESKTOP_BRIDGE_MOST_RECTANGLES] = {0};
@@ -396,10 +405,8 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
 	commit.rectangles = count ? count : 1;
 
 	bool sent = true;
-	struct attached *attached = attach(window, buffer);
 	if (attached) {
 		sent = commit_attached(window, attached, state, &commit, rectangles);
-		// The host's copy of the window's pixels is then behind.
 		window->whole = false;
 	} else if ((sent = commit_pixels(window, buffer, &damage))) {
 		host_send(DESKTOP_BRIDGE_COMMIT, &commit, sizeof(commit), rectangles, commit.rectangles * sizeof(rectangles[0]));
@@ -414,7 +421,7 @@ static bool output_commit(struct wlr_output *output, const struct wlr_output_sta
 }
 
 static const struct wlr_drm_format_set *output_formats(struct wlr_output *output, uint32_t capabilities) {
-	return (capabilities & WLR_BUFFER_CAP_DMABUF) && attachable.len ? &attachable : NULL;
+	return (capabilities & WLR_BUFFER_CAP_DMABUF) && shows_memory() ? &attachable : NULL;
 }
 
 static void output_destroy(struct wlr_output *output) {
@@ -472,7 +479,7 @@ void output_light(struct window *window) {
 			wlr_output_state_set_render_format(&state, DRM_FORMAT_ARGB8888);
 		}
 		memset(&window->output, 0, sizeof(window->output));
-		wlr_output_init(&window->output, &bridge.backend, attachable.len ? &memory_output : &pixel_output, bridge.loop,
+		wlr_output_init(&window->output, &bridge.backend, shows_memory() ? &memory_output : &pixel_output, bridge.loop,
 			&state);
 		wlr_output_state_finish(&state);
 		char name[32];
@@ -570,7 +577,7 @@ void screen_set(uint32_t width, uint32_t height, uint32_t scale) {
 void output_set_modifiers(const uint64_t *modifiers, size_t count) {
 	wlr_drm_format_set_finish(&attachable);
 	attachable = (struct wlr_drm_format_set){0};
-	for (size_t i = 0; bridge.gpu >= 0 && i < count; ++i) {
+	for (size_t i = 0; i < count; ++i) {
 		for (size_t format = 0; format < sizeof(formats) / sizeof(formats[0]); ++format) {
 			wlr_drm_format_set_add(&attachable, formats[format], modifiers[i]);
 		}
@@ -601,8 +608,42 @@ static int open_gpu(void) {
 	return node && node[0] ? open(node, O_RDWR | O_CLOEXEC) : -1;
 }
 
+// The GPU was reset, as it is for the programs of a guest that was saved with them and resumed: everything is drawn
+// again with another renderer. It is told from within one's call, which goes on to use it.
+static void renew(void *data) {
+	struct wlr_renderer *renderer = wlr_renderer_autocreate(&bridge.backend);
+	struct wlr_allocator *allocator = renderer ? wlr_allocator_autocreate(&bridge.backend, renderer) : NULL;
+	if (!allocator) {
+		LOG("the GPU was reset and cannot be used again");
+		wl_display_terminate(bridge.display);
+		return;
+	}
+	struct wlr_renderer *old_renderer = bridge.renderer;
+	struct wlr_allocator *old_allocator = bridge.allocator;
+	bridge.renderer = renderer;
+	bridge.allocator = allocator;
+	wl_signal_add(&renderer->events.lost, &renderer_lost);
+	wlr_compositor_set_renderer(bridge.compositor, renderer);
+	struct window *window;
+	wl_list_for_each(window, &bridge.windows, link) {
+		if (window->lit) {
+			wlr_output_init_render(&window->output, allocator, renderer);
+			damage_all(window);
+			wlr_output_schedule_frame(&window->output);
+		}
+	}
+	wlr_allocator_destroy(old_allocator);
+	wlr_renderer_destroy(old_renderer);
+}
+
+static void renderer_is_lost(struct wl_listener *listener, void *data) {
+	LOG("the GPU was reset");
+	wl_list_remove(&renderer_lost.link);
+	wl_event_loop_add_idle(bridge.loop, renew, NULL);
+}
+
 bool output_start(void) {
-	bridge.gpu = open_gpu();
+	bridge.gpu = attachable.len ? open_gpu() : -1;
 	wlr_backend_init(&bridge.backend, &backend);
 	bridge.backend.buffer_caps = WLR_BUFFER_CAP_DATA_PTR | (bridge.gpu >= 0 ? WLR_BUFFER_CAP_DMABUF : 0);
 	if (bridge.gpu >= 0) {
@@ -624,5 +665,7 @@ bool output_start(void) {
 	}
 	bridge.backend.features.timeline = bridge.gpu >= 0 && bridge.renderer->features.timeline;
 	bridge.allocator = wlr_allocator_autocreate(&bridge.backend, bridge.renderer);
+	renderer_lost.notify = renderer_is_lost;
+	wl_signal_add(&bridge.renderer->events.lost, &renderer_lost);
 	return bridge.allocator != NULL;
 }

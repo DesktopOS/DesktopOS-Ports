@@ -14,12 +14,16 @@
 // How long after a connection ends another is tried.
 #define RETRY_MILLISECONDS 200
 
+// How long host_start waits for the worker, which answers at once unless the guest is only now being set going.
+#define WELCOME_MILLISECONDS 3000
+
 static struct {
 	int socket;
 	struct wl_event_source *source;
 	struct wl_event_source *retry;
 	bool connecting;
-	bool welcomed;
+	bool welcomed, serving;
+	struct desktop_bridge_welcome welcome;
 
 	// What is still to be written, from `sent` of `queued` bytes.
 	uint8_t *queue;
@@ -49,10 +53,12 @@ static void host_lost(void) {
 	if (host.welcomed) {
 		host.welcomed = false;
 		bridge.holding = false;
-		windows_lost();
-		transfer_reset();
-		input_reset();
-		portal_lost();
+		if (host.serving) {
+			windows_lost();
+			transfer_reset();
+			input_reset();
+			portal_lost();
+		}
 	}
 	wl_event_source_timer_update(host.retry, RETRY_MILLISECONDS);
 }
@@ -142,6 +148,12 @@ static size_t least(uint32_t type) {
 	}
 }
 
+static void host_greet(void) {
+	screen_set(host.welcome.width, host.welcome.height, host.welcome.scale);
+	portal_appearance();
+	windows_welcomed();
+}
+
 static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 	size_t size = least(type);
 	if (length < size) {
@@ -173,6 +185,7 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 			return;
 		}
 		host.welcomed = true;
+		host.welcome = message.welcome;
 		bridge.dark = message.welcome.dark;
 		uint64_t modifiers[64];
 		size_t count = more / sizeof(modifiers[0]);
@@ -180,9 +193,9 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 		count = count < 64 ? count : 64;
 		memcpy(modifiers, rest, count * sizeof(modifiers[0]));
 		output_set_modifiers(modifiers, count);
-		screen_set(message.welcome.width, message.welcome.height, message.welcome.scale);
-		portal_appearance();
-		windows_welcomed();
+		if (host.serving) {
+			host_greet();
+		}
 		break;
 	case DESKTOP_BRIDGE_CONFIGURE:
 		window_handle_configure(&message.configure);
@@ -222,7 +235,9 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 		break;
 	case DESKTOP_BRIDGE_APPEARANCE:
 		bridge.dark = message.appearance.dark;
-		portal_appearance();
+		if (host.serving) {
+			portal_appearance();
+		}
 		break;
 	case DESKTOP_BRIDGE_CHOSEN:
 		portal_handle_chosen(&message.chosen, rest, more);
@@ -325,4 +340,20 @@ void host_start(void) {
 		abort();
 	}
 	host_connect(NULL);
+	uint32_t start = now_milliseconds();
+	while (!host.welcomed) {
+		uint32_t waited = now_milliseconds() - start;
+		if (waited >= WELCOME_MILLISECONDS) {
+			LOG("the worker does not answer, so windows are drawn on the processor");
+			break;
+		}
+		wl_event_loop_dispatch(bridge.loop, WELCOME_MILLISECONDS - waited);
+	}
+}
+
+void host_serve(void) {
+	host.serving = true;
+	if (host.welcomed) {
+		host_greet();
+	}
 }

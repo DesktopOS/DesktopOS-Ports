@@ -52,5 +52,7 @@ executable(
   c_args: ['-D_GNU_SOURCE', '-DWLR_USE_UNSTABLE', '-Wno-unused-parameter', '-Wno-missing-field-initializers', '-Wno-sign-compare'],
   dependencies: dependencies,
   include_directories: include_directories(get_option('desktop')),
+  # The GPU's drivers and the session's libraries have their own of what is linked in.
+  link_args: ['-Wl,--exclude-libs,ALL', '-Wl,--no-export-dynamic'],
   install: true,
 )

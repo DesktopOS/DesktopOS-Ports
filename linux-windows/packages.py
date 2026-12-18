@@ -46,6 +46,20 @@ PROGRAMS = (
     "base-files",
 )
 
+# The libraries the GPU's drivers load, which linux-mesa builds, and Vulkan's loader, which OpenGL on Intel's GPUs
+# is drawn through.
+DRIVERS = (
+    "libvulkan1",
+    "libx11-xcb1",
+    "libxcb-dri3-0",
+    "libxcb-present0",
+    "libxcb-randr0",
+    "libxcb-shm0",
+    "libxcb-sync1",
+    "libxcb-xfixes0",
+    "libxshmfence1",
+)
+
 # Dependencies that nothing the session runs loads. port.py stops when a library it needs is missing.
 UNWANTED = {
     "adduser",
@@ -128,7 +142,7 @@ def closure(packages, wanted):
 def main():
     listed = {}
     for architecture, index in zip(("x86_64", "aarch64"), sys.argv[1:3], strict=True):
-        listed[architecture] = closure(read(index), DEVELOPMENT + PROGRAMS)
+        listed[architecture] = closure(read(index), DEVELOPMENT + PROGRAMS + DRIVERS)
     path = Path(__file__).with_name("packages.json")
     path.write_text(json.dumps(listed, indent=2) + "\n")
 

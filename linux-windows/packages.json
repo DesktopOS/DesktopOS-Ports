@@ -368,6 +368,10 @@
       "path": "pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_amd64.deb",
       "sha256": "5fbbf06a5b196235aa2753cd12bbe7f843328571d368f15b1c337578e29f73a2"
     },
+    "libvulkan1": {
+      "path": "pool/main/v/vulkan-loader/libvulkan1_1.4.309.0-1_amd64.deb",
+      "sha256": "f47da79cd140264fe21cceb08bc87a71bc7fec05819e4a421f3f518d21101a37"
+    },
     "libwayland-bin": {
       "path": "pool/main/w/wayland/libwayland-bin_1.23.1-3_amd64.deb",
       "sha256": "9360776a0e973ae3cfb601aa6baa72b855f69109532ec06d5acb727ccc4e003b"
@@ -428,6 +432,10 @@
       "path": "pool/main/libx/libxcb/libxcb-composite0-dev_1.17.0-2+b1_amd64.deb",
       "sha256": "2073bed3f2e2f8d7876217286a364dc58b3b55f6f63ab71847a32851f9959099"
     },
+    "libxcb-dri3-0": {
+      "path": "pool/main/libx/libxcb/libxcb-dri3-0_1.17.0-2+b1_amd64.deb",
+      "sha256": "f446d42fb5fcebbb3e347368ba83616769fdb271d85b2f49048e337f3163d267"
+    },
     "libxcb-ewmh-dev": {
       "path": "pool/main/x/xcb-util-wm/libxcb-ewmh-dev_0.4.2-1_amd64.deb",
       "sha256": "521ef7920e45f7e54d1c3e714e276630e70de7dbcee949d2c65d17846d382433"
@@ -443,6 +451,14 @@
     "libxcb-icccm4-dev": {
       "path": "pool/main/x/xcb-util-wm/libxcb-icccm4-dev_0.4.2-1_amd64.deb",
       "sha256": "e6aa6a5e7b1679502b2820c0e028b2a4ab603913ec0a1692d363bb257f2ca486"
+    },
+    "libxcb-present0": {
+      "path": "pool/main/libx/libxcb/libxcb-present0_1.17.0-2+b1_amd64.deb",
+      "sha256": "db95ea4630c55bd7f3281cb60ccf75b1627ef2f4399e1939f8f6161e584a92fb"
+    },
+    "libxcb-randr0": {
+      "path": "pool/main/libx/libxcb/libxcb-randr0_1.17.0-2+b1_amd64.deb",
+      "sha256": "f5d9fe5fdf797918f81f0abf6cfd4270bd54659540cddb4da709ab7154523214"
     },
     "libxcb-render0": {
       "path": "pool/main/libx/libxcb/libxcb-render0_1.17.0-2+b1_amd64.deb",
@@ -467,6 +483,14 @@
     "libxcb-shape0-dev": {
       "path": "pool/main/libx/libxcb/libxcb-shape0-dev_1.17.0-2+b1_amd64.deb",
       "sha256": "28e12725fa7fa8905199a21fa227ee068332c1259f1c6e8371dff7d917b8ad96"
+    },
+    "libxcb-shm0": {
+      "path": "pool/main/libx/libxcb/libxcb-shm0_1.17.0-2+b1_amd64.deb",
+      "sha256": "d1777a813f484e89f3dcaadd1d5f2b1a13e9313b6bf70eded16d8ce743208fef"
+    },
+    "libxcb-sync1": {
+      "path": "pool/main/libx/libxcb/libxcb-sync1_1.17.0-2+b1_amd64.deb",
+      "sha256": "0ce4770ed1505be9ddc6473045e4662d062aff2f3077ee684265f01cfb543559"
     },
     "libxcb-xfixes0": {
       "path": "pool/main/libx/libxcb/libxcb-xfixes0_1.17.0-2+b1_amd64.deb",
@@ -962,6 +986,10 @@
       "path": "pool/main/libv/libvorbis/libvorbisenc2_1.3.7-3_arm64.deb",
       "sha256": "4a477b3ae19ba50a288f036c8176d61cd9f3836ba65472f88b95e3f6b3bf2dd3"
     },
+    "libvulkan1": {
+      "path": "pool/main/v/vulkan-loader/libvulkan1_1.4.309.0-1_arm64.deb",
+      "sha256": "f5f576d8b9e5703702a9f3254c8c5d130bef17da9db4aecd46ba86cec7a08930"
+    },
     "libwayland-bin": {
       "path": "pool/main/w/wayland/libwayland-bin_1.23.1-3_arm64.deb",
       "sha256": "fefa3c28220df0ea600456fd2300e248391f046c66934f134d17d3208cb8233d"
@@ -1022,6 +1050,10 @@
       "path": "pool/main/libx/libxcb/libxcb-composite0-dev_1.17.0-2+b1_arm64.deb",
       "sha256": "2c9ef37c27de2393b229308701c0b7c4d970205a195a4d03de8e51bcae34ac50"
     },
+    "libxcb-dri3-0": {
+      "path": "pool/main/libx/libxcb/libxcb-dri3-0_1.17.0-2+b1_arm64.deb",
+      "sha256": "247bf758dd78d6c285fdd47942ddacf4a3189fd50de4f0891c9bd9aea12da3a1"
+    },
     "libxcb-ewmh-dev": {
       "path": "pool/main/x/xcb-util-wm/libxcb-ewmh-dev_0.4.2-1_arm64.deb",
       "sha256": "2139bf43f28261c8d85ee443d02ac4c9a34855860cfcb0b0b464da79721b1aff"
@@ -1037,6 +1069,14 @@
     "libxcb-icccm4-dev": {
       "path": "pool/main/x/xcb-util-wm/libxcb-icccm4-dev_0.4.2-1_arm64.deb",
       "sha256": "81b1ad5a08cc70fe07540d03617b41aba4f3cf6a46d1d2c224a6e20302e6610d"
+    },
+    "libxcb-present0": {
+      "path": "pool/main/libx/libxcb/libxcb-present0_1.17.0-2+b1_arm64.deb",
+      "sha256": "73521d715554a2230901d1d480465d6358b3083a5ce8801639595ffde6f31441"
+    },
+    "libxcb-randr0": {
+      "path": "pool/main/libx/libxcb/libxcb-randr0_1.17.0-2+b1_arm64.deb",
+      "sha256": "dbeb78d1d032959fe65548758ab12bfc6bb5919ec2984c3d871496b52aef929a"
     },
     "libxcb-render0": {
       "path": "pool/main/libx/libxcb/libxcb-render0_1.17.0-2+b1_arm64.deb",
@@ -1061,6 +1101,14 @@
     "libxcb-shape0-dev": {
       "path": "pool/main/libx/libxcb/libxcb-shape0-dev_1.17.0-2+b1_arm64.deb",
       "sha256": "4674f29c965bda147c3ced4f58a82245f19294c036402c2313b764bdd99c8179"
+    },
+    "libxcb-shm0": {
+      "path": "pool/main/libx/libxcb/libxcb-shm0_1.17.0-2+b1_arm64.deb",
+      "sha256": "e9e871dc5d2f9265eb5d3028f0d0545cb6f8b748a68997b4c43f5a9416c7ead7"
+    },
+    "libxcb-sync1": {
+      "path": "pool/main/libx/libxcb/libxcb-sync1_1.17.0-2+b1_arm64.deb",
+      "sha256": "eb428ac77daac9e5eea8a4e9ba48d1d78cc8ca400e415c8e4628cc729c6f4749"
     },
     "libxcb-xfixes0": {
       "path": "pool/main/libx/libxcb/libxcb-xfixes0_1.17.0-2+b1_arm64.deb",

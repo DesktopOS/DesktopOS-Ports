@@ -27,7 +27,9 @@ static struct wl_event_source *idle_timer;
 static bool idle, debug;
 
 static void print(enum wlr_log_importance importance, const char *format, va_list arguments) {
-	if (importance <= (debug ? WLR_DEBUG : WLR_ERROR)) {
+	// X reports each thing said to a window that has just gone.
+	bool expected = strstr(format, "xcb error");
+	if (debug || (importance <= WLR_ERROR && !expected)) {
 		char line[512];
 		vsnprintf(line, sizeof(line), format, arguments);
 		fprintf(stderr, "windows: %s\n", line);
@@ -96,6 +98,7 @@ int main(int count, char **arguments) {
 	bridge.loop = wl_display_get_event_loop(bridge.display);
 	wl_list_init(&bridge.windows);
 	wl_display_set_default_max_buffer_size(bridge.display, 1 << 20);
+	host_start();
 	if (!output_start()) {
 		LOG("nothing can be drawn with");
 		return 1;
@@ -125,7 +128,7 @@ int main(int count, char **arguments) {
 	if (named >= 0 && abstract >= 0) {
 		x11_start(0, abstract, named);
 	}
-	host_start();
+	host_serve();
 
 	if (wl_display_add_socket_fd(bridge.display, wayland) < 0) {
 		LOG("the socket could not be listened on");

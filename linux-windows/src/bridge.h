@@ -21,7 +21,7 @@
 #include <wlr/types/wlr_seat.h>
 #include <wlr/util/log.h>
 
-#define LOG(...) wlr_log(WLR_ERROR, __VA_ARGS__)
+#define LOG(...) _wlr_log(WLR_ERROR, __VA_ARGS__)
 
 // What a host window is for: a Wayland toplevel or popup (xdg.c), an X11 window (x11.c) or a drag's icon
 // (transfer.c), which each fill in what they do when the host says something of it.
@@ -108,7 +108,7 @@ struct bridge {
 	struct wlr_allocator *allocator;
 	struct wlr_compositor *compositor;
 	struct wlr_linux_dmabuf_v1 *dmabuf;
-	// The GPU's render node, or -1.
+	// The GPU's render node, or -1 where windows are drawn on the processor.
 	int gpu;
 	// The screen programs are told of, and where it is.
 	struct wlr_output screen;
@@ -122,7 +122,10 @@ struct bridge {
 extern struct bridge bridge;
 
 // host.c: the connection to the worker.
+// Connects, and waits a moment for the worker's answer, which says how windows are drawn.
 void host_start(void);
+// Everything the worker's messages are for has started: hears them from now on.
+void host_serve(void);
 bool host_ready(void);
 void host_send(uint32_t type, const void *structure, size_t size, const void *rest, size_t length);
 // A message's payload of `size` bytes after `structure_size` of structure, to be filled in before anything else
@@ -137,7 +140,8 @@ void output_done(struct window *window, const struct desktop_bridge_done *done, 
 void output_attached(struct window *window, const struct desktop_bridge_attached *attached);
 void output_forget(struct window *window);
 void screen_set(uint32_t width, uint32_t height, uint32_t scale);
-// The layouts of GPU memory the host takes, from WELCOME, before any window is configured.
+// The layouts of GPU memory the host takes, from WELCOME, before any window is configured. With none as output_start
+// is called, windows are drawn on the processor, and programs are not offered the GPU to draw theirs with.
 void output_set_modifiers(const uint64_t *modifiers, size_t count);
 uint32_t pixels_for(uint32_t logical, uint32_t scale);
 

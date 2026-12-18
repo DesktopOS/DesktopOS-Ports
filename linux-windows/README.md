@@ -49,8 +49,13 @@ Licenses                 wlroots's license, and those of each Debian package the
 [src](src) is in C, as wlroots is. The bridge is a wlroots *backend* that has no screen: every window
 of the host's is an output of its own ([output.c](src/output.c)), whose scene holds the program's
 surfaces. wlroots draws each window only where it changed, and hands over a program's own buffer
-where that is all there is in the window. Each output's frame goes to the host, as pixels, and the
-host's answer is the output's next frame.
+where that is all there is in the window. Each output's frame goes to the host, and the host's
+answer is the output's next frame.
+
+A frame is the GPU memory it was drawn in, where the host takes that, and otherwise pixels. The
+bridge connects to the host before it chooses a renderer: GLES 2 on the GPU, through the drivers in
+`/usr/lib/desktop/gpu`, or pixman. Vulkan's loader is in the root because OpenGL on Intel's GPUs is
+drawn through it.
 
 | File | What it does |
 | --- | --- |

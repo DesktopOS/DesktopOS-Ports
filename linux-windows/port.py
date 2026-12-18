@@ -103,6 +103,25 @@ OPENED = (
         )
     ),
 )
+# What the GPU's drivers load, where there are any: linux puts them in the image's /usr/lib/desktop/gpu.
+DRIVERS = {
+    "x86_64": tuple(
+        f"LIBRARIES/{name}"
+        for name in (
+            "libX11-xcb.so.1",
+            "libdl.so.2",
+            "libpthread.so.0",
+            "libvulkan.so.1",
+            "libxcb-dri3.so.0",
+            "libxcb-present.so.0",
+            "libxcb-randr.so.0",
+            "libxcb-shm.so.0",
+            "libxcb-sync.so.1",
+            "libxcb-xfixes.so.0",
+            "libxshmfence.so.1",
+        )
+    )
+}
 DATA = (
     "usr/share/X11/xkb",
     "usr/share/alsa",
@@ -330,7 +349,7 @@ def session_files(port, toolchain, sysroot, bridge):
         else:
             raise SystemExit(f"linux-windows: Debian's packages have no {name}")
 
-    for name in (*PROGRAMS, *OPENED, *DATA):
+    for name in (*PROGRAMS, *OPENED, *DRIVERS.get(port.architecture, ()), *DATA):
         add(name.replace("LIBRARIES", libraries))
     while waiting:
         found, waiting[:] = needed(toolchain, waiting), []
