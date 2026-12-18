@@ -21,7 +21,7 @@ const (
 	filesPort   = 1026
 	dockerPort  = 1027
 
-	protocolVersion = 13
+	protocolVersion = 14
 
 	// The most bytes a message carries: a message with its header fits in 64 KB.
 	mostPayload = 64<<10 - 8
@@ -75,6 +75,11 @@ const (
 	messageSave            = 44
 	messageSaving          = 45
 	messageRandom          = 46
+	messageApplication     = 47
+	messageApplications    = 48
+	messageHome            = 49
+	messageOpenLink        = 50
+	messageLinkOpened      = 51
 )
 
 // Resolved's and ResolvedAddress's statuses.
@@ -101,6 +106,8 @@ const (
 const (
 	startTerminal = 1
 	startInstall  = 2
+	// The arguments are an application's ID and the files and URLs it opens, and the command is its own.
+	startApplication = 4
 )
 
 // Exit's kinds.
@@ -202,6 +209,10 @@ func (f *fields) texts() []string {
 		found = append(found, f.text())
 	}
 	return found
+}
+
+func textBytes(value string) []byte {
+	return append(u32Bytes(uint32(len(value))), value...)
 }
 
 func u32Bytes(value uint32) []byte {

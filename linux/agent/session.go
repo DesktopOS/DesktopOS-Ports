@@ -23,6 +23,9 @@ func commandEnvironment(user account, shell string, has, given []string) []strin
 	if sessionServed {
 		environment = append(environment, windowVariables...)
 	}
+	if links.serving {
+		environment = append(environment, "BROWSER="+openerProgram)
+	}
 	environment = append(environment, "HOME="+user.home, "USER="+user.name, "LOGNAME="+user.name, "SHELL="+shell)
 	return append(environment, given...)
 }
@@ -121,6 +124,17 @@ func serve(connection *os.File) {
 	}()
 
 	user := waitForUser()
+	if flags&startApplication != 0 {
+		if len(arguments) == 0 {
+			s.fail("no application was named")
+			return
+		}
+		for i := range arguments[1:] {
+			arguments[i+1] = atHome(arguments[i+1], user)
+		}
+		s.openApplication(user, arguments[0], arguments[1:])
+		return
+	}
 	var inside *environment
 	if named != systemEnvironment {
 		found, shown, err := findEnvironment(named)
@@ -216,9 +230,10 @@ func value(environment []string, name string) string {
 	return found
 }
 
-// run runs a command in an environment, or in the image's own userland without one.
-func (s *session) run(inside *environment, user account, arguments, given []string, directory string) {
-	root, shell := "/", "/bin/sh"
+// surroundings are the root, the shell and the variables of what runs in an environment, or in the image's own
+// userland without one.
+func surroundings(inside *environment, user account, given []string) (root, shell string, environment []string) {
+	root, shell = "/", "/bin/sh"
 	var has []string
 	if inside != nil {
 		root, shell = inside.root(), inside.shell
@@ -227,7 +242,36 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		}
 		has = append(has, inside.image.Env...)
 	}
-	environment := commandEnvironment(user, shell, has, given)
+	return root, shell, commandEnvironment(user, shell, has, given)
+}
+
+// atHome is a path the host names, which begins with ~ in the user's home directory.
+func atHome(named string, user account) string {
+	if named == "~" || strings.HasPrefix(named, "~/") {
+		return user.home + named[1:]
+	}
+	return named
+}
+
+// startIn is the directory a command starts in: home, if its root does not have `directory` or it names none.
+func startIn(root, directory string, user account) string {
+	directory = atHome(directory, user)
+	if !path.IsAbs(directory) {
+		return user.home
+	}
+	found, err := insideRoot(root, directory, true)
+	if err != nil {
+		return user.home
+	}
+	if information, err := os.Stat(found); err != nil || !information.IsDir() {
+		return user.home
+	}
+	return directory
+}
+
+// run runs a command in an environment, or in the image's own userland without one.
+func (s *session) run(inside *environment, user account, arguments, given []string, directory string) {
+	root, shell, environment := surroundings(inside, user, given)
 	var program string
 	var err error
 	if len(arguments) == 0 {
@@ -238,16 +282,8 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		s.fail("%v", err)
 		return
 	}
-	// A command whose folder Linux does not have, or that names none, starts at home.
-	if !path.IsAbs(directory) {
-		directory = user.home
-	} else if found, err := insideRoot(root, directory, true); err != nil {
-		directory = user.home
-	} else if information, err := os.Stat(found); err != nil || !information.IsDir() {
-		directory = user.home
-	}
 
-	attributes := &syscall.ProcAttr{Dir: directory, Env: environment, Sys: &syscall.SysProcAttr{
+	attributes := &syscall.ProcAttr{Dir: startIn(root, directory, user), Env: environment, Sys: &syscall.SysProcAttr{
 		Setsid:     true,
 		Credential: &syscall.Credential{Uid: userID, Gid: userID, Groups: []uint32{userID}},
 	}}

@@ -54,6 +54,7 @@ PROGRAMS = (
     "usr/bin/pipewire",
     "usr/bin/pipewire-pulse",
     "usr/bin/wireplumber",
+    "usr/bin/resvg",
 )
 OPENED = (
     "LIBRARIES/libEGL.so.1",

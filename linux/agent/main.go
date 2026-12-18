@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -146,6 +147,7 @@ func control() {
 	go watchListening(send)
 	go watchContainers(send)
 	go watchPressure(send)
+	go watchApplications(send)
 
 	// Reclaim runs apart, so that the time is set while it does, and answers in the order asked.
 	reclaims := make(chan uint64, 16)
@@ -170,6 +172,7 @@ func control() {
 		link.Unlock()
 		err = send(messageHello, append(u32Bytes(protocolVersion), u32Bytes(replays.thread)...))
 		if err == nil {
+			poke(applications.untold)
 			err = serveControl(connection, replays, reclaims)
 		}
 		link.Lock()
@@ -211,6 +214,9 @@ func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64
 			name := body.text()
 			if !body.failed {
 				setUser(name)
+				if err := send(messageHome, textBytes(user.home)); err != nil {
+					return err
+				}
 			}
 		case messageSave:
 			dropCaches()
@@ -226,6 +232,11 @@ func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64
 			}
 		case messageChanges:
 			replays.batches <- received.payload
+		case messageLinkOpened:
+			request, opened := body.u32(), body.u32()
+			if !body.failed {
+				linkOpened(request, opened != 0)
+			}
 		case messageProcesses:
 			if err := send(messageProcessList, processList()); err != nil {
 				logf("telling the worker: %v", err)
@@ -249,8 +260,13 @@ func serveHost(listener int) {
 }
 
 func main() {
-	if len(os.Args) > 2 && os.Args[1] == activateCommand && os.Getpid() != 1 {
-		activate(os.Args[2:])
+	if os.Getpid() != 1 {
+		if filepath.Base(os.Args[0]) == openerName {
+			os.Exit(openLink(os.Args[1:]))
+		}
+		if len(os.Args) > 2 && os.Args[1] == activateCommand {
+			activate(os.Args[2:])
+		}
 	}
 	if os.Getpid() == 1 {
 		prepare()
@@ -258,6 +274,7 @@ func main() {
 	reap()
 	serveNames()
 	serveSession()
+	serveLinks()
 
 	listener, err := vsockListen(commandPort)
 	if err != nil {

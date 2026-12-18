@@ -2,6 +2,7 @@
 // dialog, its programs for links, and whether its colors are dark.
 #include "bridge.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,6 +28,8 @@ struct request {
 	uint32_t id;
 	char *path, *sender;
 	sd_bus_slot *slot;
+	// Says when the program has gone.
+	sd_bus_track *track;
 	// The names of the files to save in the folder chosen, each ended by a zero byte, with SaveFiles.
 	char *names;
 	size_t length;
@@ -44,19 +47,28 @@ static void portal_watch(void);
 static void request_end(struct request *request) {
 	wl_list_remove(&request->link);
 	sd_bus_slot_unref(request->slot);
+	sd_bus_track_unref(request->track);
 	free(request->path);
 	free(request->sender);
 	free(request->names);
 	free(request);
 }
 
-static int request_close(sd_bus_message *message, void *data, sd_bus_error *error) {
-	struct request *request = data;
+static void request_cancel(struct request *request) {
 	struct desktop_bridge_chosen cancel = {.request = request->id};
 	host_send(DESKTOP_BRIDGE_CANCEL_CHOOSE, &cancel, sizeof(cancel), NULL, 0);
-	int result = sd_bus_reply_method_return(message, "");
 	request_end(request);
+}
+
+static int request_close(sd_bus_message *message, void *data, sd_bus_error *error) {
+	int result = sd_bus_reply_method_return(message, "");
+	request_cancel(data);
 	return result;
+}
+
+static int request_left(sd_bus_track *track, void *data) {
+	request_cancel(data);
+	return 0;
 }
 
 static const sd_bus_vtable request_methods[] = {
@@ -100,7 +112,9 @@ static struct request *request_create(sd_bus_message *message, const char *token
 	request->path = request_path(request->sender, token);
 	if (!request->sender || !request->path ||
 			sd_bus_add_object_vtable(portal.bus, &request->slot, request->path, "org.freedesktop.portal.Request",
-				request_methods, request) < 0) {
+				request_methods, request) < 0 ||
+			sd_bus_track_new(portal.bus, &request->track, request_left, request) < 0 ||
+			sd_bus_track_add_sender(request->track, message) < 0) {
 		request_end(request);
 		return NULL;
 	}
@@ -204,19 +218,54 @@ static uint32_t parent_window(const char *parent) {
 	return window ? window->id : 0;
 }
 
+static void add_text(FILE *to, const char *text) {
+	fwrite(text ? text : "", 1, strlen(text ? text : "") + 1, to);
+}
+
 // What a file dialog's options say that the host's takes.
 struct options {
 	const char *token, *name, *folder;
+	// The folder of the file to begin at.
+	char *above;
 	int many, directory;
-	// The suffixes and types offered, each ended by a zero byte, unless one of them is every file.
-	FILE *types;
-	bool every;
+	// Each kind of file offered but every file, which the host's dialog always offers: its name, then its suffixes and
+	// types, and nothing, each ended by a zero byte.
+	FILE *kinds;
 	FILE *files;
 };
+
+// Writes a file's suffix, with its dot, from a pattern that names no more: "*.png", or as GTK writes one for either case,
+// "*.[pP][nN][gG]".
+static bool add_suffix(FILE *to, const char *pattern) {
+	char suffix[64];
+	size_t length = 0;
+	if (pattern[0] != '*' || pattern[1] != '.' || !pattern[2]) {
+		return false;
+	}
+	for (const char *at = pattern + 1; *at; ++at) {
+		if (length == sizeof(suffix) - 1) {
+			return false;
+		}
+		if (at[0] == '[' && at[1] && at[2] && at[3] == ']' && tolower(at[1]) == tolower(at[2])) {
+			suffix[length++] = tolower(at[1]);
+			at += 3;
+		} else if (strchr("*?[]", *at)) {
+			return false;
+		} else {
+			suffix[length++] = *at;
+		}
+	}
+	suffix[length] = 0;
+	fwrite(suffix, 1, length + 1, to);
+	return true;
+}
 
 static int read_filter(sd_bus_message *message, struct options *options) {
 	const char *name, *pattern;
 	uint32_t kind;
+	char *patterns = NULL;
+	size_t length = 0;
+	bool known = true;
 	int result = sd_bus_message_enter_container(message, 'r', "sa(us)");
 	if (result <= 0) {
 		return result;
@@ -225,15 +274,24 @@ static int read_filter(sd_bus_message *message, struct options *options) {
 			(result = sd_bus_message_enter_container(message, 'a', "(us)")) < 0) {
 		return result;
 	}
+	FILE *to = open_memstream(&patterns, &length);
+	if (!to) {
+		return -ENOMEM;
+	}
 	while ((result = sd_bus_message_read(message, "(us)", &kind, &pattern)) > 0) {
-		if (kind == 1 && strcmp(pattern, "application/octet-stream") != 0) {
-			fwrite(pattern, 1, strlen(pattern) + 1, options->types);
-		} else if (kind == 0 && pattern[0] == '*' && pattern[1] == '.' && !strpbrk(pattern + 1, "*?[")) {
-			fwrite(pattern + 1, 1, strlen(pattern), options->types);
+		if (kind == 1 && pattern[0] && strcmp(pattern, "application/octet-stream") != 0) {
+			fwrite(pattern, 1, strlen(pattern) + 1, to);
 		} else {
-			options->every = true;
+			known = kind == 0 && add_suffix(to, pattern) && known;
 		}
 	}
+	fclose(to);
+	if (result >= 0 && known && length) {
+		add_text(options->kinds, name);
+		fwrite(patterns, 1, length, options->kinds);
+		add_text(options->kinds, "");
+	}
+	free(patterns);
 	if (result < 0 || (result = sd_bus_message_exit_container(message)) < 0 ||
 			(result = sd_bus_message_exit_container(message)) < 0) {
 		return result;
@@ -273,7 +331,10 @@ static int read_option(sd_bus_message *message, const char *key, struct options 
 		const char *file = NULL;
 		result = read_bytes(message, &file);
 		const char *slash = file ? strrchr(file, '/') : NULL;
-		options->name = slash && !options->name ? slash + 1 : options->name;
+		if (slash && !options->above) {
+			options->name = options->name ? options->name : slash + 1;
+			options->above = strndup(file, slash - file);
+		}
 	} else if (strcmp(contents, "a(sa(us))") == 0 && strcmp(key, "filters") == 0) {
 		result = sd_bus_message_enter_container(message, 'a', "(sa(us))");
 		while (result >= 0 && (result = read_filter(message, options)) > 0) {
@@ -308,34 +369,29 @@ static int read_options(sd_bus_message *message, struct options *options) {
 	return result < 0 ? result : sd_bus_message_exit_container(message);
 }
 
-static void add_text(FILE *to, const char *text) {
-	fwrite(text ? text : "", 1, strlen(text ? text : "") + 1, to);
-}
-
 static int choose(sd_bus_message *message, uint32_t flags, bool several) {
 	const char *parent, *title;
 	int result = sd_bus_message_read(message, "ss", &parent, &title);
 	if (result < 0) {
 		return result;
 	}
-	char *types = NULL, *files = NULL, *text = NULL;
-	size_t types_length = 0, files_length = 0, text_length = 0;
+	char *kinds = NULL, *files = NULL, *text = NULL;
+	size_t kinds_length = 0, files_length = 0, text_length = 0;
 	struct options options = {
-		.types = open_memstream(&types, &types_length), .files = open_memstream(&files, &files_length)};
+		.kinds = open_memstream(&kinds, &kinds_length), .files = open_memstream(&files, &files_length)};
 	FILE *to = open_memstream(&text, &text_length);
-	if (!options.types || !options.files || !to) {
+	if (!options.kinds || !options.files || !to) {
 		abort();
 	}
 	result = read_options(message, &options);
-	fclose(options.types);
+	fclose(options.kinds);
 	fclose(options.files);
 	struct request *request = result >= 0 ? request_create(message, options.token) : NULL;
 	add_text(to, title);
 	add_text(to, options.name);
-	add_text(to, options.folder);
-	if (!options.every) {
-		fwrite(types, 1, types_length, to);
-	}
+	add_text(to, options.folder ? options.folder : options.above);
+	free(options.above);
+	fwrite(kinds, 1, kinds_length, to);
 	fclose(to);
 	if (result >= 0 && !request) {
 		result = -ENOMEM;
@@ -362,7 +418,7 @@ static int choose(sd_bus_message *message, uint32_t flags, bool several) {
 			respond(request, NULL, 0);
 		}
 	}
-	free(types);
+	free(kinds);
 	free(files);
 	free(text);
 	return result;
@@ -403,8 +459,9 @@ static int told(sd_bus_message *message, struct options *options, uint32_t respo
 	}
 	int result = sd_bus_reply_method_return(message, "o", request->path);
 	if (result >= 0) {
-		result = sd_bus_emit_signal(portal.bus, request->path, "org.freedesktop.portal.Request", "Response", "ua{sv}",
-			response, 0);
+		// To the program alone: GTK has not asked the bus for the signal.
+		result = sd_bus_emit_signal_to(portal.bus, request->sender, request->path, "org.freedesktop.portal.Request",
+			"Response", "ua{sv}", response, 0);
 	}
 	request_end(request);
 	return result;
@@ -413,13 +470,13 @@ static int told(sd_bus_message *message, struct options *options, uint32_t respo
 static int read_plain_options(sd_bus_message *message, struct options *options) {
 	char *ignored[2] = {NULL};
 	size_t length[2];
-	options->types = open_memstream(&ignored[0], &length[0]);
+	options->kinds = open_memstream(&ignored[0], &length[0]);
 	options->files = open_memstream(&ignored[1], &length[1]);
-	if (!options->types || !options->files) {
+	if (!options->kinds || !options->files) {
 		abort();
 	}
 	int result = read_options(message, options);
-	fclose(options->types);
+	fclose(options->kinds);
 	fclose(options->files);
 	free(ignored[0]);
 	free(ignored[1]);
@@ -500,13 +557,24 @@ static const char *gnome_scheme(void) {
 	return bridge.dark ? "prefer-dark" : "default";
 }
 
-static bool known_setting(const char *space, const char *key) {
-	return strcmp(key, "color-scheme") == 0 && (strcmp(space, APPEARANCE) == 0 || strcmp(space, GNOME_INTERFACE) == 0);
+// The same for GTK's programs, most of which know of no scheme but their theme's.
+static const char *gnome_theme(void) {
+	return bridge.dark ? "Adwaita-dark" : "Adwaita";
 }
 
-static int append_setting(sd_bus_message *message, const char *space) {
-	return strcmp(space, APPEARANCE) == 0 ? sd_bus_message_append(message, "v", "u", color_scheme())
-										  : sd_bus_message_append(message, "v", "s", gnome_scheme());
+// Appends what a setting holds, or returns -ENOENT for one that is not known.
+static int append_setting(sd_bus_message *message, const char *space, const char *key) {
+	bool gnome = strcmp(space, GNOME_INTERFACE) == 0;
+	if (strcmp(space, APPEARANCE) == 0 && strcmp(key, "color-scheme") == 0) {
+		return sd_bus_message_append(message, "v", "u", color_scheme());
+	}
+	if (gnome && strcmp(key, "color-scheme") == 0) {
+		return sd_bus_message_append(message, "v", "s", gnome_scheme());
+	}
+	if (gnome && strcmp(key, "gtk-theme") == 0) {
+		return sd_bus_message_append(message, "v", "s", gnome_theme());
+	}
+	return -ENOENT;
 }
 
 static int read_setting(sd_bus_message *message, bool twice, sd_bus_error *error) {
@@ -515,15 +583,15 @@ static int read_setting(sd_bus_message *message, bool twice, sd_bus_error *error
 	if (result < 0) {
 		return result;
 	}
-	if (!known_setting(space, key)) {
-		return sd_bus_error_set_const(error, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
-	}
 	sd_bus_message *reply = NULL;
 	if ((result = sd_bus_message_new_method_return(message, &reply)) >= 0 &&
 			(!twice || (result = sd_bus_message_open_container(reply, 'v', "v")) >= 0) &&
-			(result = append_setting(reply, space)) >= 0 &&
+			(result = append_setting(reply, space, key)) >= 0 &&
 			(!twice || (result = sd_bus_message_close_container(reply)) >= 0)) {
 		result = sd_bus_send(portal.bus, reply, NULL);
+	} else if (result == -ENOENT) {
+		result =
+			sd_bus_error_set_const(error, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
 	}
 	sd_bus_message_unref(reply);
 	return result;
@@ -540,7 +608,7 @@ static int read_one(sd_bus_message *message, void *data, sd_bus_error *error) {
 
 static int read_all(sd_bus_message *message, void *data, sd_bus_error *error) {
 	return sd_bus_reply_method_return(message, "a{sa{sv}}", 2, APPEARANCE, 1, "color-scheme", "u", color_scheme(),
-		GNOME_INTERFACE, 1, "color-scheme", "s", gnome_scheme());
+		GNOME_INTERFACE, 2, "color-scheme", "s", gnome_scheme(), "gtk-theme", "s", gnome_theme());
 }
 
 static const sd_bus_vtable settings_methods[] = {
@@ -559,6 +627,8 @@ void portal_appearance(void) {
 			APPEARANCE, "color-scheme", "u", color_scheme());
 		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 			GNOME_INTERFACE, "color-scheme", "s", gnome_scheme());
+		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+			GNOME_INTERFACE, "gtk-theme", "s", gnome_theme());
 		portal_watch();
 	}
 }

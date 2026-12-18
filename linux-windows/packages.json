@@ -564,6 +564,10 @@
       "path": "pool/main/p/pipewire/pipewire-pulse_1.4.2-1_amd64.deb",
       "sha256": "aa2a09bffa060f9624ffdaf06cde07431a232f19d39802a9636ae941b343a3fc"
     },
+    "resvg": {
+      "path": "pool/main/r/resvg/resvg_0.45.1-1_amd64.deb",
+      "sha256": "6fa719093d0f422c2a33f48de309c03d88870b01a9f6210877a092968e4038ba"
+    },
     "rpcsvc-proto": {
       "path": "pool/main/r/rpcsvc-proto/rpcsvc-proto_1.4.3-1_amd64.deb",
       "sha256": "32ac0692694f8a34cc90c895f4fc739680fb2ef0e2d4870a68833682bf1c81a3"
@@ -1181,6 +1185,10 @@
     "pipewire-pulse": {
       "path": "pool/main/p/pipewire/pipewire-pulse_1.4.2-1_arm64.deb",
       "sha256": "b38032ad711e43dc7d4b00b67d93fb660bc548faac866c3deb68c0112ce62653"
+    },
+    "resvg": {
+      "path": "pool/main/r/resvg/resvg_0.45.1-1_arm64.deb",
+      "sha256": "b5efc1965421dd42ca85aad4c7cf0fd760720c9616eae382202b75c5d8317991"
     },
     "rpcsvc-proto": {
       "path": "pool/main/r/rpcsvc-proto/rpcsvc-proto_1.4.3-1+b1_arm64.deb",

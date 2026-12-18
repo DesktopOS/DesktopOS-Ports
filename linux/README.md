@@ -99,6 +99,14 @@ needs, and without `--mode` in the production build's.
   every environment has mounted, and starts what serves each when a program connects to it: the
   window bridge, the message bus or the sound server, as the user, in the root
   linux-windows builds ([windows.go](agent/windows.go)).
+  It finds the environments' desktop entries and their icons, which resvg draws where they are
+  SVG, tells the worker of them and starts those the host opens
+  ([applications.go](agent/applications.go), [icons.go](agent/icons.go),
+  [applications](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#applications)).
+  Run as `xdg-open`, which it is at `/usr/local/bin/xdg-open` in each environment that has nothing
+  there, it has the host open a file or an address, and otherwise the environment's own `xdg-open`
+  ([links.go](agent/links.go),
+  [links and files](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#links-and-files)).
   It serves the Linux user's home to the host on four threads that hold the user's rights
   ([files.go](agent/files.go),
   [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#linux-files-on-the-host)).

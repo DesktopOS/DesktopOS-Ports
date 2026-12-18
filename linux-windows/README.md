@@ -19,7 +19,7 @@ stages `out/<arch>/LinuxWindows`:
 ```
 session                  a root file system of its own, /usr/lib/desktop/session in the image
 session/usr/bin          desktop-windows, the bridge; Xwayland; dbus-daemon; PipeWire, its PulseAudio
-                         server and WirePlumber
+                         server and WirePlumber; resvg, which draws the agent's SVG icons
 Licenses                 wlroots's license, and those of each Debian package the root has files of
 ```
 

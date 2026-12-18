@@ -432,8 +432,16 @@ static void new_decoration(struct wl_listener *listener, void *data) {
 	decorate(made);
 }
 
+// The token every program has in its environment (linux/agent/windows.go), which stays good as it is used: whether a
+// window comes forward is for the host to decide.
+#define STANDING_TOKEN "desktop"
+
 static void request_activate(struct wl_listener *listener, void *data) {
 	struct wlr_xdg_activation_v1_request_activate_event *event = data;
+	if (strcmp(wlr_xdg_activation_token_v1_get_name(event->token), STANDING_TOKEN) == 0) {
+		// The one used is destroyed after this.
+		wlr_xdg_activation_v1_add_token(event->activation, STANDING_TOKEN);
+	}
 	struct window *window = window_root(window_of(event->surface));
 	if (window && window_is_open(window)) {
 		struct desktop_bridge_window message = {.window = window->id};
@@ -497,7 +505,9 @@ void xdg_start(void) {
 	wlr_server_decoration_manager_set_default_mode(wlr_server_decoration_manager_create(bridge.display),
 		WLR_SERVER_DECORATION_MANAGER_MODE_SERVER);
 
-	listen(&activation, &wlr_xdg_activation_v1_create(bridge.display)->events.request_activate, request_activate);
+	struct wlr_xdg_activation_v1 *activations = wlr_xdg_activation_v1_create(bridge.display);
+	wlr_xdg_activation_v1_add_token(activations, STANDING_TOKEN);
+	listen(&activation, &activations->events.request_activate, request_activate);
 
 	inhibitors = wlr_idle_inhibit_v1_create(bridge.display);
 	listen(&inhibiting, &inhibitors->events.new_inhibitor, new_inhibitor);

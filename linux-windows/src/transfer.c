@@ -508,8 +508,10 @@ static struct wlr_surface *drag_origin;
 static void release_drag(void) {
 	struct wlr_seat *seat = bridge.seat;
 	if (seat->drag) {
-		// wlroots knows the drag by the button that began it.
-		seat->pointer_state.grab_button = BTN_LEFT;
+		// wlroots ends a drag by the release of the button that began it, and takes a release only of one it has
+		// pressed, which a drag of the host's was not. The drag keeps both from the program.
+		seat->pointer_state.button_count = 0;
+		wlr_seat_pointer_notify_button(seat, now_milliseconds(), BTN_LEFT, WL_POINTER_BUTTON_STATE_PRESSED);
 		wlr_seat_pointer_notify_button(seat, now_milliseconds(), BTN_LEFT, WL_POINTER_BUTTON_STATE_RELEASED);
 	}
 }
@@ -521,6 +523,8 @@ static void cancel_drag(void) {
 	} else if (drag) {
 		wlr_seat_pointer_end_grab(bridge.seat);
 	}
+	// The host does not tell of the release of the button that began a program's.
+	bridge.seat->pointer_state.button_count = 0;
 }
 
 static void drag_over(struct window *window, const struct desktop_bridge_input *input) {

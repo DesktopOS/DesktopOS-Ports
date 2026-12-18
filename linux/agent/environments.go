@@ -317,6 +317,7 @@ func (e *environment) markInstalled(image installedImage) error {
 	}
 	syscall.Sync()
 	e.image = &image
+	poke(applications.changed)
 	return nil
 }
 
@@ -332,6 +333,8 @@ var environmentMounts = []struct {
 	{"/run", "tmpfs", "tmpfs", "mode=0755", syscall.MS_NOSUID | syscall.MS_NODEV},
 	{runtimeDirectory, runtimeDirectory, "", "", syscall.MS_BIND},
 	{displaysDirectory, displaysDirectory, "", "", syscall.MS_BIND},
+	{linksDirectory, linksDirectory, "", "", syscall.MS_BIND | syscall.MS_REC},
+	{hostMount, hostMount, "", "", syscall.MS_BIND},
 	{"/home", "/home", "", "", syscall.MS_BIND | syscall.MS_REC},
 	{"/User", "/User", "", "", syscall.MS_BIND | syscall.MS_REC},
 	{"/Volumes", "/Volumes", "", "", syscall.MS_BIND | syscall.MS_REC},
@@ -358,6 +361,7 @@ func (e *environment) prepare(user account) error {
 			}
 		}
 		e.graphics = e.mountGraphics()
+		linkOpener(root)
 		return e.makeUser(user)
 	}()
 	if err != nil {

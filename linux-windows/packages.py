@@ -32,8 +32,8 @@ DEVELOPMENT = (
     "libxcb-xfixes0-dev",
 )
 
-# The programs the session runs, and the data they read. Xwayland runs xkbcomp with a shell. base-files has the licenses
-# that the other packages' own name.
+# The programs the session runs, and the data they read. Xwayland runs xkbcomp with a shell, and resvg draws
+# applications' icons. base-files has the licenses that the other packages' own name.
 PROGRAMS = (
     "xwayland",
     "x11-xkb-utils",
@@ -43,6 +43,7 @@ PROGRAMS = (
     "pipewire-bin",
     "pipewire-pulse",
     "wireplumber",
+    "resvg",
     "base-files",
 )
 

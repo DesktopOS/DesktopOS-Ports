@@ -90,16 +90,32 @@ var windowVariables = []string{
 	"WAYLAND_DISPLAY=wayland-0",
 	"DISPLAY=:0",
 	"DBUS_SESSION_BUS_ADDRESS=unix:path=" + runtimeDirectory + "/bus",
+	// What a program asks to come forward with, itself or the instance of it that runs already: the bridge's
+	// standing token (STANDING_TOKEN in linux-windows/src/xdg.c), by its name and GTK 3's for it. The host decides
+	// whether it does.
+	"XDG_ACTIVATION_TOKEN=desktop",
+	"DESKTOP_STARTUP_ID=desktop",
 	// The host's file dialog in place of each toolkit's own.
 	"GTK_USE_PORTAL=1",
 	"GDK_DEBUG=portals",
 	"QT_QPA_PLATFORMTHEME=xdgdesktopportal",
 	// Wayland, where it is the program's to choose.
 	"ELECTRON_OZONE_PLATFORM_HINT=auto",
+	// GTK 3's dark theme, after what programs look in without it.
+	"XDG_DATA_DIRS=/usr/local/share:/usr/share:" + sharedData,
 	// There is nothing to describe windows to.
 	"GTK_A11Y=none",
 	"NO_AT_BRIDGE=1",
 }
+
+// What every environment's programs find beside their own data, and the theme in it. The settings portal names
+// Adwaita-dark for a dark color scheme, which GTK 4 has built in and GTK 3 looks for as files, though it has the
+// style itself.
+const (
+	sharedData    = runtimeDirectory + "/share"
+	darkTheme     = sharedData + "/themes/Adwaita-dark/gtk-3.0"
+	darkThemeFile = `@import url("resource:///org/gtk/libgtk/theme/Adwaita/gtk-contained-dark.css");` + "\n"
+)
 
 // Whether the image has a session, and programs are to be told of it.
 var sessionServed bool
@@ -137,6 +153,11 @@ func serveSession() {
 		os.Chown(runtimeDirectory+"/pulse", userID, userID)
 	}
 	os.Chmod(displaysDirectory, 0o1777)
+	if err := os.MkdirAll(darkTheme, 0o755); err != nil {
+		logf("making %s: %v", darkTheme, err)
+	} else if err := os.WriteFile(darkTheme+"/gtk.css", []byte(darkThemeFile), 0o644); err != nil {
+		logf("writing GTK's dark theme: %v", err)
+	}
 
 	for _, service := range services {
 		listeners := make([][]int, len(service.programs))
