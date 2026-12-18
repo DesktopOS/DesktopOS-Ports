@@ -56,14 +56,12 @@ American English.
 Both architectures build optimized (`is_debug` false), with enough symbols for stack traces
 (`symbol_level` 1) and frame pointers in every function, as Linux builds have, so DesktopOS's
 [sampling profiler](https://github.com/desktopos/DesktopOS/blob/master/library/trace.md#sampling) and crash reporter can walk
-Chromium's stacks (`0082`), and keep CHECKs and their messages. They differ in DCHECKs
-(`dcheck_always_on` in [port.py](port.py)). The aarch64 build, which is the one tested under QEMU,
-has them, as Chromium's builds do by default but for official ones; with them come V8's debug mode,
-which verifies Blink's heap and puts checks in the code V8 compiles, ANGLE's assertions and
-PartitionAlloc's own checks. The x86_64 build, which runs on the laptop, has none of these, since
-they slow the browser too much to use. So a fault that only a DCHECK catches stops the browser on
-aarch64 alone, and code under `DCHECK_IS_ON()` behaves as Chromium's release builds do on x86_64:
-Viz, for one, no longer clears an opaque window's undrawn areas to blue there.
+Chromium's stacks (`0082`), and keep CHECKs and their messages. Neither has DCHECKs
+(`dcheck_always_on` in [port.py](port.py)), which Chromium's builds have by default but for official
+ones. With them would come V8's debug mode, which verifies Blink's heap and puts checks in the code
+V8 compiles, ANGLE's assertions and PartitionAlloc's own checks, and they slow the browser too much
+to use. Code under `DCHECK_IS_ON()` behaves as it does in Chromium's release builds: Viz, for one,
+does not clear an opaque window's undrawn areas to blue.
 
 The x86_64 build is also linked with ThinLTO (`use_thin_lto`), as Chromium's official builds are:
 every object, C++ and Rust, is LLVM bitcode, and the link imports functions from one file into
