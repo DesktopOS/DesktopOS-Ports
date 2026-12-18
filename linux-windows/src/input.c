@@ -38,6 +38,10 @@ static double held_x, held_y;
 
 static struct wl_event_source *refreshing;
 
+// Runs out once no window has had the focus for a while.
+#define UNFOCUSED_MILLISECONDS 30
+static struct wl_event_source *unfocused;
+
 // The constraint a program was told is in force.
 static struct wlr_pointer_constraint_v1 *constraint;
 
@@ -108,8 +112,7 @@ static void update_captures(void) {
 
 // Gives the keyboard to the focused window's program. A popup's is its toplevel's: the program gives its keys to the
 // popup itself.
-static void refresh(void *data) {
-	refreshing = NULL;
+static void refresh(void) {
 	struct window *root = window_root(focused);
 	if (active && active != root) {
 		struct window *was = active;
@@ -136,10 +139,22 @@ static void refresh(void *data) {
 	update_captures();
 }
 
+static void refresh_focused(void *data) {
+	refreshing = NULL;
+	refresh();
+}
+
+static int refresh_unfocused(void *data) {
+	refresh();
+	return 0;
+}
+
 void input_refresh(void) {
-	// Later, since focus leaves one window before it comes to the next.
-	if (!refreshing) {
-		refreshing = wl_event_loop_add_idle(bridge.loop, refresh, NULL);
+	// Later, since focus leaves one window before it comes to the next, which the host may say a moment after. Told
+	// in between that its window has no focus, a program closes the menu that is taking it.
+	wl_event_source_timer_update(unfocused, focused ? 0 : UNFOCUSED_MILLISECONDS);
+	if (focused && !refreshing) {
+		refreshing = wl_event_loop_add_idle(bridge.loop, refresh_focused, NULL);
 	}
 }
 
@@ -572,6 +587,7 @@ void input_start(void) {
 							  on_cursor = {.notify = set_cursor}, on_shape = {.notify = set_shape},
 							  on_constraint = {.notify = new_constraint}, on_shortcuts = {.notify = new_shortcuts};
 
+	unfocused = wl_event_loop_add_timer(bridge.loop, refresh_unfocused, NULL);
 	bridge.seat = wlr_seat_create(bridge.display, "seat0");
 	wlr_seat_set_capabilities(bridge.seat, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
 
