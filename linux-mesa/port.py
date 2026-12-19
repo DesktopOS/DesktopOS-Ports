@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 
 # The release the host's drivers are built from (external/mesa in DesktopOS), so both ends of the native context
@@ -33,8 +34,30 @@ TARGET = "x86_64-linux-gnu"
 PREFIX = "/usr/lib/desktop/gpu"
 BUNDLE_DRIVERS = "gpu"
 
+
+@dataclass(frozen=True)
+class Target:
+    """What the drivers are built for: programs of the computer's own architecture, and 32-bit ones."""
+
+    # The compilers' name for it, Debian's for the directories its libraries are in, and Debian's for its packages.
+    triple: str
+    libraries: str
+    packages: str
+    # Meson's names for its processor, the second of which names the Vulkan drivers' manifests.
+    family: str
+    processor: str
+    # Where its drivers are, beneath PREFIX, and what is built for it, beneath the port's build directory.
+    directory: str
+    work: str
+
+
+NATIVE = Target(TARGET, TARGET, "amd64", "x86_64", "x86_64", "lib", ".")
+# For 32-bit games, and the 32-bit Windows programs Proton runs.
+COMPATIBLE = Target("i686-linux-gnu", "i386-linux-gnu", "i386", "x86", "i686", "lib32", "i386")
+TARGETS = (NATIVE, COMPATIBLE)
+
 # The C library and the rest the drivers are built against: Debian 11's development packages, which sysroot.json
-# names, from an archive that keeps every release of a package.
+# names for each target, from an archive that keeps every release of a package.
 DEBIAN = "https://snapshot.debian.org/archive/debian/20260801T000000Z"
 
 LIBDRM = {
@@ -144,23 +167,31 @@ HOST_OPTIONS = {
     "shader-cache": "disabled",
 }
 
-# What the bundle holds of what Mesa installs, beneath PREFIX. The rest is for programs built against this Mesa, and
-# for X servers: the DRI drivers.
-INSTALLED = (
-    "lib/libvulkan_radeon.so",
-    "lib/libvulkan_intel.so",
-    # What linux-media-driver reaches the GPU through.
-    "lib/libintel_virtio.so",
-    "lib/libEGL_mesa.so.0",
-    "lib/libgallium-*.so",
-    "lib/libgbm.so.1",
-    "lib/gbm/dri_gbm.so",
-    "share/vulkan/icd.d/radeon_icd.x86_64.json",
-    "share/vulkan/icd.d/intel_icd.x86_64.json",
-    "share/glvnd/egl_vendor.d/50_mesa.json",
-)
+# What the bundle holds of what Mesa installs for a target, beneath PREFIX. The rest is for programs built against this
+# Mesa, and for X servers: the DRI drivers.
+def installed_files(target):
+    libraries, manifests = target.directory, "share/vulkan/icd.d"
+    files = [
+        f"{libraries}/libvulkan_radeon.so",
+        f"{libraries}/libvulkan_intel.so",
+        f"{libraries}/libEGL_mesa.so.0",
+        f"{libraries}/libgallium-*.so",
+        f"{libraries}/libgbm.so.1",
+        f"{libraries}/gbm/dri_gbm.so",
+        f"{manifests}/radeon_icd.{target.processor}.json",
+        f"{manifests}/intel_icd.{target.processor}.json",
+    ]
+    if target is NATIVE:
+        # What linux-media-driver reaches the GPU through.
+        files.append(f"{libraries}/libintel_virtio.so")
+    return files
+
+
 # The VA-API driver is the same library as gallium, by the name libva looks for.
-LINKS = {f"{BUNDLE_DRIVERS}/lib/dri/radeonsi_drv_video.so": f"../libgallium-{VERSION}.so"}
+LINKS = {
+    f"{BUNDLE_DRIVERS}/{target.directory}/dri/radeonsi_drv_video.so": f"../libgallium-{VERSION}.so"
+    for target in TARGETS
+}
 
 
 def run(command, **keywords):
@@ -241,10 +272,10 @@ def python_modules(port, directory):
                 path.write_bytes(contents)
 
 
-def make_sysroot(port, packages, sysroot):
+def make_sysroot(port, target, packages, sysroot):
     for package in packages.values():
         unpack_deb(port.download(f"{DEBIAN}/{package['path']}", package["sha256"]), sysroot)
-    libraries = sysroot / "usr" / "lib" / TARGET
+    libraries = sysroot / "usr" / "lib" / target.libraries
     for name in STATIC:
         (libraries / f"lib{name}.so").unlink()
 
@@ -304,17 +335,17 @@ def host_tools(port, environment, build):
     return build / "src" / "compiler"
 
 
-def cross_file(port, path, toolchain, sysroot, scanner, own_headers):
-    """Meson's description of the target. The compilers are the SDK's, with the sysroot's GCC 10 headers and
+def cross_file(port, target, path, toolchain, sysroot, scanner, own_headers):
+    """Meson's description of a target. The compilers are the SDK's, with the sysroot's GCC 10 headers and
     libstdc++, which is linked into each driver. Errors and messages that name a source name it from the tree."""
-    common = [f"--target={TARGET}", f"--sysroot={sysroot}"]
+    common = [f"--target={target.triple}", f"--sysroot={sysroot}"]
     flags = [f"-ffile-prefix-map={port.source}/=", f"-ffile-prefix-map={port.build}/=build/", f"-I{own_headers}"]
     links = ["-static-libstdc++", "-static-libgcc", "-Wl,-rpath,$ORIGIN:$ORIGIN/..", "-Wl,--build-id=none"]
     # What is linked in stays inside, where no other library of the program's finds it in place of its own.
     links.append("-Wl,--exclude-libs," + ":".join(f"lib{name}.a" for name in ("drm", "drm_amdgpu", "stdc++", *STATIC)))
     own = sysroot / PREFIX.lstrip("/")
-    libraries = [own / "lib" / "pkgconfig", own / "share" / "pkgconfig"]
-    libraries += [sysroot / "usr" / "lib" / TARGET / "pkgconfig", sysroot / "usr" / "share" / "pkgconfig"]
+    libraries = [own / target.directory / "pkgconfig", own / "share" / "pkgconfig"]
+    libraries += [sysroot / "usr" / "lib" / target.libraries / "pkgconfig", sysroot / "usr" / "share" / "pkgconfig"]
     path.write_text(
         "[binaries]\n"
         f"c = {[*port.compiler_launcher(), str(toolchain / 'clang'), *common]!r}\n"
@@ -331,11 +362,12 @@ def cross_file(port, path, toolchain, sysroot, scanner, own_headers):
         "[properties]\nneeds_exe_wrapper = true\n"
         f"sys_root = '{sysroot}'\n"
         f"pkg_config_libdir = {[str(entry) for entry in libraries]!r}\n"
-        "[host_machine]\nsystem = 'linux'\ncpu_family = 'x86_64'\ncpu = 'x86_64'\nendian = 'little'\n"
+        f"[host_machine]\nsystem = 'linux'\ncpu_family = '{target.family}'\ncpu = '{target.processor}'\n"
+        "endian = 'little'\n"
     )
 
 
-def meson(port, environment, source, build, files, options, destination):
+def meson(port, target, environment, source, build, files, options, destination):
     """Configures `source` for the target, or leaves a build already configured the same way, builds it, and installs
     it beneath `destination`."""
     marker = build / "ports-options.json"
@@ -345,39 +377,38 @@ def meson(port, environment, source, build, files, options, destination):
             "toolchain": port.sdk.description["tools"].get("cc", None),
             "files": [Path(file).read_text() for file in files],
             # What made() says the sysroot was made of: meson keeps what it found there.
-            "sysroot": (port.build / "sysroot.json").read_text(),
+            "sysroot": (port.build / target.work / "sysroot.json").read_text(),
             "arguments": arguments,
         }
     )
     if not marker.is_file() or marker.read_text() != identity:
         shutil.rmtree(build, ignore_errors=True)
         native, cross = files
-        command = [shutil.which("meson"), "setup", "--wrap-mode=nofallback", f"--prefix={PREFIX}", "--libdir=lib"]
-        command += ["--buildtype=release", "--native-file", native, "--cross-file", cross]
+        command = [shutil.which("meson"), "setup", "--wrap-mode=nofallback", f"--prefix={PREFIX}"]
+        command += [f"--libdir={target.directory}", "--buildtype=release"]
+        command += ["--native-file", native, "--cross-file", cross]
         run([*command, *arguments, build, source], env=environment)
         marker.write_text(identity)
     run([shutil.which("ninja"), "-C", build], env=environment)
     run([shutil.which("meson"), "install", "-C", build, "--quiet", "--destdir", destination], env=environment)
 
 
-def drivers(installed, work):
-    """The bundle's drivers, by their places in it."""
+def drivers(target, installed, work):
+    """The bundle's drivers for a target, by their places in it."""
     root = installed / PREFIX.lstrip("/")
     files = {}
-    for pattern in INSTALLED:
+    for pattern in installed_files(target):
         found = sorted(root.glob(pattern))
         if not found:
             raise SystemExit(f"linux-mesa: Mesa installed no {pattern}")
         files.update({f"{BUNDLE_DRIVERS}/{path.relative_to(root)}": path for path in found})
-    # The loader would look for a bare name where an environment keeps its own libraries.
-    name = "share/glvnd/egl_vendor.d/50_mesa.json"
-    vendor = json.loads((root / name).read_text())
-    vendor["ICD"]["library_path"] = f"{PREFIX}/lib/{vendor['ICD']['library_path']}"
-    manifest = work / "50_mesa.json"
+    # The loader would look for a bare name where an environment keeps its own libraries. Each target has a manifest,
+    # as the Vulkan drivers do, since glvnd loads the first of those it is given that its program can.
+    vendor = json.loads((root / "share/glvnd/egl_vendor.d/50_mesa.json").read_text())
+    vendor["ICD"]["library_path"] = f"{PREFIX}/{target.directory}/{vendor['ICD']['library_path']}"
+    manifest = work / f"50_mesa.{target.processor}.json"
     manifest.write_text(json.dumps(vendor, indent=2) + "\n")
-    files[f"{BUNDLE_DRIVERS}/{name}"] = manifest
-    # libdrm's names for AMD's GPUs, which it reads from where it was built to be installed.
-    files[f"{BUNDLE_DRIVERS}/share/libdrm/amdgpu.ids"] = work / "libdrm" / "data" / "amdgpu.ids"
+    files[f"{BUNDLE_DRIVERS}/share/glvnd/egl_vendor.d/{manifest.name}"] = manifest
     return files
 
 
@@ -416,34 +447,27 @@ def licenses(port, work, sysroot):
     }
 
 
-def build(port):
-    toolchain = Path(port.sdk.description["tools"]["ar"]["resolved"]).parent
-    work = port.build
+def build_target(port, target, toolchain, native, modules):
+    """Builds Mesa for a target, and what it is built with that the sysroot lacks or has an older release of. Returns
+    where it is installed and the sysroot."""
+    work = port.build / target.work
     work.mkdir(parents=True, exist_ok=True)
-
-    packages = json.loads((port.directory / "sysroot.json").read_text())
+    packages = json.loads((port.directory / "sysroot.json").read_text())[target.packages]
     recipe = Path(__file__).read_text()
     unpacking = recipe[recipe.index("def members(") : recipe.index("def libdrm_source(")]
-    sysroot = made(work / "sysroot", [DEBIAN, packages, STATIC, unpacking], lambda to: make_sysroot(port, packages, to))
-    modules = made(work / "python", PYTHON_MODULES, lambda to: python_modules(port, to))
-    scanner = made(work / "scanner", WAYLAND, lambda to: wayland_scanner(port, sysroot, to)) / "wayland-scanner"
+    identity = [DEBIAN, packages, STATIC, unpacking]
+    sysroot = made(work / "sysroot", identity, lambda to: make_sysroot(port, target, packages, to))
+    scanner = made(port.build / "scanner", WAYLAND, lambda to: wayland_scanner(port, sysroot, to)) / "wayland-scanner"
 
     environment = dict(os.environ, PYTHONPATH=str(modules), PYTHONDONTWRITEBYTECODE="1")
     # Meson finds lld, and the compilers' own lookups of it, on PATH.
     environment["PATH"] = f"{toolchain}{os.pathsep}{environment['PATH']}"
-    native, cross = work / "native.ini", work / "cross.ini"
-    programs = host_tools(port, environment, work / "build-host")
-    native.write_text(
-        "[binaries]\nc = '/usr/bin/clang'\ncpp = '/usr/bin/clang++'\n"
-        f"python3 = '{sys.executable}'\n"
-        f"mesa_clc = '{programs / 'clc' / 'mesa_clc'}'\nvtn_bindgen2 = '{programs / 'spirv' / 'vtn_bindgen2'}'\n"
-    )
-    cross_file(port, cross, toolchain, sysroot, scanner, protocol(port, work / "protocol"))
+    cross = work / "cross.ini"
+    cross_file(port, target, cross, toolchain, sysroot, scanner, protocol(port, port.build / "protocol"))
 
-    # What the drivers are built with that the sysroot lacks, or has an older release of.
-    libdrm = made(work / "libdrm", [LIBDRM, HANDLE_TABLE], lambda to: libdrm_source(port, to))
+    libdrm = made(port.build / "libdrm", [LIBDRM, HANDLE_TABLE], lambda to: libdrm_source(port, to))
     protocols = made(
-        work / "wayland-protocols",
+        port.build / "wayland-protocols",
         WAYLAND_PROTOCOLS,
         lambda to: unpack(port.download(WAYLAND_PROTOCOLS["url"], WAYLAND_PROTOCOLS["sha256"]), to),
     )
@@ -458,11 +482,37 @@ def build(port):
         "udev": "false",
         "tests": "false",
     }
-    meson(port, environment, libdrm, work / "build-libdrm", (native, cross), drm_options, sysroot)
     files = (native, cross)
-    meson(port, environment, protocols, work / "build-wayland-protocols", files, {"tests": "false"}, sysroot)
+    meson(port, target, environment, libdrm, work / "build-libdrm", files, drm_options, sysroot)
+    options = {"tests": "false"}
+    meson(port, target, environment, protocols, work / "build-wayland-protocols", files, options, sysroot)
 
     installed = work / "installed"
     shutil.rmtree(installed, ignore_errors=True)
-    meson(port, environment, port.source, work / "build-mesa", files, MESA_OPTIONS, installed)
-    port.stage(None, files={**drivers(installed, work), **licenses(port, work, sysroot)}, links=LINKS)
+    meson(port, target, environment, port.source, work / "build-mesa", files, MESA_OPTIONS, installed)
+    return installed, sysroot
+
+
+def build(port):
+    toolchain = Path(port.sdk.description["tools"]["ar"]["resolved"]).parent
+    work = port.build
+    work.mkdir(parents=True, exist_ok=True)
+
+    modules = made(work / "python", PYTHON_MODULES, lambda to: python_modules(port, to))
+    environment = dict(os.environ, PYTHONPATH=str(modules), PYTHONDONTWRITEBYTECODE="1")
+    environment["PATH"] = f"{toolchain}{os.pathsep}{environment['PATH']}"
+    native = work / "native.ini"
+    programs = host_tools(port, environment, work / "build-host")
+    native.write_text(
+        "[binaries]\nc = '/usr/bin/clang'\ncpp = '/usr/bin/clang++'\n"
+        f"python3 = '{sys.executable}'\n"
+        f"mesa_clc = '{programs / 'clc' / 'mesa_clc'}'\nvtn_bindgen2 = '{programs / 'spirv' / 'vtn_bindgen2'}'\n"
+    )
+
+    files, sysroots = {}, {}
+    for target in TARGETS:
+        installed, sysroots[target] = build_target(port, target, toolchain, native, modules)
+        files.update(drivers(target, installed, work))
+    # libdrm's names for AMD's GPUs, which it reads from where it was built to be installed.
+    files[f"{BUNDLE_DRIVERS}/share/libdrm/amdgpu.ids"] = work / "libdrm" / "data" / "amdgpu.ids"
+    port.stage(None, files={**files, **licenses(port, work, sysroots[NATIVE])}, links=LINKS)

@@ -26,6 +26,7 @@ gpu/lib/libgbm.so.1, gbm/          libgbm, which libEGL_mesa links, and its back
 gpu/lib/libgallium-26.3.2.so       OpenGL: radeonsi on AMD's GPUs and Zink, over ANV, on Intel's
 gpu/lib/dri/radeonsi_drv_video.so  VA-API on AMD's GPUs, the same library
 gpu/lib/libintel_virtio.so         what linux-media-driver reaches Intel's GPUs through
+gpu/lib32                          the same for 32-bit programs, but for libintel_virtio.so
 gpu/share                          the manifests that name the drivers, and libdrm's names of GPUs
 Licenses                           the notices of what is compiled in
 ```
@@ -37,12 +38,14 @@ builds it too.
 
 - **For any distribution.** A driver is loaded into a program with its environment's C library, so
   the drivers are built against an old one: the sysroot is Debian 11's development packages, which
-  [sysroot.json](sysroot.json) names with their digests, from
+  [sysroot.json](sysroot.json) names with their digests, for amd64 and i386, from
   [snapshot.debian.org](https://snapshot.debian.org). They need glibc 2.29. libstdc++, libdrm,
   zlib and zstd are linked in, since an environment may have others or none, and the window system's
   libraries (libxcb, libxshmfence, libwayland-client) are the environment's. LLVM is left out: RADV
   and radeonsi compile shaders with ACO, and there is no software renderer.
-- **With the SDK's compilers.** clang and lld build for `x86_64-linux-gnu` against the sysroot. Mesa's
+- **With the SDK's compilers.** clang and lld build for `x86_64-linux-gnu` against the sysroot, and
+  again for `i686-linux-gnu` against its own, for 32-bit games and Windows programs. Each has
+  manifests of its own, as a loader takes the first it is given that its program can load. Mesa's
   generators are Python, whose modules the recipe downloads; wayland-scanner is built for the build
   machine from the sysroot's release, and so are `mesa_clc` and `vtn_bindgen2`, which compile ANV's internal
   shaders.

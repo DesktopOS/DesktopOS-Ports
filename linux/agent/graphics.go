@@ -18,6 +18,8 @@ const (
 
 	// Where the drivers are, in the image and in an environment. They were built to be here.
 	graphicsDrivers = "/usr/lib/desktop/gpu"
+	vulkanManifests = graphicsDrivers + "/share/vulkan/icd.d/"
+	eglManifests    = graphicsDrivers + "/share/glvnd/egl_vendor.d/50_mesa."
 
 	// The dynamic loader of the C library the drivers are built against.
 	graphicsLoader = "/lib64/ld-linux-x86-64.so.2"
@@ -36,13 +38,13 @@ type capabilitiesRequest struct {
 	size, _      uint32
 }
 
-// The drivers for each kind of GPU, by the kind its capability set names: Vulkan's manifest, libva's name, and Mesa's
-// name for OpenGL's where Mesa would not choose it.
+// The drivers for each kind of GPU, by the kind its capability set names: the name of Vulkan's manifests, libva's name,
+// and Mesa's name for OpenGL's where Mesa would not choose it.
 var graphicsKinds = map[uint32]struct{ vulkan, video, openGL string }{
 	// AMD's, as virtio-gpu numbers it.
-	2: {"radeon_icd.x86_64.json", "radeonsi", ""},
+	2: {"radeon_icd.", "radeonsi", ""},
 	// Intel's xe, DesktopOS's own (DESKTOP_XE_CONTEXT_TYPE), whose OpenGL is drawn through Vulkan.
-	0x4458: {"intel_icd.x86_64.json", "iHD", "zink"},
+	0x4458: {"intel_icd.", "iHD", "zink"},
 }
 
 // openGraphicsNodes lets every user draw with the GPU, where there is one: a program's buffers are its own. Some
@@ -84,16 +86,17 @@ func graphicsKind() uint32 {
 // where the image has no drivers for the GPU.
 var graphicsVariables = sync.OnceValue(func() []string {
 	kind, known := graphicsKinds[graphicsKind()]
-	vulkan := filepath.Join(graphicsDrivers, "share/vulkan/icd.d", kind.vulkan)
-	if _, err := os.Stat(vulkan); !known || err != nil {
+	vulkan := vulkanManifests + kind.vulkan
+	if _, err := os.Stat(vulkan + "x86_64.json"); !known || err != nil {
 		return nil
 	}
+	// Each library takes a list, and passes over those of it that a program of the other kind would load.
 	variables := []string{
 		// Beside the environment's own drivers, one of which may draw on the CPU.
-		"VK_ADD_DRIVER_FILES=" + vulkan,
-		"__EGL_VENDOR_LIBRARY_FILENAMES=" + graphicsDrivers + "/share/glvnd/egl_vendor.d/50_mesa.json",
-		"GBM_BACKENDS_PATH=" + graphicsDrivers + "/lib/gbm",
-		"LIBVA_DRIVERS_PATH=" + graphicsDrivers + "/lib/dri",
+		"VK_ADD_DRIVER_FILES=" + vulkan + "x86_64.json:" + vulkan + "i686.json",
+		"__EGL_VENDOR_LIBRARY_FILENAMES=" + eglManifests + "x86_64.json:" + eglManifests + "i686.json",
+		"GBM_BACKENDS_PATH=" + graphicsDrivers + "/lib/gbm:" + graphicsDrivers + "/lib32/gbm",
+		"LIBVA_DRIVERS_PATH=" + graphicsDrivers + "/lib/dri:" + graphicsDrivers + "/lib32/dri",
 		"LIBVA_DRIVER_NAME=" + kind.video,
 	}
 	if kind.openGL != "" {
