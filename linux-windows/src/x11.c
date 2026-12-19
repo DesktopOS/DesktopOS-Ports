@@ -86,10 +86,18 @@ static void popup_configured(struct window *window) {
 	window_apply(window);
 }
 
+// Where a window is for X: toplevels are all at the origin, and popups where they opened from it.
+static struct wlr_box bounds(const struct window *window) {
+	const struct x11_window *of = window->owner;
+	return (struct wlr_box){.x = of->x->x, .y = of->x->y, .width = of->x->width, .height = of->x->height};
+}
+
 static void popup_placed(struct window *window, const struct desktop_bridge_placed *place) {
 	struct x11_window *of = window->owner;
-	if (of->x->x != place->x || of->x->y != place->y) {
-		wlr_xwayland_surface_configure(of->x, place->x, place->y, of->x->width, of->x->height);
+	struct wlr_box parent = window->parent ? bounds(window->parent) : (struct wlr_box){0};
+	int x = parent.x + place->x, y = parent.y + place->y;
+	if (of->x->x != x || of->x->y != y) {
+		wlr_xwayland_surface_configure(of->x, x, y, of->x->width, of->x->height);
 	}
 }
 
@@ -144,27 +152,81 @@ struct window *x11_by_id(uint32_t id) {
 	return NULL;
 }
 
+// How far over its menu's edge, or from it, a submenu may open.
+#define SUBMENU_EDGE 16
+
+// Whether `box` is beside `menu`, as a submenu opens.
+static bool is_beside(const struct wlr_box *box, const struct wlr_box *menu) {
+	return (box->x + SUBMENU_EDGE >= menu->x + menu->width || box->x + box->width <= menu->x + SUBMENU_EDGE) &&
+		box->x <= menu->x + menu->width + SUBMENU_EDGE && box->x + box->width + SUBMENU_EDGE >= menu->x &&
+		box->y + SUBMENU_EDGE >= menu->y && box->y <= menu->y + menu->height;
+}
+
+// The open menu that `of` is a submenu of, where its program names the window of them both: the one beside it that
+// opened last. The host shows one menu of a window at a time, and one of each of those.
+static struct window *menu_beside(struct x11_window *of, struct window *root) {
+	struct wlr_box box = bounds(of->window);
+	struct window *last = NULL;
+	struct x11_window *each;
+	wl_list_for_each(each, &windows, link) {
+		struct window *menu = each->window;
+		if (each == of || menu->kind != &popup_kind || menu->request.kind != DESKTOP_BRIDGE_POPUP ||
+				!window_is_open(menu) || window_root(menu) != root) {
+			continue;
+		}
+		struct wlr_box at = bounds(menu);
+		if (is_beside(&box, &at) && (!last || menu->id > last->id)) {
+			last = menu;
+		}
+	}
+	return last;
+}
+
 // The window an override-redirect window is over: the one it names, or the one with the keyboard.
 static struct window *under(struct x11_window *of) {
 	struct x11_window *parent = of->x->parent ? find(of->x->parent) : NULL;
-	if (parent && window_is_open(parent->window)) {
-		return parent->window;
-	}
+	struct window *found = parent && window_is_open(parent->window) ? parent->window : NULL;
 	struct window *focused = input_focused();
-	if (focused && focused->kind == &toplevel_kind) {
-		return focused;
+	if (!found && focused && focused->kind == &toplevel_kind) {
+		found = focused;
 	}
 	struct x11_window *each;
 	wl_list_for_each(each, &windows, link) {
-		if (each != of && each->window->kind == &toplevel_kind && window_is_open(each->window)) {
-			return each->window;
+		if (!found && each != of && each->window->kind == &toplevel_kind && window_is_open(each->window)) {
+			found = each->window;
 		}
 	}
-	return NULL;
+	struct window *menu = found && found->kind == &toplevel_kind ? menu_beside(of, found) : NULL;
+	return menu ? menu : found;
 }
 
+// Anchors a popup where its program put it. The host takes an anchor that is at least partly on the popup's parent, and
+// puts the popup beside it.
 static void anchor_popup(struct x11_window *of, struct desktop_bridge_anchor *anchor) {
-	*anchor = (struct desktop_bridge_anchor){.x = of->x->x, .y = of->x->y, .width = 1, .side = DESKTOP_BRIDGE_BELOW};
+	const struct window *parent = of->window->parent;
+	struct wlr_box box = bounds(of->window), on = bounds(parent);
+	int x = box.x - on.x, y = box.y - on.y;
+	bool after = x + SUBMENU_EDGE >= on.width;
+	if (parent->kind == &popup_kind && is_beside(&box, &on)) {
+		// On either side of the menu, whichever has room, and as far over its edge.
+		int over = after ? on.width - x : x + box.width;
+		*anchor = (struct desktop_bridge_anchor){.x = over, .y = y, .width = on.width > 2 * over ? on.width - 2 * over : 1,
+			.height = 1, .side = after ? DESKTOP_BRIDGE_RIGHT : DESKTOP_BRIDGE_LEFT};
+	} else if (x >= on.width || y < 0) {
+		// Right of the parent, or above it, which only an anchor beside the popup can say.
+		int end = x > 0 ? x : 0, start = end < on.width ? end : on.width - 1;
+		*anchor = (struct desktop_bridge_anchor){
+			.x = start, .y = y, .width = end - start, .height = 1, .side = DESKTOP_BRIDGE_RIGHT};
+	} else {
+		int top = y < on.height ? y : on.height - 1;
+		*anchor = (struct desktop_bridge_anchor){
+			.x = x, .y = top, .width = x < 0 ? 1 - x : 1, .height = y - top, .side = DESKTOP_BRIDGE_BELOW};
+	}
+	if (anchor->y < 0) {
+		anchor->height = 1 - anchor->y;
+	} else if (anchor->y >= on.height) {
+		anchor->y = on.height - 1;
+	}
 }
 
 static bool one_size(const struct wlr_xwayland_surface *x) {
