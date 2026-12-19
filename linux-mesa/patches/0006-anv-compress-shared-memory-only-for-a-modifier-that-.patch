@@ -1,0 +1,29 @@
+Subject: anv: compress shared memory only for a modifier that says so
+
+From Xe2, memory of a compressed type is compressed whatever is in it, and a buffer may be given such a type though it is
+exported. The linear buffer a swapchain copies its frames into for another GPU was, and whoever imported it read
+compressed blocks as pixels. Memory that is exported or imported is compressed only where it is dedicated to an image
+whose modifier says it is.
+---
+ src/intel/vulkan/anv_device.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/src/intel/vulkan/anv_device.c b/src/intel/vulkan/anv_device.c
+index 61729cc85e..bcd3ef5634 100644
+--- a/src/intel/vulkan/anv_device.c
++++ b/src/intel/vulkan/anv_device.c
+@@ -1890,7 +1890,13 @@ VkResult anv_AllocateMemory(
+       assert(!needs_compression || !INTEL_DEBUG(DEBUG_NO_CCS));
+       alloc_flags |= needs_compression ? ANV_BO_ALLOC_COMPRESSED : 0;
+    } else {
+-      alloc_flags |= (mem_type->compressed && !INTEL_DEBUG(DEBUG_NO_CCS)) ?
++      /* Only a modifier can tell whoever the memory is shared with that it is
++       * compressed, and a buffer may be given a compressed memory type.
++       */
++      const bool shared =
++         mem->vk.export_handle_types || mem->vk.import_handle_type;
++      alloc_flags |= (mem_type->compressed && !shared &&
++                      !INTEL_DEBUG(DEBUG_NO_CCS)) ?
+                       ANV_BO_ALLOC_COMPRESSED : 0;
+    }
+ 

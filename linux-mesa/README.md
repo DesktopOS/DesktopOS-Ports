@@ -65,6 +65,14 @@ builds it too.
   Another gives libgallium's symbols a version, as GNU ld does when Mesa asks for it and lld cannot.
   Without one, these libraries would call the functions of an environment's own libgallium in a
   program that has loaded it, as one that uses GLX has, and crash.
+- **One GPU, whatever its bus.** A [patch](patches) has X11's Vulkan swapchains, which Zink draws
+  OpenGL into too, compare the X server's GPU with their own by device node before PCI address.
+  Linux's virtio GPU has no PCI address, and a program that took it for another GPU would copy each
+  frame into a linear buffer.
+- **Compression in shared memory.** Xe2 and later GPUs compress what is in memory of a compressed
+  type, and ANV offers such types for buffers, including those it exports. A [patch](patches)
+  compresses memory that is exported or imported only for an image whose modifier says so, since
+  nothing else tells the program at the other end, which would read it as noise.
 - **Names.** Functions of libdrm_amdgpu that have the names of gallium's are renamed, since both are
   in one library here.
 

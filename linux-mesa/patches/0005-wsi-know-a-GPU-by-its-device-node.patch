@@ -1,0 +1,44 @@
+Subject: wsi: know a GPU by its device node
+
+X11's swapchains present straight from the images drawn only if the X server's GPU is the one drawn with, which was
+decided by their PCI addresses alone. Linux's virtio GPU is on no PCI bus and its native context gives the address the
+GPU has on the host, so every frame was copied into a linear buffer, as for another GPU. Compare the device nodes first,
+as Wayland's swapchains do.
+---
+ src/vulkan/wsi/wsi_common_drm.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/src/vulkan/wsi/wsi_common_drm.c b/src/vulkan/wsi/wsi_common_drm.c
+index dbf65b2d42..4babd7a3e3 100644
+--- a/src/vulkan/wsi/wsi_common_drm.c
++++ b/src/vulkan/wsi/wsi_common_drm.c
+@@ -42,6 +42,8 @@
+ #include <unistd.h>
+ #include <stdlib.h>
+ #include <stdio.h>
++#include <sys/stat.h>
++#include <sys/sysmacros.h>
+ #include <xf86drm.h>
+ 
+ static VkResult
+@@ -528,6 +530,20 @@ wsi_device_matches_drm_fd(VkPhysicalDevice physicalDevice, int drm_fd)
+    VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
+    const struct wsi_device *wsi = pdevice->wsi_device;
+ 
++   /* The same device node is the same device, whatever bus it is on. A virtual
++    * machine's GPU may be on none, and its native context gives the PCI address
++    * the GPU has on the host.
++    */
++   struct stat node;
++   if (fstat(drm_fd, &node) == 0 && S_ISCHR(node.st_mode)) {
++      const VkPhysicalDeviceDrmPropertiesEXT *drm = &wsi->drm_info;
++      if ((drm->hasRender && major(node.st_rdev) == drm->renderMajor &&
++           minor(node.st_rdev) == drm->renderMinor) ||
++          (drm->hasPrimary && major(node.st_rdev) == drm->primaryMajor &&
++           minor(node.st_rdev) == drm->primaryMinor))
++         return true;
++   }
++
+    drmDevicePtr fd_device;
+    int ret = drmGetDevice2(drm_fd, 0, &fd_device);
+    if (ret)
