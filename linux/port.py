@@ -69,9 +69,14 @@ MUSL = {
 AGENT = "usr/lib/desktop/agent"
 
 # Where the agent mounts the host's folders shared with Linux, at the same paths as on the host; and the links to the
-# home directory in them, as the host's namespace has it, and to the opener the agent puts there (agent/links.go).
+# home directory in them, as the host's namespace has it, to the opener the agent puts there (agent/links.go), and to
+# the time zone (agent/zone.go).
 HOST_FOLDERS = ("User", "Volumes")
-HOST_LINKS = {"Home": "User/Home", "usr/local/bin/xdg-open": "/run/desktop/links/xdg-open"}
+HOST_LINKS = {
+    "Home": "User/Home",
+    "usr/local/bin/xdg-open": "/run/desktop/links/xdg-open",
+    "etc/localtime": "/run/desktop/localtime",
+}
 
 # Files the image adds to Alpine's: resolv.conf names the agent, which answers names by asking the host.
 ADDED_FILES = {"etc/resolv.conf": b"nameserver 127.0.0.53\n"}

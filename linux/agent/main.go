@@ -41,7 +41,11 @@ var mounts = []struct {
 func prepare() {
 	for _, mount := range mounts {
 		os.MkdirAll(mount.target, 0o755)
-		err := syscall.Mount(mount.kind, mount.target, mount.kind, mount.flags, mount.options)
+		options := mount.options
+		if mount.kind == "tmpfs" {
+			options = sized(options)
+		}
+		err := syscall.Mount(mount.kind, mount.target, mount.kind, mount.flags, options)
 		// The kernel mounts /dev itself.
 		if err != nil && err != syscall.EBUSY {
 			logf("mounting %s: %v", mount.target, err)
@@ -50,9 +54,24 @@ func prepare() {
 	if err := syscall.Sethostname([]byte("linux")); err != nil {
 		logf("setting the host name: %v", err)
 	}
+	raiseLimits()
+	completeDevices()
 	openGraphicsNodes()
 	if err := bringUpLoopback(); err != nil {
 		logf("bringing up loopback: %v", err)
+	}
+}
+
+// completeDevices adds what udev adds to /dev on other systems: the links to a process's own descriptors, which shells
+// and scripts open by name, and every user's right to mount FUSE file systems, whose driver checks what each may do.
+func completeDevices() {
+	for name, target := range map[string]string{"fd": "", "stdin": "/0", "stdout": "/1", "stderr": "/2"} {
+		if err := os.Symlink("/proc/self/fd"+target, "/dev/"+name); err != nil && !os.IsExist(err) {
+			logf("linking /dev/%s: %v", name, err)
+		}
+	}
+	if err := os.Chmod("/dev/fuse", 0o666); err != nil {
+		logf("opening /dev/fuse to every user: %v", err)
 	}
 }
 
@@ -137,10 +156,10 @@ func send(kind uint32, payload []byte) error {
 
 // control tells the worker the agent is ready, and connects again whenever the connection ends, as it does when the
 // guest is saved and resumed (saving.go). It mounts the disk and the shared folders when the worker says Prepare,
-// takes the time from it whenever it is sent, and what Linux may reach and the user's name, readies Linux to be
-// saved, reclaims memory and lists processes when asked, makes the changes on the host it sends, and carries the
-// questions names.go asks, the ports listening.go finds, whether docker.go finds containers running and when
-// memory.go finds Linux short of memory.
+// takes the time and the time zone from it whenever they are sent, and what Linux may reach and the user's name,
+// readies Linux to be saved, reclaims memory and lists processes when asked, makes the changes on the host it sends,
+// and carries the questions names.go asks, the ports listening.go finds, whether docker.go finds containers running
+// and when memory.go finds Linux short of memory.
 func control() {
 	replays := startReplaying(send)
 	connectLookups(send)
@@ -201,6 +220,11 @@ func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64
 			}
 			if err := syscall.Settimeofday(&now); err != nil {
 				logf("setting the time: %v", err)
+			}
+		case messageZone:
+			name, rules := body.text(), body.text()
+			if !body.failed {
+				setZone(name, []byte(rules))
 			}
 		case messageRandom:
 			addRandomness(received.payload)
@@ -269,6 +293,7 @@ func main() {
 		}
 	}
 	if os.Getpid() == 1 {
+		raiseOpenFiles()
 		prepare()
 	}
 	reap()

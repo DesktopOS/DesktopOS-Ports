@@ -358,12 +358,17 @@ func (e *environment) prepare(user account) error {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
-			if err := syscall.Mount(mount.source, target, mount.kind, mount.flags, mount.options); err != nil {
+			options := mount.options
+			if mount.kind == "tmpfs" {
+				options = sized(options)
+			}
+			if err := syscall.Mount(mount.source, target, mount.kind, mount.flags, options); err != nil {
 				return fmt.Errorf("mounting %s: %w", mount.target, err)
 			}
 		}
 		e.graphics = e.mountGraphics()
 		linkOpener(root)
+		e.takeZone()
 		if err := e.makeUser(user); err != nil {
 			return err
 		}
