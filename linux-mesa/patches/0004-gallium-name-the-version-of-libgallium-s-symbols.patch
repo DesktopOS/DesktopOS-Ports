@@ -1,0 +1,34 @@
+Subject: gallium: name the version of libgallium's symbols
+
+Another Mesa in the process has symbols of the same names. Where it is in the global scope, as a distribution's is once
+GLX is used, libEGL_mesa and the GBM backend would call its functions with this build's structures. GNU ld keeps the two
+apart with --default-symver, which gives each symbol a version named for its library. lld has no such option and Meson
+leaves it out, so the version script names the same version.
+---
+ src/gallium/meson.build            | 2 ++
+ src/gallium/targets/dri/dri.sym.in | 2 +-
+ 2 files changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/src/gallium/meson.build b/src/gallium/meson.build
+index 25e951151d..90d1d1330d 100644
+--- a/src/gallium/meson.build
++++ b/src/gallium/meson.build
+@@ -3,6 +3,8 @@
+ # SPDX-License-Identifier: MIT
+ 
+ sym_config = configuration_data()
++# What --default-symver would name it, which lld does not have.
++sym_config.set('libgallium_version', 'libgallium-@0@.so'.format(meson.project_version()))
+ 
+ foreach d : [[with_gallium_r300 or with_gallium_radeonsi or with_gallium_r600, 'radeon_drm_winsys_create'],
+              [with_gallium_radeonsi, 'amdgpu_winsys_create'],
+diff --git a/src/gallium/targets/dri/dri.sym.in b/src/gallium/targets/dri/dri.sym.in
+index f2ea9f564f..e1588d590f 100644
+--- a/src/gallium/targets/dri/dri.sym.in
++++ b/src/gallium/targets/dri/dri.sym.in
+@@ -1,4 +1,4 @@
+-{
++@libgallium_version@ {
+ 	global:
+                 # shared-glapi exported from libgallium:
+                 _mesa_glapi_get_dispatch_table_size;

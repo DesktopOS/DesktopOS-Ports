@@ -59,13 +59,16 @@ builds it too.
 - **Beside an environment's own Mesa.** A [patch](patches) leaves the Vulkan drivers without a
   soname. An environment's manifests name its own drivers without a path, and with the same soname
   the C library would take these for them and list the GPU twice.
+  Another gives libgallium's symbols a version, as GNU ld does when Mesa asks for it and lld cannot.
+  Without one, these libraries would call the functions of an environment's own libgallium in a
+  program that has loaded it, as one that uses GLX has, and crash.
 - **Names.** Functions of libdrm_amdgpu that have the names of gallium's are renamed, since both are
   in one library here.
 
 ## What doesn't work
 
-- GLX: OpenGL in an X11 program goes through EGL, or is drawn on the processor. libglvnd finds GLX's
-  vendor library by a name the X server gives.
+- GLX, whose vendor library libglvnd finds by a name the X server gives: it is the environment's own
+  Mesa's. On Intel's GPUs, Debian 13's draws with Zink over the Vulkan driver here.
 - A program in an environment with musl, or whose glibc is older than 2.29, cannot load the drivers.
 - `GBM_BACKENDS_PATH` is read by the libgbm of Mesa 21.3 and later, and `VK_ADD_DRIVER_FILES` by
   Vulkan's loader since 1.3.207, so in Debian 11 neither finds these drivers.
