@@ -21,7 +21,7 @@ const (
 	filesPort   = 1026
 	dockerPort  = 1027
 
-	protocolVersion = 15
+	protocolVersion = 16
 
 	// The most bytes a message carries: a message with its header fits in 64 KB.
 	mostPayload = 64<<10 - 8
@@ -109,6 +109,8 @@ const (
 	startInstall  = 2
 	// The arguments are an application's ID and the files and URLs it opens, and the command is its own.
 	startApplication = 4
+	// The environment is readied and nothing is run, the person asked as for a command.
+	startPrepare = 8
 )
 
 // Exit's kinds.

@@ -69,7 +69,7 @@ var environments = struct {
 // it as.
 func findEnvironment(name string) (*environment, string, error) {
 	shown := name
-	if name == "" {
+	if name == "" || name == defaultEnvironment {
 		name, shown = defaultEnvironment, defaultEnvironmentName
 	}
 	parsed, err := parseReference(name)

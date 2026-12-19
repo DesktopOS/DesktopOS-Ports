@@ -28,8 +28,9 @@ const (
 	// The most a manifest or an image's configuration may be.
 	mostManifest = 4 << 20
 
-	// How long a registry has to start answering.
+	// How long a registry has to start answering, and a connection to one stays open with nothing asked on it.
 	registryTimeout = 30 * time.Second
+	registryIdle    = 5 * time.Second
 )
 
 var (
@@ -179,6 +180,8 @@ func newRegistry(ctx context.Context, r reference) *registry {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
 	transport.ResponseHeaderTimeout = registryTimeout
+	// A connection left open between requests keeps an idle guest from being saved.
+	transport.IdleConnTimeout = registryIdle
 	return &registry{context: ctx, reference: r, client: &http.Client{Transport: transport}}
 }
 

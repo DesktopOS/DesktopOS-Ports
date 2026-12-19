@@ -147,7 +147,7 @@ func serve(connection *os.File) {
 		}
 		inside = found
 	}
-	if flags&startInstall != 0 && len(arguments) == 0 {
+	if flags&(startInstall|startPrepare) != 0 && len(arguments) == 0 {
 		s.exit(0)
 		return
 	}
