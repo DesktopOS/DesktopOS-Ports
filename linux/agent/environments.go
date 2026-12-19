@@ -333,6 +333,7 @@ var environmentMounts = []struct {
 	{"/dev", "/dev", "", "", syscall.MS_BIND | syscall.MS_REC},
 	{"/tmp", "tmpfs", "tmpfs", "mode=1777", syscall.MS_NOSUID | syscall.MS_NODEV},
 	{"/run", "tmpfs", "tmpfs", "mode=0755", syscall.MS_NOSUID | syscall.MS_NODEV},
+	{deviceRecords, deviceRecords, "", "", syscall.MS_BIND},
 	{runtimeDirectory, runtimeDirectory, "", "", syscall.MS_BIND},
 	{displaysDirectory, displaysDirectory, "", "", syscall.MS_BIND},
 	{linksDirectory, linksDirectory, "", "", syscall.MS_BIND | syscall.MS_REC},

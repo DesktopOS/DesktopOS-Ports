@@ -12,16 +12,17 @@ import (
 const (
 	// The host port the agent tells the worker it is ready on, the guest port it takes commands on, the host port it
 	// relays each connection elsewhere to, the guest port the worker passes each connection to a server in Linux
-	// to, the guest port it serves the user's files to the host on, and the guest port the worker passes each
-	// connection to Docker's socket to.
-	controlPort = 1024
-	commandPort = 1024
-	relayPort   = 1025
-	forwardPort = 1025
-	filesPort   = 1026
-	dockerPort  = 1027
+	// to, the guest port it serves the user's files to the host on, the guest port the worker passes each
+	// connection to Docker's socket to, and the guest port it gives each game controller on.
+	controlPort    = 1024
+	commandPort    = 1024
+	relayPort      = 1025
+	forwardPort    = 1025
+	filesPort      = 1026
+	dockerPort     = 1027
+	controllerPort = 1028
 
-	protocolVersion = 16
+	protocolVersion = 17
 
 	// The most bytes a message carries: a message with its header fits in 64 KB.
 	mostPayload = 64<<10 - 8
@@ -81,6 +82,12 @@ const (
 	messageOpenLink        = 50
 	messageLinkOpened      = 51
 	messageZone            = 52
+	messageController      = 53
+	messageControllerInput = 54
+	messageControllerUse   = 55
+	messageGetReport       = 56
+	messageSetReport       = 57
+	messageReport          = 58
 )
 
 // Resolved's and ResolvedAddress's statuses.
@@ -111,6 +118,12 @@ const (
 	startApplication = 4
 	// The environment is readied and nothing is run, the person asked as for a command.
 	startPrepare = 8
+)
+
+// SetReport's kinds of report.
+const (
+	outputReport  = 1
+	featureReport = 2
 )
 
 // Exit's kinds.

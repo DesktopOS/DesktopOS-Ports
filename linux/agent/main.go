@@ -57,6 +57,7 @@ func prepare() {
 	raiseLimits()
 	completeDevices()
 	openGraphicsNodes()
+	followDevices()
 	if err := bringUpLoopback(); err != nil {
 		logf("bringing up loopback: %v", err)
 	}
@@ -198,6 +199,7 @@ func control() {
 		link.connection = nil
 		link.Unlock()
 		connection.Close()
+		unplugControllers()
 		logf("the worker's connection ended: %v", err)
 	}
 }
@@ -332,6 +334,11 @@ func main() {
 		logf("listening for connections to Docker: %v", err)
 	} else {
 		go serveDocker(docker)
+	}
+	if controllers, err := vsockListen(controllerPort); err != nil {
+		logf("listening for game controllers: %v", err)
+	} else {
+		go serveControllers(controllers)
 	}
 	go control()
 

@@ -55,9 +55,11 @@ needs, and without `--mode` in the production build's.
   network namespace the agent's socket lookup program is attached to, the parts of nftables that
   queue and reject the connections the agent holds, what Docker's containers
   need (the other namespaces, the control groups Docker limits them with, seccomp, the overlay file
-  system and a bridge of virtual Ethernet pairs), DRM's virtio-gpu driver, virtio's sound card, and
-  nothing else, with no
-  modules and no initial RAM disk. A build stops when the configuration lacks an option the fragment
+  system and a bridge of virtual Ethernet pairs), DRM's virtio-gpu driver, virtio's sound card, HID
+  devices that programs make, with the drivers for game controllers, and on x86_64 what
+  [games](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#games) need (32-bit
+  programs, `ntsync` and syscall user dispatch), and nothing else, with no modules and no initial
+  RAM disk. A build stops when the configuration lacks an option the fragment
   turns on, as when it depends on one left off. The bundle's `Kernel` is `vmlinux` without its
   symbols on x86_64, and `Image` on aarch64.
 - **Programs for the build machine**, which the kernel's build runs, are compiled by its own
@@ -104,6 +106,12 @@ needs, and without `--mode` in the production build's.
   every environment has mounted, and starts what serves each when a program connects to it: the
   window bridge, the message bus or the sound server, as the user, in the root
   linux-windows builds ([windows.go](agent/windows.go)).
+  It makes a HID device of each of the host's game controllers with `/dev/uhid`, and passes what Linux
+  asks of it and sends it to the host ([controllers.go](agent/controllers.go),
+  [game controllers](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#game-controllers)).
+  In udev's place, it opens each input device to every user, writes what it is to `/run/udev`, which
+  every environment has mounted, and tells libudev's listeners of it
+  ([devices.go](agent/devices.go)).
   It finds the environments' desktop entries and their icons, which resvg draws where they are
   SVG, tells the worker of them and starts those the host opens
   ([applications.go](agent/applications.go), [icons.go](agent/icons.go),
