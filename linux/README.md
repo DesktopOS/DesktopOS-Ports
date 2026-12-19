@@ -83,8 +83,9 @@ needs, and without `--mode` in the production build's.
   ([listening.go](agent/listening.go)). It pulls the images commands run in
   ([environments](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#environments))
   from their registries with Go's HTTP client and Alpine's certificates ([registry.go](agent/registry.go)),
-  unpacks their layers on the disk ([unpack.go](agent/unpack.go)), and sets them up and runs
-  commands in them chrooted ([environments.go](agent/environments.go)). It mounts the shared folders
+  unpacks their layers on the disk ([unpack.go](agent/unpack.go)), sets them up
+  ([environments.go](agent/environments.go)), and runs commands in a mount namespace of each, whose
+  root it is ([namespaces.go](agent/namespaces.go)). It mounts the shared folders
   with `dax=inode`, so Linux maps the files the worker marks
   ([mapped files](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#mapped-files)).
   One thread of its own makes again in Linux the changes the host makes in the shared folders, so

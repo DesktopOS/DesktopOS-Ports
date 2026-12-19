@@ -287,9 +287,6 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		Setsid:     true,
 		Credential: &syscall.Credential{Uid: userID, Gid: userID, Groups: []uint32{userID}},
 	}}
-	if inside != nil {
-		attributes.Sys.Chroot = root
-	}
 	terminal := s.terminal
 	var input io.WriteCloser
 	var outputs []*os.File
@@ -320,9 +317,7 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		mine = []*os.File{ends[0][0], ends[1][1], ends[2][1]}
 	}
 
-	pid, ended, err := children.start(func() (int, error) {
-		return syscall.ForkExec(program, arguments, attributes)
-	})
+	pid, ended, err := inside.start(program, arguments, attributes)
 	for _, file := range mine {
 		file.Close()
 	}

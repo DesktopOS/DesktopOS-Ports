@@ -571,17 +571,14 @@ func (s *session) openApplication(user account, id string, opened []string) {
 		s.fail("making a pipe: %v", err)
 		return
 	}
-	_, ended, err := children.start(func() (int, error) {
-		return syscall.ForkExec(program, arguments, &syscall.ProcAttr{
-			Dir:   startIn(root, entry.directory, user),
-			Env:   environment,
-			Files: []uintptr{devNull().Fd(), devNull().Fd(), writing.Fd()},
-			Sys: &syscall.SysProcAttr{
-				Setsid:     true,
-				Chroot:     root,
-				Credential: &syscall.Credential{Uid: userID, Gid: userID, Groups: []uint32{userID}},
-			},
-		})
+	_, ended, err := inside.start(program, arguments, &syscall.ProcAttr{
+		Dir:   startIn(root, entry.directory, user),
+		Env:   environment,
+		Files: []uintptr{devNull().Fd(), devNull().Fd(), writing.Fd()},
+		Sys: &syscall.SysProcAttr{
+			Setsid:     true,
+			Credential: &syscall.Credential{Uid: userID, Gid: userID, Groups: []uint32{userID}},
+		},
 	})
 	writing.Close()
 	if err != nil {

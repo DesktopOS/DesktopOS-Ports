@@ -3,9 +3,9 @@ package main
 // Environments: other distributions' userlands, which commands run in instead of the image's own. Each is an image
 // pulled from a registry (registry.go) and unpacked (unpack.go) on the disk, at environmentsRoot/<key>/root, with
 // what the image says commands run with in installedFile beside it. That file is written last, so an environment
-// without it was not finished, and is cleared before it is installed again. Commands run chrooted in the
-// environment, as the user, with /proc, /sys, /dev, /tmp, /run, /home, /User and /Volumes mounted in it the first
-// time it is used after the guest starts.
+// without it was not finished, and is cleared before it is installed again. Commands run with the environment as
+// their root (namespaces.go), as the user, with /proc, /sys, /dev, /tmp, /run, /home, /User and /Volumes mounted in
+// it the first time it is used after the guest starts.
 
 import (
 	"bufio"
@@ -56,6 +56,8 @@ type environment struct {
 	prepared bool
 	graphics bool
 	shell    string
+	// Its mount namespace, while it is prepared.
+	namespace int
 }
 
 var environments = struct {
@@ -362,7 +364,10 @@ func (e *environment) prepare(user account) error {
 		}
 		e.graphics = e.mountGraphics()
 		linkOpener(root)
-		return e.makeUser(user)
+		if err := e.makeUser(user); err != nil {
+			return err
+		}
+		return e.separate()
 	}()
 	if err != nil {
 		if unmounted := unmountBeneath(root); unmounted != nil {
@@ -503,7 +508,7 @@ func (e *environment) installSudo(ctx context.Context) error {
 		}
 		for _, command := range install.commands {
 			program := filepath.Join(filepath.Dir(install.program), command[0])
-			if err := runInside(ctx, root, program, command); err != nil {
+			if err := e.runAsRoot(ctx, program, command); err != nil {
 				return err
 			}
 		}
@@ -512,8 +517,8 @@ func (e *environment) installSudo(ctx context.Context) error {
 	return errors.New("no package manager it knows")
 }
 
-// runInside runs a program as root in an environment, with no input, and fails with what it wrote if it fails.
-func runInside(ctx context.Context, root, program string, arguments []string) error {
+// runAsRoot runs a program as root in the environment, with no input, and fails with what it wrote if it fails.
+func (e *environment) runAsRoot(ctx context.Context, program string, arguments []string) error {
 	reading, writing, err := os.Pipe()
 	if err != nil {
 		return err
@@ -530,11 +535,9 @@ func runInside(ctx context.Context, root, program string, arguments []string) er
 		Env: []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "HOME=/root",
 			"LANG=C.UTF-8", "DEBIAN_FRONTEND=noninteractive"},
 		Files: []uintptr{null.Fd(), writing.Fd(), writing.Fd()},
-		Sys:   &syscall.SysProcAttr{Setsid: true, Chroot: root},
+		Sys:   &syscall.SysProcAttr{Setsid: true},
 	}
-	pid, ended, err := children.start(func() (int, error) {
-		return syscall.ForkExec(program, arguments, attributes)
-	})
+	pid, ended, err := e.start(program, arguments, attributes)
 	writing.Close()
 	if err != nil {
 		return err
@@ -566,6 +569,7 @@ func runInside(ctx context.Context, root, program string, arguments []string) er
 func (e *environment) clear() error {
 	e.prepared = false
 	e.image = nil
+	e.unseparate()
 	if _, err := os.Lstat(e.directory); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
