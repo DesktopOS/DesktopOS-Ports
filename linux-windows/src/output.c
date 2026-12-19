@@ -227,7 +227,9 @@ static bool commit_attached(struct window *window, struct attached *attached, co
 	pending->commit.buffer = attached->id;
 	memcpy(pending->rectangles, rectangles, commit->rectangles * sizeof(rectangles[0]));
 	window->pending = pending;
-	if (!attached->held) {
+	// Until the host has replaced it, or says this commit is not shown.
+	bool was_held = attached->held;
+	if (!was_held) {
 		attached->held = true;
 		wlr_buffer_lock(attached->buffer);
 	}
@@ -241,6 +243,9 @@ static bool commit_attached(struct window *window, struct attached *attached, co
 			pending->waits_timeline = true;
 		} else {
 			pending_finish(window);
+			if (!was_held) {
+				attached_release(attached);
+			}
 			return false;
 		}
 		return true;

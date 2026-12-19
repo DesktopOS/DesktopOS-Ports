@@ -51,6 +51,10 @@ static struct {
 	struct wl_listener commit, destroy;
 } cursor;
 
+// Runs out once the cursor has been shown for a frame, which a program waits for before it gives the next picture.
+#define CURSOR_MILLISECONDS 16
+static struct wl_event_source *cursor_shown;
+
 uint32_t now_milliseconds(void) {
 	struct timespec now;
 	clock_gettime(CLOCK_MONOTONIC, &now);
@@ -458,6 +462,16 @@ static void cursor_commit(struct wl_listener *listener, void *data) {
 	cursor.hotspot_x -= cursor.surface->current.dx;
 	cursor.hotspot_y -= cursor.surface->current.dy;
 	send_cursor();
+	wl_event_source_timer_update(cursor_shown, CURSOR_MILLISECONDS);
+}
+
+static int cursor_was_shown(void *data) {
+	if (cursor.surface) {
+		struct timespec now;
+		clock_gettime(CLOCK_MONOTONIC, &now);
+		wlr_surface_send_frame_done(cursor.surface, &now);
+	}
+	return 0;
 }
 
 static void cursor_forget(void) {
@@ -490,6 +504,7 @@ static void set_cursor(struct wl_listener *listener, void *data) {
 		wl_signal_add(&cursor.surface->events.commit, &cursor.commit);
 		cursor.destroy.notify = cursor_destroyed;
 		wl_signal_add(&cursor.surface->events.destroy, &cursor.destroy);
+		wl_event_source_timer_update(cursor_shown, CURSOR_MILLISECONDS);
 	}
 	send_cursor();
 }
@@ -588,6 +603,7 @@ void input_start(void) {
 							  on_constraint = {.notify = new_constraint}, on_shortcuts = {.notify = new_shortcuts};
 
 	unfocused = wl_event_loop_add_timer(bridge.loop, refresh_unfocused, NULL);
+	cursor_shown = wl_event_loop_add_timer(bridge.loop, cursor_was_shown, NULL);
 	bridge.seat = wlr_seat_create(bridge.display, "seat0");
 	wlr_seat_set_capabilities(bridge.seat, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
 
