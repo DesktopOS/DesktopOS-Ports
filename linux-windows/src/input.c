@@ -14,10 +14,19 @@
 #include <wlr/types/wlr_relative_pointer_v1.h>
 #include <xkbcommon/xkbcommon.h>
 
-// How far fingers that scroll as far as a wheel's detent move what a program shows, as in the host's own programs.
-#define DETENT_DISTANCE 40.0
-// What a detent is in the units a wheel's scrolling is sent in.
+// What a wheel's detent is in Wayland's units.
 #define DETENT_AXIS 15.0
+// What fingers that scroll as far as a detent are. Wayland calls the units pixels, but programs scale them, each by its
+// own factor: 12 in Chromium, 2.5 in GTK 4, and a tenth of a wheel's click in X11 and GTK 3. The host's own programs move
+// 40 pixels, and this has Chromium move 60 and GTK 4 move 12.
+#define DETENT_FINGERS 5.0
+
+// Programs coast on from a scroll that stops while it is moving, and the host has coasted already. They take one whose
+// last movement was this long ago to have been still: Chromium after 200 ms, and GTK after 150.
+#define STILL_MILLISECONDS 250
+static struct wl_event_source *still;
+// The program that has yet to be told that the fingers stopped.
+static struct wlr_seat_client *scrolled;
 
 // The largest cursor the host takes, in bytes.
 #define MOST_CURSOR (48 << 10)
@@ -236,7 +245,38 @@ static void point(struct window *window, double x, double y) {
 	wlr_seat_pointer_notify_motion(bridge.seat, now_milliseconds(), surface_x, surface_y);
 }
 
+// Tells the program that was scrolled that the fingers stopped, if it still has the pointer.
+static void stop_scroll(void) {
+	if (scrolled && scrolled == bridge.seat->pointer_state.focused_client) {
+		static const enum wl_pointer_axis axes[] = {WL_POINTER_AXIS_VERTICAL_SCROLL, WL_POINTER_AXIS_HORIZONTAL_SCROLL};
+		for (int i = 0; i < 2; ++i) {
+			wlr_seat_pointer_notify_axis(bridge.seat, now_milliseconds(), axes[i], 0, 0, WL_POINTER_AXIS_SOURCE_FINGER,
+				WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
+		}
+		wlr_seat_pointer_notify_frame(bridge.seat);
+	}
+	scrolled = NULL;
+	wl_event_source_timer_update(still, 0);
+}
+
+static int has_been_still(void *data) {
+	stop_scroll();
+	return 0;
+}
+
 static void scroll(const struct desktop_bridge_input *input) {
+	if (input->code == DESKTOP_BRIDGE_SCROLL_ENDED) {
+		wl_event_source_timer_update(still, scrolled ? STILL_MILLISECONDS : 0);
+		return;
+	}
+	bool wheel = input->code == DESKTOP_BRIDGE_WHEEL;
+	if (wheel) {
+		stop_scroll();
+	} else {
+		// Fingers that are back before the program was told they stopped go on with the same scroll.
+		scrolled = bridge.seat->pointer_state.focused_client;
+		wl_event_source_timer_update(still, 0);
+	}
 	const struct {
 		enum wl_pointer_axis axis;
 		int32_t amount;
@@ -245,18 +285,15 @@ static void scroll(const struct desktop_bridge_input *input) {
 		{WL_POINTER_AXIS_VERTICAL_SCROLL, -input->y},
 		{WL_POINTER_AXIS_HORIZONTAL_SCROLL, input->x},
 	};
-	bool wheel = input->code == DESKTOP_BRIDGE_WHEEL;
 	for (int i = 0; i < 2; ++i) {
-		if (input->code == DESKTOP_BRIDGE_SCROLL_ENDED) {
-			wlr_seat_pointer_notify_axis(bridge.seat, now_milliseconds(), axes[i].axis, 0, 0,
-				WL_POINTER_AXIS_SOURCE_FINGER, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
-		} else if (axes[i].amount) {
+		if (axes[i].amount) {
 			wlr_seat_pointer_notify_axis(bridge.seat, now_milliseconds(), axes[i].axis,
-				axes[i].amount / 120.0 * (wheel ? DETENT_AXIS : DETENT_DISTANCE), wheel ? axes[i].amount : 0,
+				axes[i].amount / 120.0 * (wheel ? DETENT_AXIS : DETENT_FINGERS), wheel ? axes[i].amount : 0,
 				wheel ? WL_POINTER_AXIS_SOURCE_WHEEL : WL_POINTER_AXIS_SOURCE_FINGER,
 				WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL);
 		}
 	}
+	wlr_seat_pointer_notify_frame(bridge.seat);
 }
 
 static void set_caps_lock(bool on) {
@@ -360,7 +397,6 @@ void input_handle(const struct desktop_bridge_input *input) {
 		break;
 	case DESKTOP_BRIDGE_SCROLL:
 		scroll(input);
-		wlr_seat_pointer_notify_frame(bridge.seat);
 		break;
 	case DESKTOP_BRIDGE_RELATIVE: {
 		struct timespec now;
@@ -604,6 +640,7 @@ void input_start(void) {
 
 	unfocused = wl_event_loop_add_timer(bridge.loop, refresh_unfocused, NULL);
 	cursor_shown = wl_event_loop_add_timer(bridge.loop, cursor_was_shown, NULL);
+	still = wl_event_loop_add_timer(bridge.loop, has_been_still, NULL);
 	bridge.seat = wlr_seat_create(bridge.display, "seat0");
 	wlr_seat_set_capabilities(bridge.seat, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
 
