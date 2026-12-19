@@ -45,6 +45,8 @@ PROGRAMS = (
     "wireplumber",
     "resvg",
     "base-files",
+    # What Xwayland tells programs of OpenGL where there is no GPU.
+    "libgl1-mesa-dri",
 )
 
 # The libraries the GPU's drivers load, which linux-mesa builds, and Vulkan's loader, which OpenGL on Intel's GPUs
@@ -79,7 +81,6 @@ UNWANTED = {
     "libegl-mesa0",
     "libffado2",
     "libfftw3-single3",
-    "libgl1-mesa-dri",
     "libglx-mesa0",
     "libgomp1",
     "libhwasan0",

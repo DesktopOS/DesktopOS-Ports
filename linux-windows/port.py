@@ -61,6 +61,9 @@ OPENED = (
     "LIBRARIES/libGL.so.1",
     "LIBRARIES/libGLESv2.so.2",
     "LIBRARIES/libgcc_s.so.1",
+    # Without a GPU, Xwayland has the kinds of picture OpenGL draws from this, and without it no GLX, which Steam and
+    # games do not start without. Programs draw with their own.
+    "LIBRARIES/dri/swrast_dri.so",
     *(
         f"LIBRARIES/pipewire-0.3/libpipewire-module-{name}.so"
         for name in (

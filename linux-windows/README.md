@@ -55,7 +55,8 @@ answer is the output's next frame.
 A frame is the GPU memory it was drawn in, where the host takes that, and otherwise pixels. The
 bridge connects to the host before it chooses a renderer: GLES 2 on the GPU, through the drivers in
 `/usr/lib/desktop/gpu`, or pixman. Vulkan's loader is in the root because OpenGL on Intel's GPUs is
-drawn through it.
+drawn through it. Without a GPU, Xwayland offers GLX by Debian's `swrast_dri.so`. X11's programs need
+GLX to draw with OpenGL, which each then does with its own library.
 
 | File | What it does |
 | --- | --- |

@@ -196,6 +196,10 @@
       "path": "pool/main/libg/libglvnd/libgl1_1.7.0-1+b2_amd64.deb",
       "sha256": "87fa2f6e5abaed4ed385fac879c8dd735af719ee2300222d901793c66e041678"
     },
+    "libgl1-mesa-dri": {
+      "path": "pool/main/m/mesa/libgl1-mesa-dri_25.0.7-2+deb13u1_amd64.deb",
+      "sha256": "722fad9944bdfd29eb6421576331a2697f83bc4b3551d693edb7aefdde6bb198"
+    },
     "libgles-dev": {
       "path": "pool/main/libg/libglvnd/libgles-dev_1.7.0-1+b2_amd64.deb",
       "sha256": "87af52464cb40d54e78ecf2046db019bf1ab19a8bed7511ab282be623d1216de"
@@ -817,6 +821,10 @@
     "libgl1": {
       "path": "pool/main/libg/libglvnd/libgl1_1.7.0-1+b2_arm64.deb",
       "sha256": "7943f99962aa3316515760bf44e66f0c15a3c813ad750b784b43e319fa2e6003"
+    },
+    "libgl1-mesa-dri": {
+      "path": "pool/main/m/mesa/libgl1-mesa-dri_25.0.7-2+deb13u1_arm64.deb",
+      "sha256": "628245ff9d8e4f11edb66c0854915018402853e0eb588343d472111f6c4fb582"
     },
     "libgles-dev": {
       "path": "pool/main/libg/libglvnd/libgles-dev_1.7.0-1+b2_arm64.deb",
