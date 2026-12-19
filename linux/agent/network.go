@@ -1,9 +1,9 @@
 package main
 
-// Connections Linux makes elsewhere, which the worker makes on the host. Linux has no network interface: steer.go
-// gives the agent what programs send to addresses other than loopback's, and the agent relays each TCP connection,
-// and each exchange of UDP datagrams between two endpoints, on a vsock connection of its own to the worker, which
-// is told where it was for and answers whether the host could make it. See DesktopOS's services/vms/agent.md.
+// Connections Linux makes elsewhere, which the worker makes on the host. Nothing leaves by a network interface:
+// steer.go gives the agent what programs send to addresses other than Linux's own, and the agent relays each TCP
+// connection, and each exchange of UDP datagrams between two endpoints, on a vsock connection of its own to the worker,
+// which is told where it was for and answers whether the host could make it. See DesktopOS's services/vms/agent.md.
 
 import (
 	"encoding/binary"
@@ -94,6 +94,9 @@ var relayConnections = sync.OnceFunc(func() {
 	}
 	if err := holdConnections(); err != nil {
 		logf("holding connections until the host has made them: %v", err)
+	}
+	if err := addInterface(); err != nil {
+		logf("adding the network interface: %v", err)
 	}
 })
 

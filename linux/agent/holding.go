@@ -103,7 +103,7 @@ func takeHeld(connection ends) *os.File {
 	return found.host
 }
 
-// holdConnections holds each connection for an address other than loopback's from now on.
+// holdConnections holds each connection for an address other than loopback's and the interface's from now on.
 func holdConnections() error {
 	socket, err := syscall.Socket(syscall.AF_NETLINK, syscall.SOCK_RAW|syscall.SOCK_CLOEXEC, netlinkNetfilter)
 	if err != nil {
@@ -396,7 +396,9 @@ func reject(how uint32, code byte) []byte {
 //			meta mark <markUnreachable> reject with icmpx host-unreachable
 //			meta mark <markProhibited> reject with icmpx admin-prohibited
 //			ip daddr 127.0.0.0/8 return
+//			ip daddr <interfaceIPv4> return
 //			ip6 daddr ::1 return
+//			ip6 daddr <interfaceIPv6> return
 //			queue to 0
 //		}
 //	}
@@ -418,8 +420,12 @@ func addHoldingRules() error {
 		{opening, marked(markProhibited, reject(nftRejectUnreachable, nftProhibited))},
 		{opening, [][]byte{loadMeta(nftMetaFamily), equals(familyIPv4),
 			loadPayload(nftNetworkHeader, 16, 1), equals(127), nftVerdict(nftReturn, "")}},
+		{opening, [][]byte{loadMeta(nftMetaFamily), equals(familyIPv4),
+			loadPayload(nftNetworkHeader, 16, 4), equals(interfaceIPv4.AsSlice()...), nftVerdict(nftReturn, "")}},
 		{opening, [][]byte{loadMeta(nftMetaFamily), equals(familyIPv6),
 			loadPayload(nftNetworkHeader, 24, 16), equals(loopback[:]...), nftVerdict(nftReturn, "")}},
+		{opening, [][]byte{loadMeta(nftMetaFamily), equals(familyIPv6),
+			loadPayload(nftNetworkHeader, 24, 16), equals(interfaceIPv6.AsSlice()...), nftVerdict(nftReturn, "")}},
 		{opening, [][]byte{expression("queue",
 			attribute(1, binary.BigEndian.AppendUint16(nil, holdingQueue)))}},
 	}

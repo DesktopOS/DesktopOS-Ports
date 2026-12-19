@@ -1,15 +1,16 @@
 package main
 
 // How connections and datagrams for other addresses reach the agent. Every address is Linux's own, by a local
-// route covering each family, so what a program sends anywhere arrives back on loopback. A BPF
-// program in the kernel's socket lookup (sk_lookup) then gives what is for an address other than loopback's to one of
-// the agent's sockets, from a socket map holding the four: TCP and UDP for IPv4 and IPv6. A connection the agent
-// accepts has the address it was for as its local address, and a datagram carries its own.
+// route covering each family, so what a program sends anywhere arrives back on loopback. A BPF program in the
+// kernel's socket lookup (sk_lookup) then gives what is for an address other than loopback's and the interface's
+// (interface.go) to one of the agent's sockets, from a socket map holding the four: TCP and UDP for IPv4 and IPv6. A
+// connection the agent accepts has the address it was for as its local address, and a datagram carries its own.
 
 import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"net/netip"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -107,7 +108,7 @@ func (a *assembler) bytes() []byte {
 }
 
 // lookupProgram chooses the agent's socket for the family and protocol of anything for an address other than
-// 127.0.0.0/8 and ::1, from the socket map `socketMap`.
+// 127.0.0.0/8, ::1 and the interface's, from the socket map `socketMap`.
 func lookupProgram(socketMap int) []byte {
 	a := &assembler{labels: map[string]int{}, fixups: map[int]string{}}
 	a.emit(codeMove, r6, r1, 0, 0)
@@ -117,20 +118,23 @@ func lookupProgram(socketMap int) []byte {
 	a.jump(codeJumpEqual, r2, syscall.AF_INET, "ipv4")
 	a.jump(codeJumpNotEqual, r2, syscall.AF_INET6, "pass")
 
-	// IPv6: anything but ::1, whose last word is 1 in network order.
-	for word := int16(0); word < 3; word++ {
-		a.emit(codeLoadWord, r4, r6, lookupLocalIPv6+4*word, 0)
-		a.jump(codeJumpNotEqual, r4, 0, "ipv6")
+	// IPv6: anything but ::1 and the interface's address, a word at a time in network order.
+	for _, own := range []netip.Addr{netip.IPv6Loopback(), interfaceIPv6} {
+		next := "not " + own.String()
+		for word, bytes := int16(0), own.AsSlice(); word < 4; word++ {
+			a.emit(codeLoadWord, r4, r6, lookupLocalIPv6+4*word, 0)
+			a.jump(codeJumpNotEqual, r4, int32(binary.LittleEndian.Uint32(bytes[4*word:])), next)
+		}
+		a.jump(codeJump, 0, 0, "pass")
+		a.label(next)
 	}
-	a.emit(codeLoadWord, r4, r6, lookupLocalIPv6+12, 0)
-	a.jump(codeJumpEqual, r4, 0x01000000, "pass")
-	a.label("ipv6")
 	a.emit(codeMoveImmed, r7, 0, 0, slotTCP6)
 	a.jump(codeJump, 0, 0, "protocol")
 
-	// IPv4: anything outside 127.0.0.0/8, whose first byte is the word's lowest.
+	// IPv4: anything but the interface's address and those in 127.0.0.0/8, whose first byte is the word's lowest.
 	a.label("ipv4")
 	a.emit(codeLoadWord, r4, r6, lookupLocalIPv4, 0)
+	a.jump(codeJumpEqual, r4, int32(binary.LittleEndian.Uint32(interfaceIPv4.AsSlice())), "pass")
 	a.emit(codeAndImmed, r4, 0, 0, 0xff)
 	a.jump(codeJumpEqual, r4, 127, "pass")
 

@@ -73,8 +73,10 @@ needs, and without `--mode` in the production build's.
   protocol](https://github.com/desktopos/DesktopOS/blob/master/services/vms/agent.md). It
   relays Linux's connections to the host ([the
   network](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-network)): it
-  routes every address but Docker's bridge's to loopback and loads a BPF program, assembled in [steer.go](agent/steer.go),
-  that gives it each connection and datagram for an address outside loopback's. It adds an nftables
+  routes every address but Docker's bridge's to loopback and loads a BPF program, assembled in
+  [steer.go](agent/steer.go), that gives it each connection and datagram for an address that is not
+  Linux's own. It brings up an interface that carries nothing, which programs look for to tell whether
+  there is a network ([interface.go](agent/interface.go)). It adds an nftables
   table, `desktop`, over netlink, whose rules queue the packet that opens each such connection to it,
   and holds the packet until the host has made the connection, or has it rejected as the host's was
   ([holding.go](agent/holding.go)). While commands run,
