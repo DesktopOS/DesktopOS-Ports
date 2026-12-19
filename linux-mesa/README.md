@@ -73,6 +73,12 @@ builds it too.
   type, and ANV offers such types for buffers, including those it exports. A [patch](patches)
   compresses memory that is exported or imported only for an image whose modifier says so, since
   nothing else tells the program at the other end, which would read it as noise.
+- **Opening the GPU again.** Linux's virtio GPU gives an open file one context, for as long as the file
+  is open. A [patch](patches) lets a library that closed the GPU open it again on the same file, in
+  the same context, as Chromium does with VA-API.
+- **Decoded video through Zink.** A [patch](patches) has Zink offer, for a video format it imports
+  as an image for each plane, the layouts all of those images can have. Without it Zink takes only
+  linear frames, and a program could not show what Intel's decoder gives it.
 - **Names.** Functions of libdrm_amdgpu that have the names of gallium's are renamed, since both are
   in one library here.
 
@@ -84,4 +90,6 @@ builds it too.
 - `GBM_BACKENDS_PATH` is read by the libgbm of Mesa 21.3 and later, and `VK_ADD_DRIVER_FILES` by
   Vulkan's loader since 1.3.207, so in Debian 11 neither finds these drivers.
 - Intel GPUs have OpenGL through Zink alone: iris does not speak xe's native context.
+- VLC 3 imports decoded frames without saying how they are laid out, which Zink cannot take, so on
+  Intel GPUs it decodes in software.
 - `drirc` files are not read. What Mesa says of each application is compiled in.

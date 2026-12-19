@@ -1,0 +1,79 @@
+Subject: zink: import planar video frames in any layout their planes can have
+
+A planar YUV format that Zink knows no Vulkan format for is imported as an image for each plane, but Zink had no modifiers
+for it, so every frame that is not linear was refused, as a hardware decoder's is. It has those that all of its planes'
+formats have, with each plane in one piece of memory.
+---
+ src/gallium/drivers/zink/zink_screen.c | 48 ++++++++++++++++++++++++++
+ 1 file changed, 48 insertions(+)
+
+diff --git a/src/gallium/drivers/zink/zink_screen.c b/src/gallium/drivers/zink/zink_screen.c
+index d05df40e6e..04273fce58 100644
+--- a/src/gallium/drivers/zink/zink_screen.c
++++ b/src/gallium/drivers/zink/zink_screen.c
+@@ -2728,10 +2728,56 @@ zink_query_memory_info(struct pipe_screen *pscreen, struct pipe_memory_info *inf
+    }
+ }
+ 
++/* A planar YUV format Vulkan's driver is not asked about is imported as an
++ * image for each plane (dri2_yuv_dma_buf_supported), so what it can be laid out
++ * as is what all of its planes can, each in one piece of memory.
++ */
++static bool
++is_imported_by_plane(struct zink_screen *screen, enum pipe_format format)
++{
++   return util_format_is_yuv(format) && util_format_get_num_planes(format) > 1 &&
++          !zink_get_format(screen, format);
++}
++
++static bool
++planes_support_modifier(struct zink_screen *screen, enum pipe_format format, uint64_t modifier)
++{
++   for (unsigned plane = 0; plane < util_format_get_num_planes(format); plane++) {
++      const struct zink_modifier_props *props =
++         zink_get_modifier_props(screen, util_format_get_plane_format(format, plane));
++      bool found = false;
++      for (unsigned i = 0; i < props->drmFormatModifierCount && !found; i++) {
++         const VkDrmFormatModifierPropertiesEXT *mod = &props->pDrmFormatModifierProperties[i];
++         found = mod->drmFormatModifier == modifier && mod->drmFormatModifierPlaneCount == 1 &&
++                 (mod->drmFormatModifierTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT);
++      }
++      if (!found)
++         return false;
++   }
++   return true;
++}
++
+ static void
+ zink_query_dmabuf_modifiers(struct pipe_screen *pscreen, enum pipe_format format, int max, uint64_t *modifiers, unsigned int *external_only, int *count)
+ {
+    struct zink_screen *screen = zink_screen(pscreen);
++   if (is_imported_by_plane(screen, format)) {
++      const struct zink_modifier_props *luma =
++         zink_get_modifier_props(screen, util_format_get_plane_format(format, 0));
++      *count = 0;
++      for (unsigned i = 0; i < luma->drmFormatModifierCount; i++) {
++         uint64_t modifier = luma->pDrmFormatModifierProperties[i].drmFormatModifier;
++         if (!planes_support_modifier(screen, format, modifier))
++            continue;
++         if (*count < max) {
++            modifiers[*count] = modifier;
++            if (external_only)
++               external_only[*count] = true;
++         }
++         ++*count;
++      }
++      return;
++   }
+    const struct zink_modifier_props *props = zink_get_modifier_props(screen, format);
+    *count = props->drmFormatModifierCount;
+    for (int i = 0; i < MIN2(max, *count); i++) {
+@@ -2745,6 +2791,8 @@ static bool
+ zink_is_dmabuf_modifier_supported(struct pipe_screen *pscreen, uint64_t modifier, enum pipe_format format, bool *external_only)
+ {
+    struct zink_screen *screen = zink_screen(pscreen);
++   if (is_imported_by_plane(screen, format))
++      return planes_support_modifier(screen, format, modifier);
+    const struct zink_modifier_props *props = zink_get_modifier_props(screen, format);
+    for (unsigned i = 0; i < props->drmFormatModifierCount; i++)
+       if (props->pDrmFormatModifierProperties[i].drmFormatModifier == modifier)

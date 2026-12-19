@@ -1,0 +1,43 @@
+Subject: vdrm: connect again to a file that has a context
+
+Linux gives an open file one context, which lasts as long as the file does, and refuses to make it another. A library that
+is opened, closed and opened again on one file, as Chromium does with VA-API, failed the second time. It uses the context
+the file has, with a shmem buffer of its own, and commands still buffered when a device closes are sent rather than lost
+with it.
+---
+ src/virtio/vdrm/vdrm_virtgpu.c | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/src/virtio/vdrm/vdrm_virtgpu.c b/src/virtio/vdrm/vdrm_virtgpu.c
+index bccd4a5d27..d31751885d 100644
+--- a/src/virtio/vdrm/vdrm_virtgpu.c
++++ b/src/virtio/vdrm/vdrm_virtgpu.c
+@@ -270,6 +270,13 @@ virtgpu_close(struct vdrm_device *vdev)
+ {
+    struct virtgpu_device *vgdev = to_virtgpu_device(vdev);
+ 
++   /* The context outlives the device if the file does, so what the buffered
++    * commands free has to be freed now.
++    */
++   simple_mtx_lock(&vdev->eb_lock);
++   virtgpu_flush_locked(vdev, NULL);
++   simple_mtx_unlock(&vdev->eb_lock);
++
+    munmap(vdev->shmem, SHMEM_SZ);
+    gem_close(vgdev, vgdev->shmem_handle);
+ }
+@@ -315,7 +322,13 @@ set_context(int fd)
+       .ctx_set_params = (uintptr_t)params,
+    };
+ 
+-   return virtgpu_ioctl(fd, VIRTGPU_CONTEXT_INIT, &args);
++   int ret = virtgpu_ioctl(fd, VIRTGPU_CONTEXT_INIT, &args);
++
++   /* A file has one context for as long as it is open, which an earlier device
++    * on this one made.  If that device is still open, the host refuses this one
++    * its shmem buffer.
++    */
++   return ret && errno == EEXIST ? 0 : ret;
+ }
+ 
+ static int
