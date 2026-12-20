@@ -617,6 +617,9 @@ Linux where it is a Unix:
   on Fuchsia. Pages are drawn with `gfx`'s Skia defaults, which `0059` hands to the renderers:
   slight hinting, which FreeType's autohinter applies vertically only, with subpixel positioning
   and linear advances, at every display scale.
+  Glyphs' coverage is [corrected for the text's
+  color](https://github.com/desktopos/DesktopOS/blob/master/ports/skia/README.md#coverage) with the
+  settings the OS's own Skia is built with (`0112`), web fonts' included, which Fontations draws.
 - **PDF** documents open in Chromium's PDF viewer, which PDFium draws in a renderer, running the
   JavaScript of a document's forms on the renderer's V8. XFA forms are not built: PDFium builds
   them only for Windows, macOS, Linux and ChromeOS, where Chromium leaves them off at run time.

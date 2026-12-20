@@ -1,0 +1,36 @@
+Subject: Correct the weight of text for its color on DesktopOS
+
+Skia blends glyphs on sRGB values, which draws light text on dark pages
+too thin and dark text on light ones too heavy. It can adjust glyphs'
+coverage for the color of the text, but its FreeType typeface, which the
+system's fonts use on DesktopOS, leaves grayscale text as it is unless
+Skia is built with SK_GAMMA_APPLY_TO_A8. Web fonts, which Fontations
+draws, were adjusted, by Skia's default contrast and gamma.
+
+The OS's own Skia is built to adjust it, with the gamma DirectWrite uses
+by default and full contrast. Chromium's takes the same three settings,
+so a page's text, in the system's fonts or its own, has the weight of the
+text in other windows.
+---
+ skia/BUILD.gn | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/skia/BUILD.gn b/skia/BUILD.gn
+index 659f366bc0..cdafc693e5 100644
+--- a/skia/BUILD.gn
++++ b/skia/BUILD.gn
+@@ -143,6 +143,14 @@ config("skia_config") {
+       "SK_GAMMA_SRGB",
+       "SK_GAMMA_CONTRAST=1.0",
+     ]
++  } else if (is_desktopos) {
++    # What the OS's own Skia is built with, so pages' text has the weight of
++    # other windows'.
++    defines += [
++      "SK_GAMMA_APPLY_TO_A8",
++      "SK_GAMMA_EXPONENT=1.8",
++      "SK_GAMMA_CONTRAST=1.0",
++    ]
+   }
+ 
+   if (skia_support_gpu) {
