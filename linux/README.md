@@ -69,7 +69,12 @@ needs, and without `--mode` in the production build's.
 - [patches](patches): the x86 kernel is built without objtool, which needs libelf, which macOS
   lacks. Static calls then go through their trampolines, and the checks objtool makes are skipped;
   the mitigations that need it are off. modpost's `uuid_t` is renamed on macOS, whose headers
-  define one.
+  define one. Before Linux kills a process for want of memory, and when an allocation has waited
+  100 ms for memory to be reclaimed, the virtio-mem driver tells the worker, with a feature of the
+  device's that is DesktopOS's own, and waits for the memory the worker lets Linux have. It keeps
+  4 MB aside for the records of the memory it adds, and memory plugged in goes to the kernel's own
+  zones while those are nearly full, as the records of memory plugged in later come from there
+  ([memory](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#memory)).
 - **The agent** ([agent](agent)) is a static Go program built with the SDK's Go toolchain for Linux,
   with no cgo. It is the guest's first process, at `/usr/lib/desktop/agent`, and speaks [the agent's
   protocol](https://github.com/desktopos/DesktopOS/blob/master/services/vms/agent.md). It

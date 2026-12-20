@@ -1,0 +1,351 @@
+Subject: virtio-mem: Have more memory plugged before the OOM killer runs
+
+A virtual machine's memory grows as the device asks Linux to plug more
+in, which its host decides some time after Linux runs short. A program
+that fills memory faster than that is killed, though Linux may have
+more. Before it kills a process, Linux now tells a device that offers
+VIRTIO_MEM_F_EXHAUSTED, a feature of DesktopOS's own, which answers with
+how much Linux may have, and the allocation waits for the first of it.
+
+Adding memory allocates what describes it first, so it uses the kernel's
+reserve, and it runs on a workqueue with a thread of its own.
+---
+ drivers/virtio/virtio_mem.c | 178 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 174 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/virtio/virtio_mem.c b/drivers/virtio/virtio_mem.c
+index e18dd736f2..faf95de3a6 100644
+--- a/drivers/virtio/virtio_mem.c
++++ b/drivers/virtio/virtio_mem.c
+@@ -13,6 +13,9 @@
+ #include <linux/slab.h>
+ #include <linux/module.h>
+ #include <linux/mm.h>
++#include <linux/oom.h>
++#include <linux/sched/mm.h>
++#include <linux/wait.h>
+ #include <linux/memory_hotplug.h>
+ #include <linux/memory.h>
+ #include <linux/hrtimer.h>
+@@ -22,10 +25,33 @@
+ #include <linux/lockdep.h>
+ #include <linux/log2.h>
+ #include <linux/vmalloc.h>
++#include <linux/sizes.h>
+ #include <linux/suspend.h>
+ 
+ #include <acpi/acpi_numa.h>
+ 
++/*
++ * DesktopOS's own: the device lets Linux have more memory, if it may, as the
++ * driver writes to `exhausted`. requested_size says how much as soon as the
++ * write is done. See services/vms.md#memory in DesktopOS.
++ */
++#define VIRTIO_MEM_F_EXHAUSTED		23
++
++struct virtio_mem_exhausted_config {
++	struct virtio_mem_config config;
++	__le32 exhausted;
++};
++
++/* How long the OOM killer waits for memory the device lets Linux have. */
++#define VIRTIO_MEM_OOM_WAIT		(10 * HZ)
++
++/*
++ * Memory set aside for what describes a memory block, which is 2 MB for one of
++ * 128 MB and a little more: free blocks of 2 MB.
++ */
++#define VIRTIO_MEM_RESERVE_ORDER	get_order(SZ_2M)
++#define VIRTIO_MEM_RESERVE_COUNT	2
++
+ static bool unplug_online = true;
+ module_param(unplug_online, bool, 0644);
+ MODULE_PARM_DESC(unplug_online, "Try to unplug online memory");
+@@ -105,7 +131,11 @@ struct virtio_mem {
+ 	/* We might first have to unplug all memory when starting up. */
+ 	bool unplug_all_required;
+ 
+-	/* Workqueue that processes the plug/unplug requests. */
++	/*
++	 * Workqueue that processes the plug/unplug requests. Its own, with a
++	 * thread that is there when Linux has no memory to make one.
++	 */
++	struct workqueue_struct *workqueue;
+ 	struct work_struct wq;
+ 	atomic_t wq_active;
+ 	atomic_t config_changed;
+@@ -259,6 +289,20 @@ struct virtio_mem {
+ 	/* Notifier to block hibernation image storing/reloading. */
+ 	struct notifier_block pm_notifier;
+ 
++	/* Notifier to have more memory plugged before the OOM killer runs. */
++	struct notifier_block oom_notifier;
++
++	/*
++	 * How many times memory was added, whether the workqueue last stopped
++	 * short of requested_size, to try again later, and what waits for more.
++	 */
++	atomic_t added;
++	bool stopped_short;
++
++	/* Set aside while the workqueue has nothing to do; NULL where missing. */
++	struct page *reserve[VIRTIO_MEM_RESERVE_COUNT];
++	wait_queue_head_t added_wait;
++
+ #ifdef CONFIG_PROC_VMCORE
+ 	/* vmcore callback for /proc/vmcore handling in kdump mode */
+ 	struct vmcore_cb vmcore_cb;
+@@ -625,6 +669,13 @@ static bool virtio_mem_could_add_memory(struct virtio_mem *vm, uint64_t size)
+ 	return atomic64_read(&vm->offline_size) + size <= vm->offline_threshold;
+ }
+ 
++/* Memory was added to Linux, and is online where Linux onlines it itself. */
++static void virtio_mem_added(struct virtio_mem *vm)
++{
++	atomic_inc(&vm->added);
++	wake_up_all(&vm->added_wait);
++}
++
+ /*
+  * Try adding memory to Linux. Will usually only fail if out of memory.
+  *
+@@ -662,6 +713,8 @@ static int virtio_mem_add_memory(struct virtio_mem *vm, uint64_t addr,
+ 		 * TODO: Linux MM does not properly clean up yet in all cases
+ 		 * where adding of memory failed - especially on -ENOMEM.
+ 		 */
++	} else {
++		virtio_mem_added(vm);
+ 	}
+ 	return rc;
+ }
+@@ -829,7 +882,7 @@ static void virtio_mem_retry(struct virtio_mem *vm)
+ 
+ 	spin_lock_irqsave(&vm->removal_lock, flags);
+ 	if (!vm->removing)
+-		queue_work(system_freezable_wq, &vm->wq);
++		queue_work(vm->workqueue, &vm->wq);
+ 	spin_unlock_irqrestore(&vm->removal_lock, flags);
+ }
+ 
+@@ -1749,6 +1802,7 @@ static int virtio_mem_sbm_plug_any_sb(struct virtio_mem *vm,
+ 			       sb_id * vm->sbm.sb_size);
+ 		nr_pages = PFN_DOWN(count * vm->sbm.sb_size);
+ 		virtio_mem_fake_online(pfn, nr_pages);
++		virtio_mem_added(vm);
+ 	}
+ 
+ 	if (virtio_mem_sbm_test_sb_plugged(vm, mb_id, 0, vm->sbm.sbs_per_mb))
+@@ -2409,6 +2463,33 @@ static void virtio_mem_refresh_config(struct virtio_mem *vm)
+ 	dev_info(&vm->vdev->dev, "requested size: 0x%llx", vm->requested_size);
+ }
+ 
++/* Sets aside what is missing of the reserve, if that much is free without reclaim. */
++static void virtio_mem_fill_reserve(struct virtio_mem *vm)
++{
++	int i;
++
++	for (i = 0; i < VIRTIO_MEM_RESERVE_COUNT; i++) {
++		if (!vm->reserve[i])
++			vm->reserve[i] = alloc_pages(GFP_NOWAIT | __GFP_NOMEMALLOC,
++						     VIRTIO_MEM_RESERVE_ORDER);
++	}
++}
++
++/*
++ * Frees the reserve. Where little else is free, only an allocation that may use
++ * the kernel's own reserve gets all of it, as those for adding memory may.
++ */
++static void virtio_mem_free_reserve(struct virtio_mem *vm)
++{
++	int i;
++
++	for (i = 0; i < VIRTIO_MEM_RESERVE_COUNT; i++) {
++		if (vm->reserve[i])
++			__free_pages(vm->reserve[i], VIRTIO_MEM_RESERVE_ORDER);
++		vm->reserve[i] = NULL;
++	}
++}
++
+ /*
+  * Workqueue function for handling plug/unplug requests and config updates.
+  */
+@@ -2448,10 +2529,22 @@ static void virtio_mem_run_wq(struct work_struct *work)
+ 
+ 	if (!rc && vm->requested_size != vm->plugged_size) {
+ 		if (vm->requested_size > vm->plugged_size) {
++			unsigned int noreclaim;
++
++			/*
++			 * What describes the memory added is allocated first,
++			 * from the reserves where nothing else is left: what is
++			 * added is far more.
++			 */
+ 			diff = vm->requested_size - vm->plugged_size;
++			virtio_mem_free_reserve(vm);
++			noreclaim = memalloc_noreclaim_save();
+ 			rc = virtio_mem_plug_request(vm, diff);
++			memalloc_noreclaim_restore(noreclaim);
+ 		} else {
++			/* The reserve may keep a block from being unplugged. */
+ 			diff = vm->plugged_size - vm->requested_size;
++			virtio_mem_free_reserve(vm);
+ 			rc = virtio_mem_unplug_request(vm, diff);
+ 		}
+ 	}
+@@ -2498,7 +2591,60 @@ static void virtio_mem_run_wq(struct work_struct *work)
+ 		vm->broken = true;
+ 	}
+ 
++	virtio_mem_fill_reserve(vm);
++	WRITE_ONCE(vm->stopped_short, rc != 0);
+ 	atomic_set(&vm->wq_active, 0);
++	wake_up_all(&vm->added_wait);
++}
++
++/* Whether memory the device lets Linux have is about to be added. */
++static bool virtio_mem_adding(struct virtio_mem *vm, uint64_t requested_size)
++{
++	if (atomic_read(&vm->wq_active))
++		return true;
++	return requested_size > READ_ONCE(vm->plugged_size) &&
++	       !READ_ONCE(vm->stopped_short);
++}
++
++/*
++ * Linux has no memory left, and kills a process next. Have the device let it
++ * have more, and wait until some is added, so that the allocation is tried
++ * again instead.
++ */
++static int virtio_mem_oom_notifier_cb(struct notifier_block *nb,
++				      unsigned long dummy, void *parm)
++{
++	struct virtio_mem *vm = container_of(nb, struct virtio_mem,
++					     oom_notifier);
++	const int added = atomic_read(&vm->added);
++	unsigned long *freed = parm;
++	uint64_t requested_size;
++	uint32_t exhausted = 1;
++
++	/*
++	 * Nothing to wait for when another notifier freed some, nor for the
++	 * workqueue to wait for itself, as it would while it unplugs.
++	 */
++	if (*freed || vm->broken || current_work() == &vm->wq)
++		return NOTIFY_OK;
++
++	virtio_cwrite_le(vm->vdev, struct virtio_mem_exhausted_config,
++			 exhausted, &exhausted);
++	virtio_cread_le(vm->vdev, struct virtio_mem_config, requested_size,
++			&requested_size);
++	/* What was to be tried again later is tried now. */
++	WRITE_ONCE(vm->stopped_short, false);
++	if (!virtio_mem_adding(vm, requested_size))
++		return NOTIFY_OK;
++
++	virtio_mem_retry(vm);
++	wait_event_killable_timeout(vm->added_wait,
++				    atomic_read(&vm->added) != added ||
++				    !virtio_mem_adding(vm, requested_size),
++				    VIRTIO_MEM_OOM_WAIT);
++	if (atomic_read(&vm->added) != added)
++		*freed += PHYS_PFN(vm->device_block_size);
++	return NOTIFY_OK;
+ }
+ 
+ static enum hrtimer_restart virtio_mem_timer_expired(struct hrtimer *timer)
+@@ -2649,9 +2795,19 @@ static int virtio_mem_init_hotplug(struct virtio_mem *vm)
+ 	rc = register_virtio_mem_device(vm);
+ 	if (rc)
+ 		goto out_unreg_pm;
++	if (virtio_has_feature(vm->vdev, VIRTIO_MEM_F_EXHAUSTED)) {
++		/* After the balloon's, which gives back what it holds. */
++		vm->oom_notifier.priority = -1;
++		vm->oom_notifier.notifier_call = virtio_mem_oom_notifier_cb;
++		rc = register_oom_notifier(&vm->oom_notifier);
++		if (rc)
++			goto out_unreg_device;
++	}
+ 
+ 	virtio_device_ready(vm->vdev);
+ 	return 0;
++out_unreg_device:
++	unregister_virtio_mem_device(vm);
+ out_unreg_pm:
+ 	unregister_pm_notifier(&vm->pm_notifier);
+ out_unreg_mem:
+@@ -2945,6 +3101,7 @@ static int virtio_mem_probe(struct virtio_device *vdev)
+ 		return -ENOMEM;
+ 
+ 	init_waitqueue_head(&vm->host_resp);
++	init_waitqueue_head(&vm->added_wait);
+ 	vm->vdev = vdev;
+ 	INIT_WORK(&vm->wq, virtio_mem_run_wq);
+ 	mutex_init(&vm->hotplug_mutex);
+@@ -2954,11 +3111,17 @@ static int virtio_mem_probe(struct virtio_device *vdev)
+ 		      HRTIMER_MODE_REL);
+ 	vm->retry_timer_ms = VIRTIO_MEM_RETRY_TIMER_MIN_MS;
+ 	vm->in_kdump = is_kdump_kernel();
++	vm->workqueue = alloc_workqueue("virtio_mem", WQ_UNBOUND | WQ_FREEZABLE |
++					WQ_MEM_RECLAIM, 1);
++	if (!vm->workqueue) {
++		rc = -ENOMEM;
++		goto out_free_vm;
++	}
+ 
+ 	/* register the virtqueue */
+ 	rc = virtio_mem_init_vq(vm);
+ 	if (rc)
+-		goto out_free_vm;
++		goto out_destroy_workqueue;
+ 
+ 	/* initialize the device by querying the config */
+ 	rc = virtio_mem_init(vm);
+@@ -2968,12 +3131,14 @@ static int virtio_mem_probe(struct virtio_device *vdev)
+ 	/* trigger a config update to start processing the requested_size */
+ 	if (!vm->in_kdump) {
+ 		atomic_set(&vm->config_changed, 1);
+-		queue_work(system_freezable_wq, &vm->wq);
++		queue_work(vm->workqueue, &vm->wq);
+ 	}
+ 
+ 	return 0;
+ out_del_vq:
+ 	vdev->config->del_vqs(vdev);
++out_destroy_workqueue:
++	destroy_workqueue(vm->workqueue);
+ out_free_vm:
+ 	mutex_destroy(&vm->hotplug_mutex);
+ 	kfree(vm);
+@@ -3000,6 +3165,7 @@ static void virtio_mem_deinit_hotplug(struct virtio_mem *vm)
+ 	/* wait until the workqueue stopped */
+ 	cancel_work_sync(&vm->wq);
+ 	hrtimer_cancel(&vm->retry_timer);
++	virtio_mem_free_reserve(vm);
+ 
+ 	if (vm->in_sbm) {
+ 		/*
+@@ -3021,6 +3187,8 @@ static void virtio_mem_deinit_hotplug(struct virtio_mem *vm)
+ 	}
+ 
+ 	/* unregister callbacks */
++	if (virtio_has_feature(vm->vdev, VIRTIO_MEM_F_EXHAUSTED))
++		unregister_oom_notifier(&vm->oom_notifier);
+ 	unregister_virtio_mem_device(vm);
+ 	unregister_pm_notifier(&vm->pm_notifier);
+ 	unregister_memory_notifier(&vm->memory_notifier);
+@@ -3067,6 +3235,7 @@ static void virtio_mem_remove(struct virtio_device *vdev)
+ 	/* reset the device and cleanup the queues */
+ 	virtio_reset_device(vdev);
+ 	vdev->config->del_vqs(vdev);
++	destroy_workqueue(vm->workqueue);
+ 
+ 	mutex_destroy(&vm->hotplug_mutex);
+ 	kfree(vm);
+@@ -3130,6 +3299,7 @@ static unsigned int virtio_mem_features[] = {
+ #endif
+ 	VIRTIO_MEM_F_UNPLUGGED_INACCESSIBLE,
+ 	VIRTIO_MEM_F_PERSISTENT_SUSPEND,
++	VIRTIO_MEM_F_EXHAUSTED,
+ };
+ 
+ static const struct virtio_device_id virtio_mem_id_table[] = {

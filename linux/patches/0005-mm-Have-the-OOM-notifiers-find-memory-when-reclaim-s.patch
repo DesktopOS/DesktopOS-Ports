@@ -1,0 +1,90 @@
+Subject: mm: Have the OOM notifiers find memory when reclaim stalls
+
+With little but programs' own memory in use and no swap, reclaim goes on
+freeing the few file pages there are, which are wanted back at once. That
+is progress, so an allocation retries without end, for minutes, and never
+gets as far as the OOM killer and the notifiers it calls first, one of
+which has more memory plugged in. An allocation that has waited 100 ms
+now calls them itself.
+---
+ include/linux/oom.h |  2 ++
+ mm/oom_kill.c       | 18 ++++++++++++++++++
+ mm/page_alloc.c     | 16 ++++++++++++++++
+ 3 files changed, 36 insertions(+)
+
+diff --git a/include/linux/oom.h b/include/linux/oom.h
+index 00da05d227..c8f594ef75 100644
+--- a/include/linux/oom.h
++++ b/include/linux/oom.h
+@@ -101,6 +101,8 @@ long oom_badness(struct task_struct *p,
+ 
+ extern bool out_of_memory(struct oom_control *oc);
+ 
++extern bool oom_notify_stalled(void);
++
+ extern void exit_oom_victim(void);
+ 
+ extern int register_oom_notifier(struct notifier_block *nb);
+diff --git a/mm/oom_kill.c b/mm/oom_kill.c
+index 5f372f6e26..7f84372461 100644
+--- a/mm/oom_kill.c
++++ b/mm/oom_kill.c
+@@ -1091,6 +1091,24 @@ int unregister_oom_notifier(struct notifier_block *nb)
+ }
+ EXPORT_SYMBOL_GPL(unregister_oom_notifier);
+ 
++/*
++ * Calls the OOM notifiers for an allocation that reclaim has kept waiting, and
++ * says whether to try it again: they freed memory, or another task has the OOM
++ * killer or the notifiers at work.
++ */
++bool oom_notify_stalled(void)
++{
++	unsigned long freed = 0;
++
++	if (!mutex_trylock(&oom_lock)) {
++		schedule_timeout_uninterruptible(1);
++		return true;
++	}
++	blocking_notifier_call_chain(&oom_notify_list, 0, &freed);
++	mutex_unlock(&oom_lock);
++	return freed > 0;
++}
++
+ /**
+  * out_of_memory - kill the "best" process when we run out of memory
+  * @oc: pointer to struct oom_control
+diff --git a/mm/page_alloc.c b/mm/page_alloc.c
+index 64faef0226..f5c411e3d5 100644
+--- a/mm/page_alloc.c
++++ b/mm/page_alloc.c
+@@ -4828,6 +4828,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	bool compact_first = false;
+ 	bool can_retry_reserves;
+ 	unsigned long alloc_start_time = jiffies;
++	unsigned long notify_after = jiffies + HZ / 10;
+ 
+ 	/*
+ 	 * Costly __GFP_NORETRY callers have a cheap fallback, so don't stall
+@@ -5055,6 +5056,21 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	    check_retry_zonelist(zonelist_iter_cookie))
+ 		goto restart;
+ 
++	/*
++	 * Reclaim can go on freeing a few pages that are wanted back at once,
++	 * and never get as far as the OOM killer. After a while of that, have
++	 * the OOM notifiers find memory.
++	 */
++	if (time_after(jiffies, notify_after)) {
++		bool found = oom_notify_stalled();
++
++		notify_after = jiffies + HZ / 10;
++		if (found) {
++			no_progress_loops = 0;
++			goto retry;
++		}
++	}
++
+ 	if (should_reclaim_retry(gfp_mask, order, ac, alloc_flags,
+ 				 did_some_progress > 0, &no_progress_loops))
+ 		goto retry;
