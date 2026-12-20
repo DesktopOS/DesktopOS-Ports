@@ -41,8 +41,9 @@ Licenses                 wlroots's license, and those of each Debian package the
   ends.
 - **wlroots** is linked in, with its GLES 2 renderer, its GBM allocator and Xwayland, and without its
   backends, which drive screens and other compositors. Its [patches](patches) have Xwayland take the
-  sockets the agent listens on, name it as the root has it rather than the sysroot, and leave what a
-  see-through window does not draw clear.
+  sockets the agent listens on, name it as the root has it rather than the sysroot, leave what a
+  see-through window does not draw clear, and have an X11 window open in the states its program gave
+  it, fullscreen among them, however soon it maps it.
 
 ## The bridge
 

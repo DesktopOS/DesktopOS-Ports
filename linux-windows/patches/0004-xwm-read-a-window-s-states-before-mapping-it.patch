@@ -1,0 +1,31 @@
+Subject: xwm: read a window's states before mapping it
+
+Those set before the window manager listened for its properties were replaced with
+none as it was mapped, so a program that asked to open fullscreen did not.
+---
+ xwayland/xwm.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/xwayland/xwm.c b/xwayland/xwm.c
+index 3caf335e37..330e7730a4 100644
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -1362,6 +1362,18 @@ static void xwm_handle_map_request(struct wlr_xwm *xwm,
+ 		return;
+ 	}
+ 
++	// A client sets the states its window is to start in before it maps it,
++	// which may be before we listen for changes to its properties. They are
++	// written back once it is mapped, so read them first.
++	xcb_get_property_cookie_t cookie = xcb_get_property(xwm->xcb_conn, 0,
++		xsurface->window_id, xwm->atoms[NET_WM_STATE], XCB_ATOM_ANY, 0, 2048);
++	xcb_get_property_reply_t *reply =
++		xcb_get_property_reply(xwm->xcb_conn, cookie, NULL);
++	if (reply != NULL) {
++		read_surface_property(xwm, xsurface, xwm->atoms[NET_WM_STATE], reply);
++		free(reply);
++	}
++
+ 	wl_signal_emit_mutable(&xsurface->events.map_request, NULL);
+ 	xcb_map_window(xwm->xcb_conn, ev->window);
+ }
