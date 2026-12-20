@@ -6,48 +6,117 @@ is progress, so an allocation retries without end, for minutes, and never
 gets as far as the OOM killer and the notifiers it calls first, one of
 which has more memory plugged in. An allocation that has waited 100 ms
 now calls them itself.
+
+Where they find nothing, the OOM killer runs once reclaim has kept
+allocations waiting for next to nothing for a second, with less than a 32nd
+of the memory available. Waiting for kswapd to free enough is part of that,
+and lasts 100 ms at most: kswapd can go on for many seconds freeing a page
+at a time, for which a program that fills memory waits each time.
 ---
- include/linux/oom.h |  2 ++
- mm/oom_kill.c       | 18 ++++++++++++++++++
- mm/page_alloc.c     | 16 ++++++++++++++++
- 3 files changed, 36 insertions(+)
+ include/linux/oom.h |  6 ++++
+ mm/oom_kill.c       | 76 +++++++++++++++++++++++++++++++++++++++++++++
+ mm/page_alloc.c     | 31 ++++++++++++++++++
+ mm/vmscan.c         | 12 +++++--
+ 4 files changed, 122 insertions(+), 3 deletions(-)
 
 diff --git a/include/linux/oom.h b/include/linux/oom.h
-index 00da05d227..c8f594ef75 100644
+index 00da05d227..8860f4ea89 100644
 --- a/include/linux/oom.h
 +++ b/include/linux/oom.h
-@@ -101,6 +101,8 @@ long oom_badness(struct task_struct *p,
+@@ -101,6 +101,12 @@ long oom_badness(struct task_struct *p,
  
  extern bool out_of_memory(struct oom_control *oc);
  
++extern void oom_note_stalled(void);
++
++extern bool oom_stalled(void);
++
 +extern bool oom_notify_stalled(void);
 +
  extern void exit_oom_victim(void);
  
  extern int register_oom_notifier(struct notifier_block *nb);
 diff --git a/mm/oom_kill.c b/mm/oom_kill.c
-index 5f372f6e26..7f84372461 100644
+index 5f372f6e26..b166b91574 100644
 --- a/mm/oom_kill.c
 +++ b/mm/oom_kill.c
-@@ -1091,6 +1091,24 @@ int unregister_oom_notifier(struct notifier_block *nb)
+@@ -1091,6 +1091,82 @@ int unregister_oom_notifier(struct notifier_block *nb)
  }
  EXPORT_SYMBOL_GPL(unregister_oom_notifier);
  
 +/*
++ * How long reclaim goes on finding next to nothing, with next to nothing left
++ * to find, before a process is killed.
++ */
++#define OOM_STALLED_WAIT	HZ
++
++/*
++ * Since when reclaim has kept allocations waiting for next to nothing, and when
++ * it last did. Zero before it has, and once there is memory again. Races only
++ * move the times.
++ */
++static unsigned long oom_stalled_since, oom_stalled_last;
++
++/* Whether next to nothing is left, free or to reclaim. */
++static bool oom_little_left(void)
++{
++	return si_mem_available() < (long)(totalram_pages() / 32);
++}
++
++/*
++ * Notes that reclaim has kept an allocation waiting and found it nothing, or
++ * that the allocation waited for kswapd as long as it does.
++ */
++void oom_note_stalled(void)
++{
++	unsigned long now = jiffies ?: 1;
++
++	if (!oom_little_left()) {
++		WRITE_ONCE(oom_stalled_since, 0);
++		return;
++	}
++	if (!READ_ONCE(oom_stalled_since) ||
++	    time_after(now, READ_ONCE(oom_stalled_last) + OOM_STALLED_WAIT))
++		WRITE_ONCE(oom_stalled_since, now);
++	WRITE_ONCE(oom_stalled_last, now);
++}
++
++/*
++ * Whether that has gone on for OOM_STALLED_WAIT, and a process is to be killed.
++ * No one allocation need have waited as long: each may get one of the few pages
++ * kswapd finds, or that other programs free as they exit, while none gets
++ * anywhere.
++ */
++bool oom_stalled(void)
++{
++	unsigned long since = READ_ONCE(oom_stalled_since);
++
++	if (!since || !time_after(jiffies, since + OOM_STALLED_WAIT) ||
++	    time_after(jiffies, READ_ONCE(oom_stalled_last) + OOM_STALLED_WAIT) ||
++	    !oom_little_left())
++		return false;
++	/* As long again before the next. */
++	WRITE_ONCE(oom_stalled_since, 0);
++	return true;
++}
++
++/*
 + * Calls the OOM notifiers for an allocation that reclaim has kept waiting, and
-+ * says whether to try it again: they freed memory, or another task has the OOM
-+ * killer or the notifiers at work.
++ * says whether they found memory.
 + */
 +bool oom_notify_stalled(void)
 +{
 +	unsigned long freed = 0;
 +
++	/* Another task has the OOM killer or the notifiers at work. */
 +	if (!mutex_trylock(&oom_lock)) {
 +		schedule_timeout_uninterruptible(1);
-+		return true;
++		return false;
 +	}
 +	blocking_notifier_call_chain(&oom_notify_list, 0, &freed);
 +	mutex_unlock(&oom_lock);
++	if (freed)
++		WRITE_ONCE(oom_stalled_since, 0);
 +	return freed > 0;
 +}
 +
@@ -55,7 +124,7 @@ index 5f372f6e26..7f84372461 100644
   * out_of_memory - kill the "best" process when we run out of memory
   * @oc: pointer to struct oom_control
 diff --git a/mm/page_alloc.c b/mm/page_alloc.c
-index 64faef0226..f5c411e3d5 100644
+index 64faef0226..89a403b1ce 100644
 --- a/mm/page_alloc.c
 +++ b/mm/page_alloc.c
 @@ -4828,6 +4828,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
@@ -66,7 +135,29 @@ index 64faef0226..f5c411e3d5 100644
  
  	/*
  	 * Costly __GFP_NORETRY callers have a cheap fallback, so don't stall
-@@ -5055,6 +5056,21 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+@@ -4977,6 +4978,21 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	/* If allocation has taken excessively long, warn about it */
+ 	check_alloc_stall_warn(gfp_mask, ac->nodemask, order, alloc_start_time);
+ 
++	/*
++	 * Once reclaim has long found next to nothing, and the OOM notifiers
++	 * find no memory either, have the OOM killer run, for an allocation
++	 * that it would kill a process for.
++	 */
++	if (order <= PAGE_ALLOC_COSTLY_ORDER && (gfp_mask & __GFP_FS) &&
++	    !(gfp_mask & (__GFP_NORETRY | __GFP_RETRY_MAYFAIL |
++			  __GFP_THISNODE)) &&
++	    oom_stalled()) {
++		if (!oom_notify_stalled())
++			goto oom;
++		no_progress_loops = 0;
++		goto retry;
++	}
++
+ 	/*
+ 	 * If fallbacks are not permitted (defrag_mode), we either
+ 	 * need to reclaim space in a block of matching type, or clear
+@@ -5055,6 +5071,20 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
  	    check_retry_zonelist(zonelist_iter_cookie))
  		goto restart;
  
@@ -75,11 +166,10 @@ index 64faef0226..f5c411e3d5 100644
 +	 * and never get as far as the OOM killer. After a while of that, have
 +	 * the OOM notifiers find memory.
 +	 */
++	oom_note_stalled();
 +	if (time_after(jiffies, notify_after)) {
-+		bool found = oom_notify_stalled();
-+
 +		notify_after = jiffies + HZ / 10;
-+		if (found) {
++		if (oom_notify_stalled()) {
 +			no_progress_loops = 0;
 +			goto retry;
 +		}
@@ -88,3 +178,34 @@ index 64faef0226..f5c411e3d5 100644
  	if (should_reclaim_retry(gfp_mask, order, ac, alloc_flags,
  				 did_some_progress > 0, &no_progress_loops))
  		goto retry;
+@@ -5090,6 +5120,7 @@ __alloc_pages_slowpath(gfp_t gfp_mask, unsigned int order,
+ 	    check_retry_zonelist(zonelist_iter_cookie))
+ 		goto restart;
+ 
++oom:
+ 	/* Reclaim has failed us, start killing things */
+ 	page = __alloc_pages_may_oom(gfp_mask, order, ac, &did_some_progress);
+ 	if (page)
+diff --git a/mm/vmscan.c b/mm/vmscan.c
+index 88fd31d135..23212dbe0f 100644
+--- a/mm/vmscan.c
++++ b/mm/vmscan.c
+@@ -6765,9 +6765,15 @@ static bool throttle_direct_reclaim(gfp_t gfp_mask, struct zonelist *zonelist,
+ 		wait_event_interruptible_timeout(pgdat->pfmemalloc_wait,
+ 			allow_direct_reclaim(pgdat), HZ);
+ 	else
+-		/* Throttle until kswapd wakes the process */
+-		wait_event_killable(zone->zone_pgdat->pfmemalloc_wait,
+-			allow_direct_reclaim(pgdat));
++		/*
++		 * Throttle until kswapd wakes the process, but not for long:
++		 * kswapd can go on for many seconds freeing next to nothing,
++		 * and what waits here has neither the OOM notifiers find memory
++		 * nor the OOM killer run.
++		 */
++		if (!wait_event_killable_timeout(zone->zone_pgdat->pfmemalloc_wait,
++				allow_direct_reclaim(pgdat), HZ / 10))
++			oom_note_stalled();
+ 
+ 	if (fatal_signal_pending(current))
+ 		return true;

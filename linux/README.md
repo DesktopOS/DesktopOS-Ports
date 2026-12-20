@@ -71,7 +71,8 @@ needs, and without `--mode` in the production build's.
   the mitigations that need it are off. modpost's `uuid_t` is renamed on macOS, whose headers
   define one. Before Linux kills a process for want of memory, and when an allocation has waited
   100 ms for memory to be reclaimed, the virtio-mem driver tells the worker, with a feature of the
-  device's that is DesktopOS's own, and waits for the memory the worker lets Linux have. It keeps
+  device's that is DesktopOS's own, and waits for the memory the worker lets Linux have. Where there
+  is none, and reclaim has found next to nothing for a second, Linux kills a process. It keeps
   4 MB aside for the records of the memory it adds, and memory plugged in goes to the kernel's own
   zones while those are nearly full, as the records of memory plugged in later come from there
   ([memory](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#memory)).
