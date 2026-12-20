@@ -1,6 +1,9 @@
 // X11 programs' windows. Xwayland runs without a root window of its own, and this is its window manager: every
 // toplevel is at the top left of X's screen, as wide and as high as the host's tile, and what X calls an
 // override-redirect window, a menu or a tooltip, is a popup of the window it is over.
+//
+// X11 has no scale, and its screen is measured in the display's pixels. A window that covers the display as its program
+// asked, as a game's does, is drawn in them. Any other is the size the host gives it, and enlarged.
 #include "bridge.h"
 
 #include <linux/input-event-codes.h>
@@ -13,6 +16,8 @@
 #define LINGER_SECONDS 30
 
 static struct wlr_xwayland *xwayland;
+// The property in which X names the resolution a window's program has set, where that is not the screen's own.
+static xcb_atom_t emulated_modes;
 
 struct x11_window {
 	struct window *window;
@@ -20,6 +25,8 @@ struct x11_window {
 	struct wlr_scene_tree *tree;
 	struct wl_list link;
 	bool mapped;
+	// Whether its program has asked for it to cover the display.
+	bool covers;
 
 	struct wl_listener associate, dissociate, destroy, configure, geometry, title, class, fullscreen, maximize, minimize,
 		activate, redirect;
@@ -37,17 +44,58 @@ static struct wlr_surface *x11_surface(struct window *window) {
 	return of->mapped ? of->x->surface : NULL;
 }
 
-static bool drawn_at(const struct x11_window *of, uint32_t width, uint32_t height) {
-	return of->x->surface && of->x->surface->current.width == (int)width &&
-		of->x->surface->current.height == (int)height;
+// Whether the program has drawn at the size the host gave.
+static bool is_drawn(const struct window *window) {
+	const struct x11_window *of = window->owner;
+	const struct wlr_surface *surface = of->x->surface;
+	return surface && surface->current.width == (int)pixels_for(window->configuration.width, window->units) &&
+		surface->current.height == (int)pixels_for(window->configuration.height, window->units);
+}
+
+// The resolution the window's program has set, if it has set one. X itself enlarges a window of that size to the screen.
+static bool read_mode(const struct x11_window *of, uint32_t *width, uint32_t *height) {
+	xcb_connection_t *connection = wlr_xwayland_get_xwm_connection(xwayland);
+	if (!connection || !emulated_modes) {
+		return false;
+	}
+	// For each screen a program has set one of: where the screen is, and the resolution. There is one screen.
+	uint32_t mode[4];
+	xcb_get_property_cookie_t cookie =
+		xcb_get_property(connection, false, of->x->window_id, emulated_modes, XCB_ATOM_CARDINAL, 0, 4);
+	xcb_get_property_reply_t *reply = xcb_get_property_reply(connection, cookie, NULL);
+	bool set = reply && reply->format == 32 && xcb_get_property_value_length(reply) == sizeof(mode);
+	if (set) {
+		memcpy(mode, xcb_get_property_value(reply), sizeof(mode));
+		*width = mode[2];
+		*height = mode[3];
+	}
+	free(reply);
+	return set;
+}
+
+// Has the program's window be the size the host gave.
+static void fit(struct window *window) {
+	struct x11_window *of = window->owner;
+	const struct desktop_bridge_configure *to = &window->configuration;
+	uint32_t width = pixels_for(to->width, window->units), height = pixels_for(to->height, window->units);
+	if ((to->flags & DESKTOP_BRIDGE_FULLSCREEN) && window->units == to->scale) {
+		read_mode(of, &width, &height);
+	}
+	wlr_xwayland_surface_configure(of->x, 0, 0, width, height);
 }
 
 static void toplevel_configured(struct window *window) {
 	struct x11_window *of = window->owner;
 	const struct desktop_bridge_configure *to = &window->configuration;
-	wlr_xwayland_surface_set_fullscreen(of->x, to->flags & DESKTOP_BRIDGE_FULLSCREEN);
-	wlr_xwayland_surface_configure(of->x, 0, 0, to->width, to->height);
-	if (drawn_at(of, to->width, to->height)) {
+	bool fullscreen = to->flags & DESKTOP_BRIDGE_FULLSCREEN;
+	window->units = fullscreen && of->covers ? to->scale : 120;
+	if (fullscreen && of->covers) {
+		// It may be on another display than the one X knows of.
+		screen_set(to->width, to->height, to->scale);
+	}
+	wlr_xwayland_surface_set_fullscreen(of->x, fullscreen);
+	fit(window);
+	if (is_drawn(window)) {
 		window_apply(window);
 	} else {
 		window_apply_late(window);
@@ -86,18 +134,24 @@ static void popup_configured(struct window *window) {
 	window_apply(window);
 }
 
-// Where a window is for X: toplevels are all at the origin, and popups where they opened from it.
+// Where a window is for X, in the host's units: toplevels are all at the origin, and popups where they opened from it.
 static struct wlr_box bounds(const struct window *window) {
 	const struct x11_window *of = window->owner;
-	return (struct wlr_box){.x = of->x->x, .y = of->x->y, .width = of->x->width, .height = of->x->height};
+	return (struct wlr_box){
+		.x = logical_at(of->x->x, window->units),
+		.y = logical_at(of->x->y, window->units),
+		.width = logical_for(of->x->width, window->units),
+		.height = logical_for(of->x->height, window->units),
+	};
 }
 
 static void popup_placed(struct window *window, const struct desktop_bridge_placed *place) {
 	struct x11_window *of = window->owner;
-	struct wlr_box parent = window->parent ? bounds(window->parent) : (struct wlr_box){0};
+	struct wlr_box parent = window->parent ? bounds(window->parent) : (struct wlr_box){0}, at = bounds(window);
 	int x = parent.x + place->x, y = parent.y + place->y;
-	if (of->x->x != x || of->x->y != y) {
-		wlr_xwayland_surface_configure(of->x, x, y, of->x->width, of->x->height);
+	if (at.x != x || at.y != y) {
+		wlr_xwayland_surface_configure(of->x, pixels_at(x, window->units), pixels_at(y, window->units), of->x->width,
+			of->x->height);
 	}
 }
 
@@ -182,7 +236,8 @@ static struct window *menu_beside(struct x11_window *of, struct window *root) {
 	return last;
 }
 
-// The window an override-redirect window is over: the one it names, or the one with the keyboard.
+// The window an override-redirect window is over: the one it names, or the one with the keyboard. It is measured as that
+// one is from then on.
 static struct window *under(struct x11_window *of) {
 	struct x11_window *parent = of->x->parent ? find(of->x->parent) : NULL;
 	struct window *found = parent && window_is_open(parent->window) ? parent->window : NULL;
@@ -196,7 +251,11 @@ static struct window *under(struct x11_window *of) {
 			found = each->window;
 		}
 	}
-	struct window *menu = found && found->kind == &toplevel_kind ? menu_beside(of, found) : NULL;
+	if (!found) {
+		return NULL;
+	}
+	of->window->units = found->units;
+	struct window *menu = found->kind == &toplevel_kind ? menu_beside(of, found) : NULL;
 	return menu ? menu : found;
 }
 
@@ -242,10 +301,12 @@ static void x11_map(struct wl_listener *listener, void *data) {
 	of->mapped = true;
 	of->tree = wlr_scene_subsurface_tree_create(window->content, x->surface);
 	listen(&of->commit, &x->surface->events.commit, of->commit.notify);
+	of->covers = of->covers || x->fullscreen;
 	window->request.width = x->width;
 	window->request.height = x->height;
 	window->request.flags = 0;
 	window->parent = NULL;
+	window->units = 120;
 	if (x->override_redirect) {
 		window->kind = &popup_kind;
 		window->parent = under(of);
@@ -257,6 +318,9 @@ static void x11_map(struct wl_listener *listener, void *data) {
 				!wlr_xwayland_surface_has_window_type(x, WLR_XWAYLAND_NET_WM_WINDOW_TYPE_TOOLTIP));
 		window->request.kind = takes ? DESKTOP_BRIDGE_POPUP : DESKTOP_BRIDGE_TOOLTIP;
 		window->request.flags = DESKTOP_BRIDGE_TRANSLUCENT;
+		struct wlr_box box = bounds(window);
+		window->request.width = box.width;
+		window->request.height = box.height;
 		anchor_popup(of, &window->request.anchor);
 	} else {
 		window->kind = &toplevel_kind;
@@ -292,8 +356,7 @@ static void x11_unmap(struct wl_listener *listener, void *data) {
 static void x11_commit(struct wl_listener *listener, void *data) {
 	struct x11_window *of = wl_container_of(listener, of, commit);
 	struct window *window = of->window;
-	if (window->configured && window->kind == &toplevel_kind &&
-			drawn_at(of, window->configuration.width, window->configuration.height)) {
+	if (window->configured && window->kind == &toplevel_kind && is_drawn(window)) {
 		window_apply(window);
 	}
 }
@@ -322,11 +385,16 @@ static void x11_configure(struct wl_listener *listener, void *data) {
 		return;
 	}
 	if (window->request.kind == DESKTOP_BRIDGE_DIALOG || (window->request.flags & DESKTOP_BRIDGE_FLOATING)) {
-		window_resize(window, event->width, event->height);
+		// One that is to cover the display no more asks for the size it has then.
+		uint32_t units = of->x->fullscreen ? window->units : 120;
+		window_resize(window, logical_for(event->width, units), logical_for(event->height, units));
 	}
 	// It has the size the host gave, until the host gives another.
-	wlr_xwayland_surface_configure(of->x, 0, 0, window->configured ? window->configuration.width : event->width,
-		window->configured ? window->configuration.height : event->height);
+	if (window->configured) {
+		fit(window);
+	} else {
+		wlr_xwayland_surface_configure(of->x, 0, 0, event->width, event->height);
+	}
 }
 
 static void x11_geometry(struct wl_listener *listener, void *data) {
@@ -337,9 +405,11 @@ static void x11_geometry(struct wl_listener *listener, void *data) {
 	}
 	struct desktop_bridge_anchor anchor;
 	anchor_popup(of, &anchor);
-	if (memcmp(&anchor, &window->request.anchor, sizeof(anchor)) != 0 || window->request.width != of->x->width ||
-			window->request.height != of->x->height) {
-		window_place(window, &anchor, of->x->width, of->x->height);
+	struct wlr_box box = bounds(window);
+	uint32_t width = box.width, height = box.height;
+	if (memcmp(&anchor, &window->request.anchor, sizeof(anchor)) != 0 || window->request.width != width ||
+			window->request.height != height) {
+		window_place(window, &anchor, width, height);
 	}
 }
 
@@ -356,6 +426,7 @@ static void x11_class(struct wl_listener *listener, void *data) {
 
 static void x11_fullscreen(struct wl_listener *listener, void *data) {
 	struct x11_window *of = wl_container_of(listener, of, fullscreen);
+	of->covers = of->covers || of->x->fullscreen;
 	window_set_fullscreen(of->window, of->x->fullscreen);
 }
 
@@ -415,8 +486,35 @@ static void new_surface(struct wl_listener *listener, void *data) {
 	listen(&of->activate, &x->events.request_activate, x11_activate);
 }
 
+static void x11_ready(struct wl_listener *listener, void *data) {
+	static const char name[] = "_XWAYLAND_RANDR_EMU_MONITOR_RECTS";
+	xcb_connection_t *connection = wlr_xwayland_get_xwm_connection(xwayland);
+	xcb_intern_atom_reply_t *reply =
+		xcb_intern_atom_reply(connection, xcb_intern_atom(connection, false, sizeof(name) - 1, name), NULL);
+	emulated_modes = reply ? reply->atom : XCB_ATOM_NONE;
+	free(reply);
+}
+
+// A program set a resolution, or the screen's own again, after it covered the display.
+static bool x11_event(struct wlr_xwayland *of, xcb_generic_event_t *event) {
+	const xcb_property_notify_event_t *changed = (const xcb_property_notify_event_t *)event;
+	if ((event->response_type & 0x7f) == XCB_PROPERTY_NOTIFY && changed->atom == emulated_modes) {
+		struct window *window = x11_by_id(changed->window);
+		if (window && window->kind == &toplevel_kind && window->configured &&
+				(window->configuration.flags & DESKTOP_BRIDGE_FULLSCREEN)) {
+			fit(window);
+		}
+	}
+	return false;
+}
+
+// X takes the screen's logical size for its own where it is told of one, and the pixels of its mode where not.
+static bool is_visible(const struct wl_client *client, const struct wl_global *global, void *data) {
+	return global != bridge.xdg_outputs->global || !xwayland || client != xwayland->server->client;
+}
+
 void x11_start(int display, int abstract, int named) {
-	static struct wl_listener surfaces;
+	static struct wl_listener surfaces, ready;
 	wl_list_init(&windows);
 	struct wlr_xwayland_server_options options = {
 		.lazy = true,
@@ -435,6 +533,9 @@ void x11_start(int display, int abstract, int named) {
 	}
 	// Which wlroots leaves to who makes the server.
 	xwayland->shell_v1 = shell;
+	xwayland->user_event_handler = x11_event;
+	wl_display_set_global_filter(bridge.display, is_visible, NULL);
+	listen(&ready, &xwayland->events.ready, x11_ready);
 	listen(&surfaces, &xwayland->events.new_surface, new_surface);
 	wlr_xwayland_set_seat(xwayland, bridge.seat);
 	// Read when X starts.

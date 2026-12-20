@@ -48,7 +48,8 @@ Licenses                 wlroots's license, and those of each Debian package the
 
 [src](src) is in C, as wlroots is. The bridge is a wlroots *backend* that has no screen: every window
 of the host's is an output of its own ([output.c](src/output.c)), whose scene holds the program's
-surfaces. wlroots draws each window only where it changed, and hands over a program's own buffer
+surfaces. The output has the scale of the window's display, or 1 where an X11 program draws in the
+display's pixels. wlroots draws each window only where it changed, and hands over a program's own buffer
 where that is all there is in the window. Each output's frame goes to the host, and the host's
 answer is the output's next frame.
 
@@ -78,6 +79,7 @@ says.
 - Tray icons, notifications, screen capture and the portals other than file dialogs, links and
   settings.
 - Text input methods and accessibility.
-- X11 programs are not told of the display's scale.
+- X11 programs are not told of the display's scale, and are enlarged unless they
+  [cover the display](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#x11-programs-that-cover-the-display).
 - Programs that need a Wayland protocol beyond xdg-shell and what wlroots's small compositors have,
   such as layer-shell, for panels.

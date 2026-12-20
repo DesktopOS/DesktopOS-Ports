@@ -359,18 +359,26 @@ static void keyboard_captured(struct window *window, bool on) {
 	}
 }
 
+void input_position(const struct window *window, const struct desktop_bridge_input *input, double *x, double *y) {
+	double scale = window->configured ? window->configuration.scale : 120;
+	*x = input->pixel_x * window->units / scale;
+	*y = input->pixel_y * window->units / scale;
+}
+
 void input_handle(const struct desktop_bridge_input *input) {
 	struct window *window = window_find(input->window);
 	if (!window || transfer_handle_input(window, input)) {
 		return;
 	}
 	uint32_t time = now_milliseconds();
+	double x, y;
+	input_position(window, input, &x, &y);
 	switch (input->kind) {
 	case DESKTOP_BRIDGE_KEY:
 		key(input);
 		break;
 	case DESKTOP_BRIDGE_MOTION:
-		point(window, input->x, input->y);
+		point(window, x, y);
 		wlr_seat_pointer_notify_frame(bridge.seat);
 		break;
 	case DESKTOP_BRIDGE_LEAVE:
@@ -383,7 +391,7 @@ void input_handle(const struct desktop_bridge_input *input) {
 		break;
 	case DESKTOP_BRIDGE_BUTTON:
 		if (!window->captures_pointer) {
-			point(window, input->x, input->y);
+			point(window, x, y);
 		}
 		buttons += input->on ? 1 : buttons ? -1 : 0;
 		wlr_seat_pointer_notify_button(bridge.seat, time, input->code,
@@ -391,7 +399,7 @@ void input_handle(const struct desktop_bridge_input *input) {
 		wlr_seat_pointer_notify_frame(bridge.seat);
 		if (!buttons && !window->captures_pointer && window_is_open(window)) {
 			// It may be over another surface than the one that had it.
-			point(window, input->x, input->y);
+			point(window, x, y);
 			wlr_seat_pointer_notify_frame(bridge.seat);
 		}
 		break;
@@ -474,10 +482,11 @@ static void send_cursor(void) {
 	}
 	message.width = texture->width;
 	message.height = texture->height;
-	message.scale = texture->width * 120 / cursor.surface->current.width;
-	message.scale = message.scale ? message.scale : 120;
-	int32_t x = cursor.hotspot_x < 0 ? 0 : cursor.hotspot_x * (int32_t)message.scale / 120;
-	int32_t y = cursor.hotspot_y < 0 ? 0 : cursor.hotspot_y * (int32_t)message.scale / 120;
+	uint32_t scale = texture->width * 120 / cursor.surface->current.width;
+	scale = scale ? scale : 120;
+	int32_t x = cursor.hotspot_x < 0 ? 0 : cursor.hotspot_x * (int32_t)scale / 120;
+	int32_t y = cursor.hotspot_y < 0 ? 0 : cursor.hotspot_y * (int32_t)scale / 120;
+	message.scale = scale * hovered->units / 120;
 	message.hotspot_x = x < (int32_t)message.width ? x : (int32_t)message.width - 1;
 	message.hotspot_y = y < (int32_t)message.height ? y : (int32_t)message.height - 1;
 	_Alignas(uint32_t) uint8_t pixels[MOST_CURSOR];

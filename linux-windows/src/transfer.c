@@ -530,7 +530,8 @@ static void cancel_drag(void) {
 static void drag_over(struct window *window, const struct desktop_bridge_input *input) {
 	struct wlr_seat *seat = bridge.seat;
 	double x, y;
-	struct wlr_scene_node *node = wlr_scene_node_at(&window->scene->tree.node, input->x, input->y, &x, &y);
+	input_position(window, input, &x, &y);
+	struct wlr_scene_node *node = wlr_scene_node_at(&window->scene->tree.node, x, y, &x, &y);
 	struct wlr_scene_surface *scene = node && node->type == WLR_SCENE_NODE_BUFFER
 		? wlr_scene_surface_try_from_buffer(wlr_scene_buffer_from_node(node))
 		: NULL;

@@ -25,6 +25,7 @@ struct window *window_create(const struct window_kind *kind, void *owner) {
 	window->kind = kind;
 	window->owner = owner;
 	window->shown = true;
+	window->units = window->drawn_units = 120;
 	window->scene = wlr_scene_create();
 	window->content = wlr_scene_tree_create(&window->scene->tree);
 	window->late = wl_event_loop_add_timer(bridge.loop, window_is_late, window);
@@ -228,18 +229,20 @@ void window_apply_late(struct window *window) {
 void window_apply(struct window *window) {
 	wl_event_source_timer_update(window->late, 0);
 	const struct desktop_bridge_configure *next = &window->configuration;
-	if (!window->configured || (window->lit && window->drawn.generation == next->generation)) {
+	if (!window->configured || (window->lit && window->drawn.generation == next->generation &&
+			window->drawn_units == window->units)) {
 		return;
 	}
 	window->drawn = *next;
+	window->drawn_units = window->units;
 	window->changed = true;
 	if (!(window->request.flags & DESKTOP_BRIDGE_TRANSLUCENT)) {
+		int width = pixels_for(next->width, window->units), height = pixels_for(next->height, window->units);
 		if (!window->backdrop) {
-			window->backdrop = wlr_scene_rect_create(&window->scene->tree, next->width, next->height,
-				backdrop_colors[bridge.dark]);
+			window->backdrop = wlr_scene_rect_create(&window->scene->tree, width, height, backdrop_colors[bridge.dark]);
 			wlr_scene_node_lower_to_bottom(&window->backdrop->node);
 		}
-		wlr_scene_rect_set_size(window->backdrop, next->width, next->height);
+		wlr_scene_rect_set_size(window->backdrop, width, height);
 		wlr_scene_rect_set_color(window->backdrop, backdrop_colors[bridge.dark]);
 	}
 	output_light(window);

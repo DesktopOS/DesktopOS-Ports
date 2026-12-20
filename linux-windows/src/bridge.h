@@ -19,6 +19,7 @@
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_xdg_output_v1.h>
 #include <wlr/util/log.h>
 
 #define LOG(...) _wlr_log(WLR_ERROR, __VA_ARGS__)
@@ -73,6 +74,9 @@ struct window {
 	struct desktop_bridge_configure configuration;
 	bool configured;
 	bool shown;
+	// How many of its content's units make one of the host's, in 120ths: 120, or the scale of the display for what an X11
+	// program draws in the display's pixels.
+	uint32_t units;
 
 	// What is drawn, and the output that draws it, once the window is configured.
 	struct wlr_scene *scene;
@@ -82,8 +86,9 @@ struct window {
 	struct wlr_scene_output *view;
 	struct wl_listener frame;
 	bool lit;
-	// The size, scale and generation it is drawn at, and whether the output is yet to take them.
+	// The size, scale, generation and units it is drawn at, and whether the output is yet to take them.
 	struct desktop_bridge_configure drawn;
+	uint32_t drawn_units;
 	bool changed;
 	struct wl_event_source *late;
 
@@ -113,6 +118,7 @@ struct bridge {
 	// The screen programs are told of, and where it is.
 	struct wlr_output screen;
 	struct wlr_output_layout *layout;
+	struct wlr_xdg_output_manager_v1 *xdg_outputs;
 	struct wl_list windows;
 	struct wlr_seat *seat;
 	bool dark;
@@ -143,7 +149,12 @@ void screen_set(uint32_t width, uint32_t height, uint32_t scale);
 // The layouts of GPU memory the host takes, from WELCOME, before any window is configured. With none as output_start
 // is called, windows are drawn on the processor, and programs are not offered the GPU to draw theirs with.
 void output_set_modifiers(const uint64_t *modifiers, size_t count);
+// What a length or a position of the host's comes to at `scale`, in 120ths, and one at `scale` in the host's units. Each
+// rounds a length up.
 uint32_t pixels_for(uint32_t logical, uint32_t scale);
+int32_t pixels_at(int32_t logical, uint32_t scale);
+uint32_t logical_for(uint32_t pixels, uint32_t scale);
+int32_t logical_at(int32_t pixels, uint32_t scale);
 
 // window.c: host windows.
 struct window *window_create(const struct window_kind *kind, void *owner);
@@ -183,6 +194,8 @@ void x11_start(int display, int abstract, int named);
 // input.c: the keyboard and the pointer.
 void input_start(void);
 void input_handle(const struct desktop_bridge_input *input);
+// Where the pointer is, in the units of the window's content.
+void input_position(const struct window *window, const struct desktop_bridge_input *input, double *x, double *y);
 void input_window_gone(struct window *window);
 void input_reset(void);
 // The focused window has a surface to give the keyboard to that it did not.

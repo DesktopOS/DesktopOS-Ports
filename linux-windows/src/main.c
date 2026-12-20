@@ -16,7 +16,6 @@
 #include <wlr/types/wlr_single_pixel_buffer_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_viewporter.h>
-#include <wlr/types/wlr_xdg_output_v1.h>
 
 // How often the bridge looks whether anything uses it, which it ends after the second look to find nothing.
 #define IDLE_MILLISECONDS 15000
@@ -117,7 +116,7 @@ int main(int count, char **arguments) {
 	wlr_single_pixel_buffer_manager_v1_create(bridge.display);
 	wlr_presentation_create(bridge.display, &bridge.backend, 2);
 	bridge.layout = wlr_output_layout_create(bridge.display);
-	wlr_xdg_output_manager_v1_create(bridge.display, bridge.layout);
+	bridge.xdg_outputs = wlr_xdg_output_manager_v1_create(bridge.display, bridge.layout);
 	// Until the host says.
 	screen_set(1920, 1080, 120);
 

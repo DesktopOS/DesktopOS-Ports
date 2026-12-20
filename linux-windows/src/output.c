@@ -49,6 +49,28 @@ uint32_t pixels_for(uint32_t logical, uint32_t scale) {
 	return (uint32_t)(((uint64_t)logical * scale + 119) / 120);
 }
 
+int32_t pixels_at(int32_t logical, uint32_t scale) {
+	int64_t product = (int64_t)logical * scale;
+	return (int32_t)(product >= 0 ? (product + 119) / 120 : product / 120);
+}
+
+uint32_t logical_for(uint32_t pixels, uint32_t scale) {
+	return (uint32_t)(((uint64_t)pixels * 120 + scale - 1) / scale);
+}
+
+int32_t logical_at(int32_t pixels, uint32_t scale) {
+	int64_t product = (int64_t)pixels * 120;
+	return (int32_t)((product >= 0 ? product : product - scale + 1) / scale);
+}
+
+// The size and scale of the window's output. A content unit is a logical one to wlroots.
+static void set_mode(const struct window *window, struct wlr_output_state *state) {
+	const struct desktop_bridge_configure *drawn = &window->drawn;
+	uint32_t width = pixels_for(drawn->width, drawn->scale), height = pixels_for(drawn->height, drawn->scale);
+	wlr_output_state_set_custom_mode(state, width, height, drawn->refresh);
+	wlr_output_state_set_scale(state, (float)drawn->scale / window->drawn_units);
+}
+
 static void attached_release(struct attached *attached) {
 	if (attached->held) {
 		attached->held = false;
@@ -458,14 +480,12 @@ static void output_frame(struct wl_listener *listener, void *data) {
 		return;
 	}
 	// A picture of the size the window had would be refused: the program's next is of the size it has.
-	bool current = window->drawn.generation == window->configuration.generation;
+	bool current = window->drawn.generation == window->configuration.generation && window->drawn_units == window->units;
 	if (current && (window->changed || wlr_scene_output_needs_frame(window->view))) {
 		struct wlr_output_state state;
 		wlr_output_state_init(&state);
 		if (window->changed) {
-			wlr_output_state_set_custom_mode(&state, pixels_for(window->drawn.width, window->drawn.scale),
-				pixels_for(window->drawn.height, window->drawn.scale), window->drawn.refresh);
-			wlr_output_state_set_scale(&state, window->drawn.scale / 120.0f);
+			set_mode(window, &state);
 		}
 		if (wlr_scene_output_build_state(window->view, &state, NULL) &&
 				wlr_output_commit_state(&window->output, &state)) {
@@ -483,9 +503,7 @@ void output_light(struct window *window) {
 		struct wlr_output_state state;
 		wlr_output_state_init(&state);
 		wlr_output_state_set_enabled(&state, true);
-		wlr_output_state_set_custom_mode(&state, pixels_for(window->drawn.width, window->drawn.scale),
-			pixels_for(window->drawn.height, window->drawn.scale), window->drawn.refresh);
-		wlr_output_state_set_scale(&state, window->drawn.scale / 120.0f);
+		set_mode(window, &state);
 		if (window->request.flags & DESKTOP_BRIDGE_TRANSLUCENT) {
 			wlr_output_state_set_render_format(&state, DRM_FORMAT_ARGB8888);
 		}
@@ -569,6 +587,10 @@ static bool screen_commit(struct wlr_output *output, const struct wlr_output_sta
 static const struct wlr_output_impl screen_output = {.commit = screen_commit, .destroy = output_destroy};
 
 void screen_set(uint32_t width, uint32_t height, uint32_t scale) {
+	if (bridge.screen.impl && bridge.screen.width == (int)pixels_for(width, scale) &&
+			bridge.screen.height == (int)pixels_for(height, scale) && bridge.screen.scale == scale / 120.0f) {
+		return;
+	}
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
