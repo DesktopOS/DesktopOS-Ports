@@ -168,12 +168,12 @@ set for the same OS release adds a count, `2026.12.07-2`. Its files are on this 
 On DesktopOS, one line in Terminal installs a bundle of the running release, here Doom:
 
 ```sh
-mkdir -p /User/Apps && curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
+curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -r)/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps
 ```
 
-`uname -r` prints the OS release and `uname -m` the architecture, and a new user volume has no
-`/User/Apps` until something makes it. An application is in the launcher at once, and a command
-runs by name from the next prompt. Remove a bundle's folder before unpacking a newer copy over it.
+`uname -r` prints the OS release and `uname -m` the architecture. An application is in the
+launcher at once, and a command runs by name from the next prompt. Remove a bundle's folder before
+unpacking a newer copy over it.
 
 `./ports.py release` makes a release's files:
 

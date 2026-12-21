@@ -1886,7 +1886,7 @@ def release_notes(name: str, version: str, listed: list[dict], source: str) -> s
         f"In Terminal on DesktopOS {version}, with the bundle's name in place of `Doom`:",
         "",
         "```sh",
-        f"mkdir -p /User/Apps && curl -L {base}/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps",
+        f"curl -L {base}/Doom-$(uname -r)-$(uname -m).tar.gz | tar -xz -C /User/Apps",
         "```",
         "",
         "`uname -r` is the OS release and `uname -m` the architecture. An application is in the launcher at once, and "
