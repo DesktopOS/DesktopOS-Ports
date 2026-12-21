@@ -1825,8 +1825,11 @@ def release(options: argparse.Namespace) -> None:
                 "port": port,
                 "bundle": module.BUNDLE,
                 "summary": summary(module),
-                # How a person starts it: from the launcher, or from Terminal by name. A media extension is neither.
+                # How a person starts it: from the launcher, or from Terminal by name. A media extension is neither, and
+                # nor is a bundle with no program of its own name, such as Linux.
                 "launcher": bool(getattr(module, "APPLICATION", None)),
+                "command": not getattr(module, "MEDIA", None)
+                and all((bundle / module.BUNDLE).is_file() for bundle in staged.values()),
                 "extension": bool(getattr(module, "MEDIA", None)),
                 "upstream": origin(port, module),
                 "files": files,
@@ -1901,11 +1904,12 @@ def release_notes(name: str, version: str, listed: list[dict], source: str) -> s
     ]
     for entry in listed:
         upstream_of = entry["upstream"]
-        kind = "" if entry["launcher"] or entry["extension"] else " Run it from Terminal."
+        kind = " Run it from Terminal." if entry["command"] and not entry["launcher"] else ""
+        # An upstream that is an archive is named by its file, and one that is a repository by the commit.
+        built = upstream_of["revision"][:12] if "revision" in upstream_of else upstream_of["url"].rsplit("/", 1)[1]
         readme = f"https://github.com/{REPOSITORY}/blob/{name}/{entry['port']}/README.md"
         lines.append(
-            f"| [`{entry['bundle']}`]({readme}) | {entry['summary']}{kind} | "
-            f"[{upstream_of['revision'][:12]}]({upstream_of['url']}) |"
+            f"| [`{entry['bundle']}`]({readme}) | {entry['summary']}{kind} | [{built}]({upstream_of['url']}) |"
         )
     lines += [
         "",
@@ -1914,6 +1918,11 @@ def release_notes(name: str, version: str, listed: list[dict], source: str) -> s
         f"`{source}` holds this repository at the release's commit with each upstream it pins as a submodule: the "
         "recipes, the patches and the code they apply to. Chromium's source is not in it: `chromium/port.py` names "
         "the revision `gclient` fetches, and `chromium/patches` what is changed.",
+        "",
+        "Nor is the source of the programs in the `Linux` bundle, some of which are under the GPL: "
+        "`Licenses/Source.txt` in the bundle says where each one's is. For at least three years from this release, "
+        "anyone who asks in [an issue]"
+        f"(https://github.com/{REPOSITORY}/issues) is given a complete copy, for no more than the cost of sending it.",
         "",
         "## Checking a download",
         "",

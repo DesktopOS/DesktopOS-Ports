@@ -1,4 +1,4 @@
-"""linux: the Linux kernel and system image that DesktopOS's virtual machines run. See README.md."""
+"""linux: the Linux that DesktopOS's `linux` command runs programs in, a kernel and a system image. See README.md."""
 
 import gzip
 import io
@@ -25,9 +25,6 @@ ARCHITECTURES = ("x86_64", "aarch64")
 # Not an application: VmManager reads it.
 APPLICATION = None
 
-# How DesktopOS will fetch it at first use is not decided, so no release holds it yet.
-RELEASE = False
-
 # Linux's disk and its saved states, which a machine's data volume needs room for.
 ROOM = 1 << 30
 
@@ -42,6 +39,14 @@ ALPINE = {
         "sha256": "d5b86450b26f7c28fd3a9384615e5b7054d1fb16addcabd8444478598dfb7672",
     },
 }
+
+# Where Alpine keeps its packages' recipes, by the commit a package was built from, and copies of the archives the
+# recipes name.
+APORTS = "https://git.alpinelinux.org/aports/tree/main/{origin}?id={commit}"
+DISTFILES = "https://distfiles.alpinelinux.org/distfiles/v3.25/"
+
+# The repository a request for source goes to.
+REPOSITORY = "https://github.com/DesktopOS/DesktopOS-Ports"
 
 # Docker's engine, which the agent starts for the first connection to it: the static programs Docker releases for Linux,
 # but for its command and containerd's, which nothing in Linux runs.
@@ -412,9 +417,55 @@ def build_image(port, agent, template, graphics, windows):
     return image
 
 
+def sources(alpine):
+    """Source.txt: where the source of what is under the GPL and the LGPL is, and the written offer of it that version 2
+    of the GPL asks for (section 3b) where the source is not beside the program. `alpine` is the fields of the image's
+    Alpine packages in its package database."""
+    built = {}
+    for fields in alpine:
+        built.setdefault((fields["o"], fields["c"]), []).append(f"{fields['P']} {fields['V']}")
+    recipes = [
+        f"{', '.join(packages)}:\n    {APORTS.format(origin=origin, commit=commit)}"
+        for (origin, commit), packages in sorted(built.items())
+    ]
+    return "\n".join(
+        [
+            "This bundle holds programs under the GNU General Public License and the GNU Lesser General Public",
+            "License. This file says where their source is, and offers it.",
+            "",
+            "An offer of the source",
+            "",
+            "For at least three years after the release that holds this bundle was published, anyone who asks is",
+            "given a complete machine-readable copy of the corresponding source of those programs, for no more than",
+            "the cost of sending it. Ask by opening an issue that names the release:",
+            f"    {REPOSITORY}/issues",
+            "",
+            "Linux (Kernel)",
+            "",
+            f"    {ARCHIVE['url']}",
+            f"    SHA-256 {ARCHIVE['sha256']}",
+            "with the patches in linux/patches, the configuration in linux/config and the script that builds it,",
+            f"linux/port.py, at the release's tag in {REPOSITORY}",
+            "",
+            "Alpine Linux's packages (System.img)",
+            "",
+            "Each was built from the recipe and patches at the address after it. The recipe names the archive of the",
+            f"source, and Alpine keeps copies of those in {DISTFILES}",
+            "",
+            *recipes,
+            "",
+            "Debian's packages (System.img)",
+            "",
+            "Debian.txt, beside this file, names the directory that holds each one's source.",
+            "",
+        ]
+    )
+
+
 def licenses(port, image_tar, bundles):
     """The licenses of what the bundle holds: Linux's, a list of the Alpine packages in the image, each with the
-    license its package names, Docker's engine's, and those of the bundles whose files it has."""
+    license its package names, Docker's engine's, and those of the bundles whose files it has. With them is where its
+    source is."""
     found = {
         "Licenses/Linux.txt": port.source / "COPYING",
         "Licenses/GPL-2.0.txt": port.source / "LICENSES" / "preferred" / "GPL-2.0",
@@ -434,13 +485,18 @@ def licenses(port, image_tar, bundles):
     with tarfile.open(image_tar) as tar:
         database = tar.extractfile("./lib/apk/db/installed").read().decode()
     lines = ["The system image holds these Alpine Linux packages, each under the license named.", ""]
+    alpine = []
     for package in database.split("\n\n"):
         fields = dict(line.split(":", 1) for line in package.splitlines() if len(line) > 2 and line[1] == ":")
         if "P" in fields:
+            alpine.append(fields)
             lines.append(f"{fields['P']} {fields.get('V', '')}: {fields.get('L', 'unknown')}")
     listing = port.build / "Alpine.txt"
     listing.write_text("\n".join(lines) + "\n")
     found["Licenses/Alpine.txt"] = listing
+    offer = port.build / "Source.txt"
+    offer.write_text(sources(alpine))
+    found["Licenses/Source.txt"] = offer
     for bundle in bundles:
         found.update({f"Licenses/{path.name}": path for path in sorted((bundle / "Licenses").iterdir())})
     return found

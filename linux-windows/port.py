@@ -374,8 +374,9 @@ def session_files(port, toolchain, sysroot, bridge):
     return files, links
 
 
-def licenses(port, sysroot, files):
-    """wlroots's license, and each Debian package's own whose files the root has, followed by those they name."""
+def licenses(port, sysroot, files, sources):
+    """wlroots's license, and each Debian package's own whose files the root has, followed by those they name.
+    `sources` is packages.json's entry for each package, whose directory in the archive holds its source too."""
     owners = json.loads((sysroot / OWNERS).read_text())
     taken = {path.relative_to(sysroot).as_posix() for path in files.values() if path.is_relative_to(sysroot)}
     packages = {owners[name] for name in taken}
@@ -384,7 +385,11 @@ def licenses(port, sysroot, files):
         text = (sysroot / "usr" / "share" / "doc" / package / "copyright").read_text(errors="replace")
         texts.setdefault(text, []).append(package)
         common.update(re.findall(r"/usr/share/common-licenses/([A-Za-z0-9.-]*[A-Za-z0-9])", text))
-    parts = ["The session's programs and libraries are these packages of Debian 13's, each under the license after it."]
+    addresses = [f"{package}: {DEBIAN}/{Path(sources[package]['path']).parent}/" for package in sorted(packages)]
+    parts = [
+        "The session's programs and libraries are of these packages of Debian 13's. The directory after each holds its "
+        "source, and its license is below.\n\n" + "\n".join(addresses)
+    ]
     parts += [f"{', '.join(names)}\n\n{text.strip()}" for text, names in texts.items()]
     for name in sorted(common):
         path = sysroot / "usr" / "share" / "common-licenses" / name
@@ -410,6 +415,6 @@ def build(port):
     files, links = session_files(port, toolchain, sysroot, bridge)
     port.stage(
         None,
-        files={f"{SESSION}/{name}": path for name, path in files.items()} | licenses(port, sysroot, files),
+        files={f"{SESSION}/{name}": path for name, path in files.items()} | licenses(port, sysroot, files, packages),
         links={f"{SESSION}/{name}": target for name, target in links.items()},
     )

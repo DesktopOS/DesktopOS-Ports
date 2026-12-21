@@ -9,7 +9,7 @@ bundle for x86_64 and aarch64. The image also has what programs with windows nee
 which [linux-windows](../linux-windows/README.md) builds, and on x86_64 the GPU drivers for Linux's
 programs, which [linux-mesa](../linux-mesa/README.md) and
 [linux-media-driver](../linux-media-driver/README.md) build. It is not a program: VmManager reads its
-files. No release holds it.
+files.
 
 ## Building and installing
 
@@ -31,6 +31,7 @@ Linux/Licenses/wlroots.txt         the window bridge's library's, with Debian.tx
                                    its session has files of
 Linux/Licenses/Mesa.txt            on x86_64, Mesa's, with media-driver.txt and those of what is
                                    linked into the two
+Linux/Licenses/Source.txt          where the source of all of it is, and the offer of a copy
 ```
 
 It builds linux-windows too, and for x86_64 the ports of the GPU drivers.
@@ -41,6 +42,18 @@ tree are on a case-sensitive disk image (`CASE_SENSITIVE` in [the recipes](../RE
 For a QEMU run, with the machine stopped, `./ports.py install linux --mode test --arch aarch64`
 puts it in the test media's data volume as `/User/Apps/Linux`, which the suite's `linux` test
 needs, and without `--mode` in the production build's.
+
+## Source
+
+The kernel, BusyBox, apk-tools and some of the Debian packages are under the GPL, and others under the
+LGPL, so whoever is given the bundle has a right to their source. `Licenses/Source.txt` names it by
+exact address: the kernel's archive, the commit of Alpine's recipe for each package, and the
+directory of a dated snapshot of Debian's archive for each of Debian's. This repository has the
+kernel's patches and configuration.
+
+The addresses are other projects' and may stop working, so the file also makes the written offer of
+section 3b of the GPL's version 2: a copy to anyone who asks, for three years after the release. Keep
+a copy of those sources for each release that holds the bundle until then.
 
 ## How it is built
 

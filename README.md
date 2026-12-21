@@ -161,8 +161,8 @@ set for the same OS release adds a count, `2026.12.07-2`. Its files are on this 
 | File | Contents |
 |---|---|
 | `<Bundle>-<OS release>-<arch>.tar.gz` | One bundle, as the folder `<Bundle>` |
-| `DesktopOS-Ports-<OS release>-source.tar.gz` | This repository at the release's commit, with every upstream that is a submodule. A gclient port's upstream is not in it; its recipe names the revision |
-| `index.json` | The OS release, the commits of the SDK and of this repository, and each bundle's port, upstream revision, files, sizes and SHA-256 digests |
+| `DesktopOS-Ports-<OS release>-source.tar.gz` | This repository at the release's commit, with every upstream that is a submodule. A gclient port's upstream is not in it, nor one that is an archive; its recipe names the revision or the archive |
+| `index.json` | The OS release, the commits of the SDK and of this repository, and each bundle's port, upstream revision or archive, files, sizes and SHA-256 digests |
 | `SHA256SUMS` | The digests of the other files, for `shasum -a 256 -c` |
 
 On DesktopOS, one line in Terminal installs a bundle of the running release, here Doom:
@@ -174,6 +174,10 @@ curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -
 `uname -r` prints the OS release and `uname -m` the architecture. An application is in the
 launcher at once, and a command runs by name from the next prompt. Remove a bundle's folder before
 unpacking a newer copy over it.
+
+The `Linux` bundle holds programs under the GPL whose source is not in the source archive. Its
+`Licenses/Source.txt` says where each one's is, and it and the release's notes offer a copy to anyone
+who asks for three years, which takes keeping one ([linux](linux/README.md#source)).
 
 `./ports.py release` makes a release's files:
 
