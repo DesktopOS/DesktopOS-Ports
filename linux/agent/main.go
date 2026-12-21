@@ -55,6 +55,7 @@ func prepare() {
 		logf("setting the host name: %v", err)
 	}
 	raiseLimits()
+	prepareCompression()
 	completeDevices()
 	openGraphicsNodes()
 	followDevices()

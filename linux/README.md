@@ -49,7 +49,8 @@ needs, and without `--mode` in the production build's.
   [config/aarch64.config](config/aarch64.config): what the guest's machine has (virtio-mmio devices,
   and on x86_64 an I/O APIC, the x2APIC and KVM's paravirtual interface, on aarch64 a devicetree,
   PSCI and a GICv3), stolen time, what gives memory back to the host (the balloon, compaction, and
-  the memory control group and pressure figures the agent's reclaim uses), virtio-mem and the
+  the memory control group and pressure figures the agent's reclaim uses), swap to zram with LZ4 and
+  the multi-gen LRU, virtio-mem and the
   memory hot-plug it grows Linux by, the system image's file
   systems, the disk's and virtio-fs with DAX for the host's shared folders, inotify, BPF and the
   network namespace the agent's socket lookup program is attached to, the parts of nftables that
@@ -136,7 +137,10 @@ needs, and without `--mode` in the production build's.
   [Docker](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#docker)). A
   pressure trigger on `/proc/pressure/memory` wakes it when Linux's processes wait for memory, and
   it tells the worker, which lets Linux grow ([memory.go](agent/memory.go),
-  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#memory)). It
+  [memory](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#memory)). It makes
+  zram Linux's swap as Linux starts, and has Linux compress programs' memory into it when the
+  worker asks for memory back
+  ([compressing Linux's memory](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#compressing-linuxs-memory)). It
   mounts the disk and the shared folders only once the worker says so, after saving the guest as it
   first starts, and readies Linux to be saved by writing out what Linux has not and dropping its
   caches, the shared folders staying mounted; a resumed guest's agent connects to the worker again
