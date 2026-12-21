@@ -209,6 +209,10 @@ expect:
   processor time and creation time (`process_handle_desktopos.cc`,
   `process_iterator_desktopos.cc`, `process_metrics_desktopos.cc`, `process_desktopos.cc`). A
   child a signal or a crash ended is reported as one, through `waitpid`'s `WIFSIGNALED`.
+- **Memory pressure** comes from the OS's pressure object, which a thread of the browser's watches
+  with the OS's executor (`system_memory_pressure_evaluator_desktopos.cc`, after Fuchsia's): its
+  warning level is Chromium's moderate and its critical level Chromium's critical, renotified while
+  either lasts, as on the other systems with an evaluator.
 - **Mojo's channels** are its POSIX channel over `AF_UNIX` socket pairs, which are kernel
   channels underneath; `SCM_RIGHTS` passes sockets, handle descriptors and regular files, so a
   `base::File` travels as Mojo's platform handle. A passed file starts at the sender's position

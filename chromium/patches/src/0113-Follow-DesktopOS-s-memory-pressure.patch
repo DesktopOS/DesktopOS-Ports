@@ -1,0 +1,284 @@
+Subject: Follow DesktopOS's memory pressure
+
+Chromium had no system memory pressure on DesktopOS, so it never trimmed
+its caches or discarded a tab however short the machine ran. The new
+evaluator watches the OS's pressure object on a thread of its own, which
+runs the OS's executor, and votes its warning level as moderate and its
+critical level as critical, renotifying while either lasts as Fuchsia's
+evaluator does. The browser creates its memory pressure monitor on
+DesktopOS as on the other systems that have one.
+---
+ components/memory_pressure/BUILD.gn           |  10 ++
+ .../system_memory_pressure_evaluator.cc       |   6 +
+ ...tem_memory_pressure_evaluator_desktopos.cc | 136 ++++++++++++++++++
+ ...stem_memory_pressure_evaluator_desktopos.h |  58 ++++++++
+ content/browser/browser_main_loop.cc          |   3 +-
+ 5 files changed, 212 insertions(+), 1 deletion(-)
+ create mode 100644 components/memory_pressure/system_memory_pressure_evaluator_desktopos.cc
+ create mode 100644 components/memory_pressure/system_memory_pressure_evaluator_desktopos.h
+
+diff --git a/components/memory_pressure/BUILD.gn b/components/memory_pressure/BUILD.gn
+index 0764777b5e..0343810c2b 100644
+--- a/components/memory_pressure/BUILD.gn
++++ b/components/memory_pressure/BUILD.gn
+@@ -43,6 +43,16 @@ source_set("memory_pressure") {
+       "system_memory_pressure_evaluator_fuchsia.h",
+     ]
+   }
++
++  if (is_desktopos) {
++    sources += [
++      "system_memory_pressure_evaluator_desktopos.cc",
++      "system_memory_pressure_evaluator_desktopos.h",
++    ]
++
++    # The OS library, for its executor and the pressure object, from the SDK.
++    libs = [ "base-cpp" ]
++  }
+ }
+ 
+ source_set("unit_tests") {
+diff --git a/components/memory_pressure/system_memory_pressure_evaluator.cc b/components/memory_pressure/system_memory_pressure_evaluator.cc
+index f6f5a15639..0a2ffb3926 100644
+--- a/components/memory_pressure/system_memory_pressure_evaluator.cc
++++ b/components/memory_pressure/system_memory_pressure_evaluator.cc
+@@ -16,6 +16,8 @@
+ #include "components/memory_pressure/system_memory_pressure_evaluator_mac.h"
+ #elif BUILDFLAG(IS_WIN)
+ #include "components/memory_pressure/system_memory_pressure_evaluator_win.h"
++#elif BUILDFLAG(IS_DESKTOPOS)
++#include "components/memory_pressure/system_memory_pressure_evaluator_desktopos.h"
+ #endif
+ 
+ namespace memory_pressure {
+@@ -39,6 +41,10 @@ SystemMemoryPressureEvaluator::CreateDefaultSystemEvaluator(
+       std::make_unique<memory_pressure::win::SystemMemoryPressureEvaluator>(
+           monitor->CreateVoter());
+   return evaluator;
++#elif BUILDFLAG(IS_DESKTOPOS)
++  return std::make_unique<
++      memory_pressure::SystemMemoryPressureEvaluatorDesktopOS>(
++      monitor->CreateVoter());
+ #else
+   // Chrome OS and Chromecast evaluators are created in separate components.
+   return nullptr;
+diff --git a/components/memory_pressure/system_memory_pressure_evaluator_desktopos.cc b/components/memory_pressure/system_memory_pressure_evaluator_desktopos.cc
+new file mode 100644
+index 0000000000..5e84267be0
+--- /dev/null
++++ b/components/memory_pressure/system_memory_pressure_evaluator_desktopos.cc
+@@ -0,0 +1,136 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "components/memory_pressure/system_memory_pressure_evaluator_desktopos.h"
++
++#include <base/executor.h>
++#include <base/object.h>
++#include <base/system/object.h>
++#include <base/system/system.h>
++
++#include <utility>
++
++#include "base/check.h"
++#include "base/functional/bind.h"
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/task/bind_post_task.h"
++#include "base/threading/platform_thread.h"
++#include "components/memory_pressure/memory_pressure_voter.h"
++
++namespace memory_pressure {
++
++namespace {
++
++// The thread the OS's executor runs on, started with the first evaluator.
++class PressureThread : public base::PlatformThread::Delegate {
++ public:
++  PressureThread() {
++    CHECK(executor_.valid());
++    CHECK(base::PlatformThread::CreateNonJoinable(0, this));
++  }
++
++  desktop::base::Executor& executor() { return executor_; }
++
++  void ThreadMain() override {
++    base::PlatformThread::SetName("DesktopOSMemoryPressure");
++    executor_.run();
++  }
++
++ private:
++  desktop::base::Executor executor_;
++};
++
++desktop::base::Executor& PressureExecutor() {
++  static base::NoDestructor<PressureThread> thread;
++  return thread->executor();
++}
++
++base::MemoryPressureLevel LevelOf(uint32_t signals) {
++  if (signals & desktop::kSignalPressureCritical) {
++    return base::MEMORY_PRESSURE_LEVEL_CRITICAL;
++  }
++  if (signals & desktop::kSignalPressureWarning) {
++    return base::MEMORY_PRESSURE_LEVEL_MODERATE;
++  }
++  return base::MEMORY_PRESSURE_LEVEL_NONE;
++}
++
++using Report = base::RepeatingCallback<void(base::MemoryPressureLevel)>;
++
++// Reports each level the system enters, starting with the one it is at, until
++// `stopped` is set. The object asserts exactly one level's signal, so the
++// first wait, for any of them, ends at once, and each later one waits for any
++// level but the one last reported.
++desktop::base::Task Watch(std::shared_ptr<std::atomic_bool> stopped,
++                          Report report) {
++  desktop::PressureHandle pressure;
++  if (desktop::base::systemPressureObject(&pressure) !=
++      desktop::SystemCallError::kSuccess) {
++    LOG(ERROR) << "The memory pressure object could not be had.";
++    co_return;
++  }
++  desktop::base::OwnedHandle held(pressure);
++  auto wanted = desktop::kSignalPressure;
++  while (!stopped->load()) {
++    desktop::base::Awaitable change(PressureExecutor(), pressure, wanted);
++    if (co_await change != desktop::SystemCallError::kSuccess) {
++      co_return;
++    }
++    auto level = change.observed() & desktop::kSignalPressure;
++    if (stopped->load()) {
++      co_return;
++    }
++    report.Run(LevelOf(level));
++    wanted = desktop::kSignalPressure & ~level;
++  }
++}
++
++}  // namespace
++
++SystemMemoryPressureEvaluatorDesktopOS::SystemMemoryPressureEvaluatorDesktopOS(
++    std::unique_ptr<memory_pressure::MemoryPressureVoter> voter)
++    : memory_pressure::SystemMemoryPressureEvaluator(std::move(voter)) {
++  auto report = base::BindPostTaskToCurrentDefault(base::BindRepeating(
++      &SystemMemoryPressureEvaluatorDesktopOS::OnLevelChanged,
++      weak_factory_.GetWeakPtr()));
++  PressureExecutor().post([stopped = stopped_, report = std::move(report)] {
++    PressureExecutor().spawn(Watch(stopped, report));
++  });
++}
++
++SystemMemoryPressureEvaluatorDesktopOS::
++    ~SystemMemoryPressureEvaluatorDesktopOS() {
++  stopped_->store(true);
++}
++
++void SystemMemoryPressureEvaluatorDesktopOS::OnLevelChanged(
++    base::MemoryPressureLevel new_level) {
++  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
++
++  renotify_current_vote_timer_.Stop();
++
++  base::MemoryPressureLevel old_vote = current_vote();
++  VLOG(1) << "MemoryPressureLevel: " << new_level;
++
++  // Set the new vote, and determine whether to notify listeners.
++  SetCurrentVote(new_level);
++  switch (new_level) {
++    case base::MEMORY_PRESSURE_LEVEL_NONE:
++      // Only notify when transitioning to no pressure.
++      SendCurrentVote(old_vote != base::MEMORY_PRESSURE_LEVEL_NONE);
++      break;
++    case base::MEMORY_PRESSURE_LEVEL_MODERATE:
++    case base::MEMORY_PRESSURE_LEVEL_CRITICAL:
++      SendCurrentVote(true);
++      renotify_current_vote_timer_.Start(
++          FROM_HERE, kRenotifyVotePeriod,
++          base::BindRepeating(
++              &SystemMemoryPressureEvaluatorDesktopOS::SendCurrentVote,
++              base::Unretained(this), true));
++      break;
++  }
++}
++
++}  // namespace memory_pressure
+diff --git a/components/memory_pressure/system_memory_pressure_evaluator_desktopos.h b/components/memory_pressure/system_memory_pressure_evaluator_desktopos.h
+new file mode 100644
+index 0000000000..03ea947237
+--- /dev/null
++++ b/components/memory_pressure/system_memory_pressure_evaluator_desktopos.h
+@@ -0,0 +1,58 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef COMPONENTS_MEMORY_PRESSURE_SYSTEM_MEMORY_PRESSURE_EVALUATOR_DESKTOPOS_H_
++#define COMPONENTS_MEMORY_PRESSURE_SYSTEM_MEMORY_PRESSURE_EVALUATOR_DESKTOPOS_H_
++
++#include <atomic>
++#include <memory>
++
++#include "base/memory/weak_ptr.h"
++#include "base/sequence_checker.h"
++#include "base/timer/timer.h"
++#include "components/memory_pressure/system_memory_pressure_evaluator.h"
++
++namespace memory_pressure {
++class MemoryPressureVoter;
++
++// Follows DesktopOS's memory pressure object, whose warning and critical
++// levels are Chromium's moderate and critical. Votes are sent immediately when
++// the level rises above none, and periodically until it drops back to none,
++// which is sent once. The object is watched on a thread of its own, which runs
++// the OS's executor.
++class SystemMemoryPressureEvaluatorDesktopOS
++    : public SystemMemoryPressureEvaluator {
++ public:
++  using SystemMemoryPressureEvaluator::SendCurrentVote;
++
++  explicit SystemMemoryPressureEvaluatorDesktopOS(
++      std::unique_ptr<memory_pressure::MemoryPressureVoter> voter);
++
++  ~SystemMemoryPressureEvaluatorDesktopOS() override;
++
++  SystemMemoryPressureEvaluatorDesktopOS(
++      const SystemMemoryPressureEvaluatorDesktopOS&) = delete;
++  SystemMemoryPressureEvaluatorDesktopOS& operator=(
++      const SystemMemoryPressureEvaluatorDesktopOS&) = delete;
++
++ private:
++  void OnLevelChanged(base::MemoryPressureLevel level);
++
++  // Set when this evaluator is destroyed, so the watch stops at the next
++  // level it hears of.
++  std::shared_ptr<std::atomic_bool> stopped_ =
++      std::make_shared<std::atomic_bool>(false);
++
++  // Timer that will re-notify with the current vote at regular interval.
++  base::RepeatingTimer renotify_current_vote_timer_;
++
++  SEQUENCE_CHECKER(sequence_checker_);
++
++  base::WeakPtrFactory<SystemMemoryPressureEvaluatorDesktopOS> weak_factory_{
++      this};
++};
++
++}  // namespace memory_pressure
++
++#endif  // COMPONENTS_MEMORY_PRESSURE_SYSTEM_MEMORY_PRESSURE_EVALUATOR_DESKTOPOS_H_
+diff --git a/content/browser/browser_main_loop.cc b/content/browser/browser_main_loop.cc
+index 0559ec1a95..438f65a4b3 100644
+--- a/content/browser/browser_main_loop.cc
++++ b/content/browser/browser_main_loop.cc
+@@ -380,7 +380,8 @@ CreateMemoryPressureMonitor(const base::CommandLine& command_line) {
+   std::unique_ptr<memory_pressure::MultiSourceMemoryPressureMonitor> monitor;
+ 
+ #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_FUCHSIA) || \
+-    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID)
++    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || \
++    BUILDFLAG(IS_DESKTOPOS)
+   monitor =
+       std::make_unique<memory_pressure::MultiSourceMemoryPressureMonitor>();
+ #endif
