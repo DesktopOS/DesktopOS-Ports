@@ -105,6 +105,12 @@ struct window {
 	bool captures_pointer, captures_keyboard;
 };
 
+// A font of the host's: its family, and its size in logical units.
+struct font {
+	char family[257];
+	uint32_t size;
+};
+
 struct bridge {
 	struct wl_display *display;
 	struct wl_event_loop *loop;
@@ -121,7 +127,10 @@ struct bridge {
 	struct wlr_xdg_output_manager_v1 *xdg_outputs;
 	struct wl_list windows;
 	struct wlr_seat *seat;
+	// How the host's programs look: whether its colors are dark, and the fonts of its window text and terminal
+	// text, each without a family until the host names one.
 	bool dark;
+	struct font ui_font, monospace_font;
 	// Whether the host has been asked to keep the screen on.
 	bool holding;
 };
@@ -217,7 +226,8 @@ void transfer_window_gone(struct window *window);
 void portal_start(void);
 // Whether a program waits for a dialog's answer.
 bool portal_busy(void);
-void portal_appearance(void);
+// Tells programs how the host's programs look, as it changes, with its fonts where `fonts` says they changed.
+void portal_appearance(bool fonts);
 // The worker is gone, and with it every dialog.
 void portal_lost(void);
 void portal_handle_chosen(const struct desktop_bridge_chosen *chosen, const char *paths, size_t length);

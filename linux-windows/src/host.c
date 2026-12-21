@@ -22,7 +22,8 @@ static struct {
 	struct wl_event_source *source;
 	struct wl_event_source *retry;
 	bool connecting;
-	bool welcomed, serving;
+	// Whether WELCOME and the APPEARANCE after it have come, since the connection was made.
+	bool welcomed, appeared, serving;
 	struct desktop_bridge_welcome welcome;
 
 	// What is still to be written, from `sent` of `queued` bytes.
@@ -50,6 +51,7 @@ static void host_lost(void) {
 	host.socket = -1;
 	host.sent = host.queued = host.received = 0;
 	host.watching = false;
+	host.appeared = false;
 	if (host.welcomed) {
 		host.welcomed = false;
 		bridge.holding = false;
@@ -150,8 +152,20 @@ static size_t least(uint32_t type) {
 
 static void host_greet(void) {
 	screen_set(host.welcome.width, host.welcome.height, host.welcome.scale);
-	portal_appearance();
+	portal_appearance(true);
 	windows_welcomed();
+}
+
+// Takes a font APPEARANCE names, `length` bytes of its family at `family`, and says whether it changed. A family too
+// long to keep is none.
+static bool host_font(struct font *font, const char *family, uint32_t length, uint32_t size) {
+	struct font taken = {.size = size};
+	if (length < sizeof(taken.family) && !memchr(family, 0, length)) {
+		memcpy(taken.family, family, length);
+	}
+	bool changed = strcmp(taken.family, font->family) != 0 || taken.size != font->size;
+	*font = taken;
+	return changed;
 }
 
 static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
@@ -186,7 +200,6 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 		}
 		host.welcomed = true;
 		host.welcome = message.welcome;
-		bridge.dark = message.welcome.dark;
 		uint64_t modifiers[64];
 		size_t count = more / sizeof(modifiers[0]);
 		count = count < message.welcome.modifiers ? count : message.welcome.modifiers;
@@ -233,12 +246,21 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 	case DESKTOP_BRIDGE_DATA:
 		transfer_handle_data(&message.data, rest, more);
 		break;
-	case DESKTOP_BRIDGE_APPEARANCE:
+	case DESKTOP_BRIDGE_APPEARANCE: {
+		if ((uint64_t)message.appearance.ui_length + message.appearance.monospace_length > more) {
+			LOG("the worker sent an appearance of %zu bytes", length);
+			return;
+		}
 		bridge.dark = message.appearance.dark;
+		bool fonts = host_font(&bridge.ui_font, rest, message.appearance.ui_length, message.appearance.ui_size);
+		fonts |= host_font(&bridge.monospace_font, (const char *)rest + message.appearance.ui_length,
+			message.appearance.monospace_length, message.appearance.monospace_size);
+		host.appeared = true;
 		if (host.serving) {
-			portal_appearance();
+			portal_appearance(fonts);
 		}
 		break;
+	}
 	case DESKTOP_BRIDGE_CHOSEN:
 		portal_handle_chosen(&message.chosen, rest, more);
 		break;
@@ -341,7 +363,8 @@ void host_start(void) {
 	}
 	host_connect(NULL);
 	uint32_t start = now_milliseconds();
-	while (!host.welcomed) {
+	// APPEARANCE follows WELCOME, and what the portal says of the host's fonts waits for it.
+	while (!host.welcomed || !host.appeared) {
 		uint32_t waited = now_milliseconds() - start;
 		if (waited >= WELCOME_MILLISECONDS) {
 			LOG("the worker does not answer, so windows are drawn on the processor");

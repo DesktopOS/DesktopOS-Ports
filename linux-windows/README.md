@@ -67,7 +67,7 @@ GLX to draw with OpenGL, which each then does with its own library.
 | [xdg.c](src/xdg.c), [x11.c](src/x11.c) | The programs' windows: Wayland's and X11's |
 | [input.c](src/input.c) | The keyboard, the pointer, cursors and captures |
 | [transfer.c](src/transfer.c) | The clipboard and drags |
-| [portal.c](src/portal.c) | What programs ask of a desktop on the message bus: its dialogs, links and colors |
+| [portal.c](src/portal.c) | What programs ask of a desktop on the message bus: its dialogs, links, colors and fonts |
 
 The agent runs it with the sockets programs connect to, `LISTEN_FDNAMES` saying which is which. It
 ends when no program has been connected to it for half a minute. Started with `--wake`, it connects to

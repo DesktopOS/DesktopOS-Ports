@@ -1,5 +1,5 @@
 // What programs ask of the desktop over D-Bus, as the portal of a desktop of Linux's answers it: the host's own file
-// dialog, its programs for links, and whether its colors are dark.
+// dialog, its programs for links, whether its colors are dark, and its fonts.
 #include "bridge.h"
 
 #include <ctype.h>
@@ -562,19 +562,63 @@ static const char *gnome_theme(void) {
 	return bridge.dark ? "Adwaita-dark" : "Adwaita";
 }
 
+// A font as GTK names one: its family and its size in points, of which an inch holds 72 and 96 logical units.
+static void gnome_font(char *into, size_t size, const struct font *font) {
+	snprintf(into, size, "%s %g", font->family, font->size * 0.75);
+}
+
+// GNOME's settings the portal gives, in its namespace. Text is drawn as the host draws its own: in shades of gray,
+// with outlines fitted to the pixels only up and down, and at the host's size.
+static const char *const gnome_keys[] = {
+	"color-scheme", "gtk-theme", "font-name", "monospace-font-name", "font-antialiasing", "font-hinting",
+	"font-rgba-order", "text-scaling-factor",
+};
+
+// Whether the portal gives a setting of GNOME's: a font only once the host has named it.
+static bool gnome_known(const char *key) {
+	if (strcmp(key, "font-name") == 0) {
+		return bridge.ui_font.family[0];
+	}
+	if (strcmp(key, "monospace-font-name") == 0) {
+		return bridge.monospace_font.family[0];
+	}
+	for (size_t index = 0; index < sizeof(gnome_keys) / sizeof(gnome_keys[0]); ++index) {
+		if (strcmp(key, gnome_keys[index]) == 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Appends what a setting holds, or returns -ENOENT for one that is not known.
 static int append_setting(sd_bus_message *message, const char *space, const char *key) {
-	bool gnome = strcmp(space, GNOME_INTERFACE) == 0;
 	if (strcmp(space, APPEARANCE) == 0 && strcmp(key, "color-scheme") == 0) {
 		return sd_bus_message_append(message, "v", "u", color_scheme());
 	}
-	if (gnome && strcmp(key, "color-scheme") == 0) {
+	if (strcmp(space, GNOME_INTERFACE) != 0 || !gnome_known(key)) {
+		return -ENOENT;
+	}
+	char font[sizeof(bridge.ui_font.family) + 16];
+	if (strcmp(key, "color-scheme") == 0) {
 		return sd_bus_message_append(message, "v", "s", gnome_scheme());
 	}
-	if (gnome && strcmp(key, "gtk-theme") == 0) {
+	if (strcmp(key, "gtk-theme") == 0) {
 		return sd_bus_message_append(message, "v", "s", gnome_theme());
 	}
-	return -ENOENT;
+	if (strcmp(key, "font-name") == 0 || strcmp(key, "monospace-font-name") == 0) {
+		gnome_font(font, sizeof(font), strcmp(key, "font-name") == 0 ? &bridge.ui_font : &bridge.monospace_font);
+		return sd_bus_message_append(message, "v", "s", font);
+	}
+	if (strcmp(key, "font-antialiasing") == 0) {
+		return sd_bus_message_append(message, "v", "s", "grayscale");
+	}
+	if (strcmp(key, "font-hinting") == 0) {
+		return sd_bus_message_append(message, "v", "s", "slight");
+	}
+	if (strcmp(key, "font-rgba-order") == 0) {
+		return sd_bus_message_append(message, "v", "s", "rgb");
+	}
+	return sd_bus_message_append(message, "v", "d", 1.0);
 }
 
 static int read_setting(sd_bus_message *message, bool twice, sd_bus_error *error) {
@@ -606,9 +650,36 @@ static int read_one(sd_bus_message *message, void *data, sd_bus_error *error) {
 	return read_setting(message, false, error);
 }
 
+// Appends `space` and what its settings hold.
+static int append_space(sd_bus_message *reply, const char *space, const char *const *keys, size_t count) {
+	int result = sd_bus_message_open_container(reply, 'e', "sa{sv}");
+	result = result < 0 ? result : sd_bus_message_append(reply, "s", space);
+	result = result < 0 ? result : sd_bus_message_open_container(reply, 'a', "{sv}");
+	for (size_t index = 0; result >= 0 && index < count; ++index) {
+		if (strcmp(space, GNOME_INTERFACE) == 0 && !gnome_known(keys[index])) {
+			continue;
+		}
+		result = sd_bus_message_open_container(reply, 'e', "sv");
+		result = result < 0 ? result : sd_bus_message_append(reply, "s", keys[index]);
+		result = result < 0 ? result : append_setting(reply, space, keys[index]);
+		result = result < 0 ? result : sd_bus_message_close_container(reply);
+	}
+	result = result < 0 ? result : sd_bus_message_close_container(reply);
+	return result < 0 ? result : sd_bus_message_close_container(reply);
+}
+
 static int read_all(sd_bus_message *message, void *data, sd_bus_error *error) {
-	return sd_bus_reply_method_return(message, "a{sa{sv}}", 2, APPEARANCE, 1, "color-scheme", "u", color_scheme(),
-		GNOME_INTERFACE, 2, "color-scheme", "s", gnome_scheme(), "gtk-theme", "s", gnome_theme());
+	static const char *const appearance_keys[] = {"color-scheme"};
+	sd_bus_message *reply = NULL;
+	int result = sd_bus_message_new_method_return(message, &reply);
+	result = result < 0 ? result : sd_bus_message_open_container(reply, 'a', "{sa{sv}}");
+	result = result < 0 ? result : append_space(reply, APPEARANCE, appearance_keys, 1);
+	result = result < 0 ? result
+	                    : append_space(reply, GNOME_INTERFACE, gnome_keys, sizeof(gnome_keys) / sizeof(gnome_keys[0]));
+	result = result < 0 ? result : sd_bus_message_close_container(reply);
+	result = result < 0 ? result : sd_bus_send(portal.bus, reply, NULL);
+	sd_bus_message_unref(reply);
+	return result;
 }
 
 static const sd_bus_vtable settings_methods[] = {
@@ -621,7 +692,7 @@ static const sd_bus_vtable settings_methods[] = {
 	SD_BUS_VTABLE_END,
 };
 
-void portal_appearance(void) {
+void portal_appearance(bool fonts) {
 	if (portal.bus) {
 		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 			APPEARANCE, "color-scheme", "u", color_scheme());
@@ -629,6 +700,17 @@ void portal_appearance(void) {
 			GNOME_INTERFACE, "color-scheme", "s", gnome_scheme());
 		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 			GNOME_INTERFACE, "gtk-theme", "s", gnome_theme());
+		char font[sizeof(bridge.ui_font.family) + 16];
+		if (fonts && bridge.ui_font.family[0]) {
+			gnome_font(font, sizeof(font), &bridge.ui_font);
+			sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+				GNOME_INTERFACE, "font-name", "s", font);
+		}
+		if (fonts && bridge.monospace_font.family[0]) {
+			gnome_font(font, sizeof(font), &bridge.monospace_font);
+			sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+				GNOME_INTERFACE, "monospace-font-name", "s", font);
+		}
 		portal_watch();
 	}
 }
