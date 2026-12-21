@@ -288,8 +288,11 @@ func serveHost(listener int) {
 
 func main() {
 	if os.Getpid() != 1 {
-		if filepath.Base(os.Args[0]) == openerName {
+		switch filepath.Base(os.Args[0]) {
+		case openerName:
 			os.Exit(openLink(os.Args[1:]))
+		case elevatorName:
+			os.Exit(elevate(os.Args[1:]))
 		}
 		if len(os.Args) > 2 && os.Args[1] == activateCommand {
 			activate(os.Args[2:])
@@ -303,6 +306,7 @@ func main() {
 	serveNames()
 	serveSession()
 	serveLinks()
+	serveElevator()
 
 	listener, err := vsockListen(commandPort)
 	if err != nil {

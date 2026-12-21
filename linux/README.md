@@ -127,6 +127,10 @@ needs, and without `--mode` in the production build's.
   there, it has the host open a file or an address, and otherwise the environment's own `xdg-open`
   ([links.go](agent/links.go),
   [links and files](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#links-and-files)).
+  Run as `pkexec`, which it is at `/usr/local/bin/pkexec` in each environment that has nothing there,
+  it runs the program with the environment's `sudo`
+  ([pkexec.go](agent/pkexec.go),
+  [environments](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#environments)).
   It serves the Linux user's home to the host on four threads that hold the user's rights
   ([files.go](agent/files.go),
   [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#linux-files-on-the-host)).
