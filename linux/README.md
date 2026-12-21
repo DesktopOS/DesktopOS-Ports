@@ -97,8 +97,11 @@ needs, and without `--mode` in the production build's.
   unpacks their layers on the disk ([unpack.go](agent/unpack.go)), sets them up
   ([environments.go](agent/environments.go)), and runs commands in a mount namespace of each, whose
   root it is ([namespaces.go](agent/namespaces.go)). It sets the limits programs have
-  ([limits.go](agent/limits.go)), and gives Linux and each environment the host's time zone
-  ([zone.go](agent/zone.go)). It mounts the shared folders
+  ([limits.go](agent/limits.go)), gives Linux and each environment the host's time zone
+  ([zone.go](agent/zone.go)), and has each environment's fontconfig find the desktop's fonts and
+  take its families ([fonts.go](agent/fonts.go),
+  [fonts](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#fonts)). It mounts the
+  shared folders
   with `dax=inode`, so Linux maps the files the worker marks
   ([mapped files](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#mapped-files)).
   One thread of its own makes again in Linux the changes the host makes in the shared folders, so
@@ -159,7 +162,7 @@ needs, and without `--mode` in the production build's.
 - **The system image** is Alpine's minirootfs for the architecture as released, with the agent,
   Docker's engine from its static release for the architecture (`dockerd`, `docker-proxy`,
   `docker-init`, `containerd`, `containerd-shim-runc-v2` and `runc`, in `/usr/bin`), the disk's file
-  system, `/var/lib/desktop`, where the agent mounts the disk, `/User` and `/Volumes`,
+  system, `/var/lib/desktop`, where the agent mounts the disk, `/Desktop`, `/User` and `/Volumes`,
   where it mounts the host's shared folders, the host's `/Home` link to `/User/Home`, on x86_64 the
   GPU's drivers in `/usr/lib/desktop/gpu`, the session's root in `/usr/lib/desktop/session`, and an
   `/etc/resolv.conf` naming the agent's DNS server at `127.0.0.53` added, made into an EROFS image

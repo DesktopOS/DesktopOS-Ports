@@ -71,7 +71,7 @@ AGENT = "usr/lib/desktop/agent"
 # Where the agent mounts the host's folders shared with Linux, at the same paths as on the host; and the links to the
 # home directory in them, as the host's namespace has it, to the opener the agent puts there (agent/links.go), and to
 # the time zone (agent/zone.go).
-HOST_FOLDERS = ("User", "Volumes")
+HOST_FOLDERS = ("Desktop", "User", "Volumes")
 HOST_LINKS = {
     "Home": "User/Home",
     "usr/local/bin/xdg-open": "/run/desktop/links/xdg-open",

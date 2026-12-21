@@ -340,6 +340,7 @@ var environmentMounts = []struct {
 	{programsDirectory, programsDirectory, "", "", syscall.MS_BIND | syscall.MS_REC},
 	{hostMount, hostMount, "", "", syscall.MS_BIND},
 	{"/home", "/home", "", "", syscall.MS_BIND | syscall.MS_REC},
+	{"/Desktop", "/Desktop", "", "", syscall.MS_BIND | syscall.MS_REC},
 	{"/User", "/User", "", "", syscall.MS_BIND | syscall.MS_REC},
 	{"/Volumes", "/Volumes", "", "", syscall.MS_BIND | syscall.MS_REC},
 }
@@ -372,6 +373,7 @@ func (e *environment) prepare(user account) error {
 		linkOpener(root)
 		linkElevator(root)
 		e.takeZone()
+		e.giveFonts()
 		if err := e.makeUser(user); err != nil {
 			return err
 		}

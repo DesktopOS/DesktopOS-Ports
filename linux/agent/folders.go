@@ -1,9 +1,9 @@
 package main
 
-// The host's folders a person shared with Linux, at the same paths as on the host: the worker's
-// virtio file system, tagged hostTag, mounted at hostMount, with its /User and /Volumes bound over
-// the image's empty directories of those names. Above the folders, the host shows only the names
-// that lead to them.
+// The host's folders shared with Linux, at the same paths as on the host: the worker's virtio file
+// system, tagged hostTag, mounted at hostMount, with its /Desktop, /User and /Volumes bound over the
+// image's empty directories of those names. Above the folders, the host shows only the names that
+// lead to them.
 
 import (
 	"os"
@@ -15,12 +15,12 @@ const (
 	hostMount = "/run/desktop/host"
 )
 
-var hostFolders = []string{"/User", "/Volumes"}
+var hostFolders = []string{"/Desktop", "/User", "/Volumes"}
 
 // Whether the shared folders are mounted. Only the control connection's goroutine mounts them.
 var foldersMounted bool
 
-// prepareFolders mounts the shared folders. Without them, /User and /Volumes stay empty.
+// prepareFolders mounts the shared folders. Without them, /Desktop, /User and /Volumes stay empty.
 func prepareFolders() {
 	if err := os.MkdirAll(hostMount, 0o755); err != nil {
 		logf("making %s: %v", hostMount, err)
