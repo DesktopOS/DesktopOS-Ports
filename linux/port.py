@@ -183,7 +183,8 @@ def host_headers(port, environment, toolchain):
 
 def build_kernel(port):
     toolchain = Path(port.sdk.description["tools"]["ar"]["resolved"]).parent
-    environment = dict(os.environ)
+    # The kernel's banner, which /proc/version shows, names whoever built it and their computer otherwise.
+    environment = dict(os.environ, KBUILD_BUILD_USER="ports", KBUILD_BUILD_HOST="desktopos")
     output = port.build / "kernel"
     arguments = [
         f"O={output}",
