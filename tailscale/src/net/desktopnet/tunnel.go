@@ -187,6 +187,19 @@ func (t *Tunnel) Interface() (name string, index int) {
 	return t.name, t.index
 }
 
+// Address returns the tunnel's address of one family. It is not valid while the
+// tunnel has none.
+func (t *Tunnel) Address(ipv6 bool) netip.Addr {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, addr := range t.addrs {
+		if addr.Is6() == ipv6 {
+			return addr
+		}
+	}
+	return netip.Addr{}
+}
+
 // Name implements [tun.Device]. The name is "" until the tunnel has an address.
 func (t *Tunnel) Name() (string, error) {
 	name, _ := t.Interface()

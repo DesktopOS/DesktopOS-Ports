@@ -82,6 +82,27 @@ them for the daemon. `keys application-keys` lists them:
 The node key, which encrypts traffic between devices, is in the state file and in the daemon's memory. The
 agent's keys are in software, so the daemon does not offer the coordination server a hardware attestation key.
 
+### Files
+
+Taildrop sends files between the person's own devices, and to and from others the tailnet's policy
+allows. The tailnet has to have it turned on, as Send Files in the admin console.
+
+Files that other devices send go to `/Home/Downloads`, which the daemon makes if it is not there. The
+bundle's review sheet asks about that folder. Without it nothing can be received. A name
+that is taken gets a number, as `photo (1).jpg`, unless the file there is the same. One still arriving
+has a name ending in `.partial`, and one that stopped halfway is removed after an hour. `tailscale file
+get` finds nothing, since no file waits to be collected.
+
+**Send File…** in a device's menu on the bar sends one file, chosen in the
+[system's file dialog](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#the-powerbox),
+and the command sends any number:
+
+```sh
+/User/Apps/tailscale/tailscale file cp <file>... <device>:
+```
+
+A device that is offline cannot be sent to.
+
 ### On the bar
 
 While the daemon runs, Tailscale's dots are on the bar, faint until it is connected. Its menu says
@@ -91,10 +112,12 @@ whether it is connected, connects and disconnects, and has these, each opening a
   and its MagicDNS name.
 - **Network Devices**, with how many are online: the person's own, then other people's by owner,
   then tagged ones, each saying whether it is online and copying its addresses and name as This
-  Device does. It lists at most 100, so that the item stays within one message.
+  Device does, after **Send File…** for one that takes [files](#files). It lists at most 75, so that the
+  item stays within one message.
 - **Account**, the accounts signed in, which switches to another.
 
-Below them are **Use Tailscale DNS** and **Use Tailscale Subnets**, the settings `tailscale set
+Above them are the files being sent from the menu, each with how much of it has gone, and the last three
+sent or received. Nothing else says that a file has arrived. Below them are **Use Tailscale DNS** and **Use Tailscale Subnets**, the settings `tailscale set
 --accept-dns` and `--accept-routes` change, the **Admin Console**, which opens the coordination server's
 admin page in the browser, and **VPN Settings**, the page in Settings. Signed out, the menu has **Sign
 In** in place of Connect, which opens that page too. The daemon reads all of this through `/dev/tailscale`,
@@ -123,6 +146,8 @@ and the proxy serve programs in the sandbox the daemon was started in.
 - [src](src) is laid out as upstream's tree, and the build adds it to the patched copy.
   - `net/desktopnet` is the network service through cgo: a tunnel as wireguard-go's device, over the SDK's
     `TunnelProvider`, and the machine's default route.
+  - `net/tsdial` binds the sockets that the daemon itself reaches peers with to the tunnel's address, as when
+    it sends a file. The service keeps a provider's other sockets out of every tunnel.
   - `net/tstun` opens the tunnel, and `wgengine/router/osrouter` gives it its addresses and routes. The
     interface has no name until then, so the router tells the rest of Tailscale what it is called.
   - `net/dns` gives the tunnel its DNS servers, which are Tailscale's own resolver at 100.100.100.100 and
@@ -140,18 +165,20 @@ and the proxy serve programs in the sandbox the daemon was started in.
     machine key and the Tailnet Lock key.
   - `util/desktopbar` is an [item on the bar](https://github.com/desktopos/DesktopOS/blob/master/library/bar/README.md#items-of-applications)
     through cgo, published from a thread of its own, and put back on the bar when the Shell lets go of it.
-    `cmd/tailscaled` has the extension that builds Tailscale's menu.
+    `cmd/tailscaled` has the extension that builds Tailscale's menu and sends files from it.
+  - `util/desktopfiles` is the system's file dialog through cgo.
 - Nothing keeps the daemon's own packets out of the tunnel, because the service does.
 - [patches](patches) leaves those files room with build tags, gives `tailscaled` default paths for its state
-  and its socket, has it try a tunnel and then userspace networking, has one route cover the tailnet's
-  IPv4 addresses, as on macOS, and has the daemon look names up through the system's resolver, which
-  asks the machine's own DNS servers for it. A second patch lets upstream's types for those two private keys
-  stand for one the key agent holds. They then have only the public half, and using one as bytes panics.
+  and its socket, has it try a tunnel and then userspace networking, puts received files in the downloads
+  folder, has one route cover the tailnet's IPv4 addresses, as on macOS, and has the daemon look names up
+  through the system's resolver, which asks the machine's own DNS servers for it. A second patch lets
+  upstream's types for those two private keys stand for one the key agent holds. They then have only the
+  public half, and using one as bytes panics.
 - The patch in [modules](../modules) for `github.com/tailscale/wireguard-go` gives it the stand-in for
   the error codes of a configuration socket, which Tailscale does not use.
 - `OMITTED` in [port.py](port.py) lists the optional features left out, with upstream's `ts_omit_` build
   tags. They are log uploads, what is for other systems, updating itself, exit nodes, and everything
-  that serves other devices, such as the SSH server, Taildrop, `serve` and advertising routes.
+  that serves other devices, such as the SSH server, `serve` and advertising routes.
 
 ## A tailnet to test on
 

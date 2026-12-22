@@ -14,7 +14,7 @@ files, which the build adds to these.
  6 files changed, 58 insertions(+), 9 deletions(-)
 
 diff --git a/cmd/tailscaled/tailscaled.go b/cmd/tailscaled/tailscaled.go
-index c6fd808..0e6259d 100644
+index c6fd8080c1..0e6259d39c 100644
 --- a/cmd/tailscaled/tailscaled.go
 +++ b/cmd/tailscaled/tailscaled.go
 @@ -416,6 +416,10 @@ func trySynologyMigration(p string) error {
@@ -39,7 +39,7 @@ index c6fd808..0e6259d 100644
  }
  
 diff --git a/control/controlbase/handshake.go b/control/controlbase/handshake.go
-index 919920c..437b40c 100644
+index 919920c344..437b40c7e0 100644
 --- a/control/controlbase/handshake.go
 +++ b/control/controlbase/handshake.go
 @@ -18,7 +18,6 @@
@@ -60,7 +60,7 @@ index 919920c..437b40c 100644
  		return nil, fmt.Errorf("computing X25519: %w", err)
  	}
 diff --git a/control/controlclient/direct.go b/control/controlclient/direct.go
-index a6ef105..ea65a98 100644
+index a6ef105a5d..ea65a98f35 100644
 --- a/control/controlclient/direct.go
 +++ b/control/controlclient/direct.go
 @@ -726,7 +726,9 @@ func (c *Direct) doLogin(ctx context.Context, opt loginOpt) (mustRegen bool, new
@@ -75,7 +75,7 @@ index a6ef105..ea65a98 100644
  
  	nlPub := persist.NetworkLockKey.Public()
 diff --git a/ipn/ipnlocal/local.go b/ipn/ipnlocal/local.go
-index cd994e4..92a19d0 100644
+index cd994e4f5d..92a19d054d 100644
 --- a/ipn/ipnlocal/local.go
 +++ b/ipn/ipnlocal/local.go
 @@ -4843,7 +4843,9 @@ func (b *LocalBackend) initMachineKeyLocked() (err error) {
@@ -90,7 +90,7 @@ index cd994e4..92a19d0 100644
  	keyText, _ = b.machinePrivKey.MarshalText()
  	if err := ipn.WriteState(b.store, ipn.MachineKeyStateKey, keyText); err != nil {
 diff --git a/types/key/machine.go b/types/key/machine.go
-index c609b48..6b3604e 100644
+index c609b484ae..6b3604e030 100644
 --- a/types/key/machine.go
 +++ b/types/key/machine.go
 @@ -36,6 +36,10 @@
@@ -178,7 +178,7 @@ index c609b48..6b3604e 100644
  		panic("can't open with zero keys")
  	}
 diff --git a/types/key/tl.go b/types/key/tl.go
-index eae07d2..5c895f9 100644
+index eae07d25a2..5c895f969b 100644
 --- a/types/key/tl.go
 +++ b/types/key/tl.go
 @@ -40,6 +40,10 @@

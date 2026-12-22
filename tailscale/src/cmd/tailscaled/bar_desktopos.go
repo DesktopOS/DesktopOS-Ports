@@ -21,7 +21,7 @@ import (
 const barName = "desktopos-bar"
 
 // The most devices the menu lists, which keeps the item within one message.
-const mostDevices = 100
+const mostDevices = 75
 
 // The Settings page that turns Tailscale on and signs in to it.
 const settingsPage = "settings:vpn"
@@ -35,10 +35,13 @@ func init() {
 // barItem is Tailscale on DesktopOS's bar: the daemon's state, this device and
 // the tailnet's others with their addresses to copy, the accounts to switch
 // between and the DNS and subnet settings. It reads them as the command does,
-// through the local API, and follows their changes.
+// through the local API, and follows their changes. It sends files to devices,
+// and says which have arrived.
 type barItem struct {
-	logf   logger.Logf
-	cancel context.CancelFunc
+	logf    logger.Logf
+	cancel  context.CancelFunc
+	changed chan struct{} // has a message when the item is to be published again
+	files   transfers
 }
 
 func (b *barItem) Name() string { return barName }
@@ -61,6 +64,7 @@ func (b *barItem) run(ctx context.Context) {
 		return
 	}
 	lc := &local.Client{Socket: args.socketpath, UseSocketOnly: true}
+	b.changed = make(chan struct{}, 1)
 	go b.act(ctx, lc)
 	for {
 		if err := b.follow(ctx, lc); err != nil {
@@ -82,18 +86,16 @@ func (b *barItem) follow(ctx context.Context, lc *local.Client) error {
 		return err
 	}
 	defer watcher.Close()
-	changed := make(chan struct{}, 1)
 	ended := make(chan error, 1)
 	go func() {
 		for {
-			if _, err := watcher.Next(); err != nil {
+			n, err := watcher.Next()
+			if err != nil {
 				ended <- err
 				return
 			}
-			select {
-			case changed <- struct{}{}:
-			default:
-			}
+			b.files.received(n.IncomingFiles)
+			b.wake()
 		}
 	}()
 	for {
@@ -102,7 +104,7 @@ func (b *barItem) follow(ctx context.Context, lc *local.Client) error {
 			return nil
 		case err := <-ended:
 			return err
-		case <-changed:
+		case <-b.changed:
 		}
 		if err := b.publish(ctx, lc); err != nil {
 			b.logf("reading the daemon's state: %v", err)
@@ -112,6 +114,14 @@ func (b *barItem) follow(ctx context.Context, lc *local.Client) error {
 			return nil
 		case <-time.After(time.Second):
 		}
+	}
+}
+
+// wake has follow publish the item again.
+func (b *barItem) wake() {
+	select {
+	case b.changed <- struct{}{}:
+	default:
 	}
 }
 
@@ -128,7 +138,7 @@ func (b *barItem) publish(ctx context.Context, lc *local.Client) error {
 	if err != nil {
 		return err
 	}
-	desktopbar.Publish(barState(status, prefs, current, profiles))
+	desktopbar.Publish(barState(status, prefs, current, profiles, b.files.entries()))
 	return nil
 }
 
@@ -167,12 +177,17 @@ func (b *barItem) do(ctx context.Context, lc *local.Client, entry string) error 
 	if profile, ok := strings.CutPrefix(entry, "account:"); ok {
 		return lc.SwitchProfile(ctx, ipn.ProfileID(profile))
 	}
+	if device, ok := strings.CutPrefix(entry, "send:"); ok {
+		// The menu answers while the dialog is open and the file on its way.
+		go b.send(ctx, lc, tailcfg.StableNodeID(device))
+		return nil
+	}
 	return fmt.Errorf("no such entry")
 }
 
 // barState is the item: its icon, and the menu that it opens with the menus
-// that one opens.
-func barState(status *ipnstate.Status, prefs *ipn.Prefs, current ipn.LoginProfile, profiles []ipn.LoginProfile) desktopbar.State {
+// that one opens. files are the entries for the files sent and received.
+func barState(status *ipnstate.Status, prefs *ipn.Prefs, current ipn.LoginProfile, profiles []ipn.LoginProfile, files []desktopbar.Entry) desktopbar.State {
 	state := desktopbar.State{Name: "Tailscale", Icon: "disconnected"}
 	running := status.BackendState == ipn.Running.String()
 	var said string
@@ -209,6 +224,9 @@ func barState(status *ipnstate.Status, prefs *ipn.Prefs, current ipn.LoginProfil
 		main = append(main, action("disconnect", "Disconnect"))
 	}
 	main = append(main, separator("connection"))
+	if len(files) > 0 {
+		main = append(append(main, files...), separator("files"))
+	}
 
 	menus := []desktopbar.Menu{{ID: "main"}}
 	self := status.Self
@@ -329,13 +347,31 @@ func devicesMenu(status *ipnstate.Status) (entries []desktopbar.Entry, menus []d
 			entries = append(entries, desktopbar.Entry{
 				Kind: desktopbar.Submenu, ID: id, Label: nameOf(peer), Detail: detail, Value: id,
 			})
-			menus = append(menus, desktopbar.Menu{ID: id, Entries: copies(id, peer)})
+			menus = append(menus, desktopbar.Menu{ID: id, Entries: append(sends(peer, mine), copies(id, peer)...)})
 		}
 	}
 	if unlisted > 0 {
 		entries = append(entries, separator("unlisted"), note("more", fmt.Sprintf("%d more not listed", unlisted)))
 	}
 	return entries, menus
+}
+
+// sends are the entries that send a device a file: none for one that takes no
+// files from this one, and one that cannot be chosen while a device of the
+// person's own is offline.
+func sends(peer *ipnstate.PeerStatus, mine tailcfg.UserID) []desktopbar.Entry {
+	send := action("send:"+string(peer.ID), "Send File…")
+	switch peer.TaildropTarget {
+	case ipnstate.TaildropTargetAvailable:
+	case ipnstate.TaildropTargetOffline:
+		if peer.UserID != mine {
+			return nil
+		}
+		send.Disabled = true
+	default:
+		return nil
+	}
+	return []desktopbar.Entry{send, separator("sending")}
 }
 
 // copies are the entries that copy a device's addresses and name.
