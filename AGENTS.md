@@ -30,6 +30,7 @@
 
 ## Documentation
 - Describe current behavior. Verify names, behavior and limitations against the code before documenting them.
+- Don't note what has not been tried, tested or measured, in documentation, comments or anything a user reads. Say what the code does and what is known not to work, in broad strokes; tell the user in chat what you could not test.
 - Qualify guarantees, and say where something is assumed rather than known.
 - Label proposals as proposals. Don't explain why something changed from the way it used to be.
 - Fix existing comments and docs that are out of date when you encounter them.
