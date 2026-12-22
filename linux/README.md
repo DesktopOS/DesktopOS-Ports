@@ -46,10 +46,11 @@ needs, and without `--mode` in the production build's.
 ## Source
 
 The kernel, BusyBox, apk-tools and some of the Debian packages are under the GPL, and others under the
-LGPL, so whoever is given the bundle has a right to their source. `Licenses/Source.txt` names it by
-exact address: the kernel's archive, the commit of Alpine's recipe for each package, and the
-directory of a dated snapshot of Debian's archive for each of Debian's. This repository has the
-kernel's patches and configuration.
+LGPL, as are glibc and libseccomp, which some of Docker's programs have built in. So whoever is given
+the bundle has a right to their source. `Licenses/Source.txt` names it by exact address: the kernel's
+archive, the commit of Alpine's recipe for each package, and the directory of a dated snapshot of
+Debian's archive for each of Debian's and for Docker's libraries. This repository has the kernel's
+patches and configuration.
 
 The addresses are other projects' and may stop working, so the file also makes the written offer of
 section 3b of the GPL's version 2: a copy to anyone who asks, for three years after the release. Keep

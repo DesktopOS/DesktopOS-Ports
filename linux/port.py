@@ -62,6 +62,13 @@ DOCKER = {
     },
 }
 DOCKER_PROGRAMS = ("dockerd", "docker-proxy", "docker-init", "containerd", "containerd-shim-runc-v2", "runc")
+# What those have built in that is under the LGPL: Debian 13's, on the day Docker built them, which dockerd's build
+# settings give (`go version -m`). It goes with DOCKER_VERSION.
+DOCKER_DEBIAN = "https://snapshot.debian.org/archive/debian/20261210T000000Z/pool/main"
+DOCKER_LIBRARIES = {
+    "glibc, in dockerd, docker-init and runc": f"{DOCKER_DEBIAN}/g/glibc/",
+    "libseccomp, in runc": f"{DOCKER_DEBIAN}/libs/libseccomp/",
+}
 DOCKER_DIRECTORY = "usr/bin"
 
 # musl's <elf.h>, which the kernel's programs for the build machine include and macOS lacks.
@@ -458,6 +465,13 @@ def sources(alpine):
             "Debian's packages (System.img)",
             "",
             "Debian.txt, beside this file, names the directory that holds each one's source.",
+            "",
+            "Docker's programs (System.img)",
+            "",
+            "These have libraries under the GNU Lesser General Public License built in. The address after each is the",
+            "directory that holds its source.",
+            "",
+            *(f"{library}:\n    {address}" for library, address in DOCKER_LIBRARIES.items()),
             "",
         ]
     )
