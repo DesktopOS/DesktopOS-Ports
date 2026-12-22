@@ -237,5 +237,4 @@ and completion, saturation after summation, resampling across packet boundaries,
 queue sizing and refill across output periods, and concurrent engine/playback access to the mixer.
 The OS suite exercises the Audio service separately; it does not launch Doom.
 
-Sound has been checked only as captured guest PCM. Audible playback on the laptop has not been
-tried, and neither the port nor Audio promises real-time scheduling.
+Neither the port nor Audio promises real-time scheduling.

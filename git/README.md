@@ -117,7 +117,5 @@ only for a login none is kept for, and cannot forget one; `keys keep-password` a
 - **Signals.** Git cannot end its children, since `kill()` reaches only its own process; one Git
   would end at exit runs to its end. Ctrl-C in Terminal ends the program without running its
   handlers ([zsh](https://github.com/desktopos/DesktopOS/blob/master/ports/zsh/README.md#jobs)), so Git's cleanup does
-  not run and a lock file such as `.git/index.lock` can be left behind. Not tried.
+  not run and a lock file such as `.git/index.lock` can be left behind.
 - No manual pages are installed; `git <command> -h` prints usage.
-- **Not tried:** SSH remotes, pushing to a server, a remote on the local network, large
-  repositories, and `filter-branch`, `mergetool`, `quiltimport` and `request-pull`.

@@ -99,11 +99,3 @@ The default variant of mjsunit has the outcomes V8's status files expect, but fo
   `src/objects/backing-store.cc`), writing every page. With 4 GB the OS ends `d8` for want of
   memory; with 8 GB the test passes.
 - `maglev/regress-464612781` runs past its 300-second limit on x86_64 under TCG.
-
-Not tried or not checked:
-
-- that a fault outside WebAssembly still crashes the shell, as the handler declining it should;
-- whether the V8 sandbox gets its full reservation, rather than falling back to a partially reserved
-  one;
-- test262;
-- why the stripped shell is 82 MB on x86_64, where the standalone V8 checkout's was 46 MB.

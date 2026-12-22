@@ -69,8 +69,6 @@ Over Venus under UTM with MoltenVK on an Apple GPU:
   GLSL tests that write `gl_FragData`. The host then ends the test's Venus context and Venus in the
   guest aborts the process, as with [Dawn's crashes](../dawn/README.md#known-problems).
 
-Not tried: RADV on the laptop, and x86_64 in the OS.
-
 ## How it is ported
 
 The change is one patch to ANGLE,

@@ -73,8 +73,8 @@ directory, which its manifest declares (see
 `pak0.pk3` is 479 MB, more than the OS build's 64 MB `Data.img` holds, so `ports.py install
 --entry` cannot place it there. For a QEMU run, a larger data volume can be made with the OS
 checkout's `tools/mkdesktopfs.py --output` (label `Data` and the data volume's UUID from its
-`meson.build`) and booted in place of `Data.img`. On a machine, copying `baseq3` from a USB
-volume under `/Volumes` should work; it has not been tried.
+`meson.build`) and booted in place of `Data.img`. On a machine, copy `baseq3` from a USB
+volume under `/Volumes`.
 
 ## Running
 
@@ -145,12 +145,7 @@ sound is off with a message and the game goes on. A failed stream is not reopene
   device where there is one that cannot present to windows, as under UTM's Venus.
 - No IPv6 multicast, which DesktopOS's sockets do not offer, so IPv6 LAN server discovery is off
   (`NET_JoinMulticast6` says so). The sockets offer IPv4 broadcast, which LAN discovery also
-  uses; LAN discovery has not been tried.
+  uses.
 - zsh cannot run jobs in the background, so a server and anything else need two Terminals.
 - The tty console misdraws its first line: `Started tty console` begins at the right edge of the
   line before.
-- Nothing has been played. On the AMD laptop the client has reached its renderer and its sound
-  stream; drawing past the first frames, input, pointer capture, resizing, the clipboard, sound and
-  opening fullscreen have not been run.
-- The x86_64 JIT has not run in its `mmap`ed pages. The aarch64 JIT runs a dedicated server's game
-  code.

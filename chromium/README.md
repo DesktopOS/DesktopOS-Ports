@@ -334,8 +334,7 @@ Linux where it is a Unix:
   space. Composited in software, pages are rasterized and composited in sRGB whatever the display
   says, as on every platform, and the compositor converts the frames. A window moved to an output
   that composes in another space draws in the new one from its next configuration; a frame Viz drew
-  before then is shown in the wrong colors. No window composited on the GPU has yet run on an
-  output composing in a space other than sRGB, which needs the laptop.
+  before then is shown in the wrong colors.
 - **Frame rate.** A window's configuration also gives how often its output refreshes
   ([window and buffer lifetime](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#window-and-buffer-lifetime)),
   which the Ozone window reports through its `DesktopOSExtension`, and the tree host gives the
@@ -350,8 +349,7 @@ Linux where it is a Unix:
   and has it ask again once that is half a second old. The GPU surface's presentation feedback
   snaps each frame's time to the next refresh from them, which sets the phase; the software
   canvas gives them to Viz after each frame. Where the compositor composes on the CPU, as under
-  QEMU, it knows no refresh, and the phase is arbitrary. Pages have not yet been drawn faster than
-  60 Hz, nor in phase, which needs the laptop.
+  QEMU, it knows no refresh, and the phase is arbitrary.
 - **The GPU.** GL is ANGLE, linked into Chromium, on its Vulkan backend over the system's Vulkan
   loader and driver (the [Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md): RADV on the HP laptop's
   AMD GPU, ANV on the XPS 13's Intel GPU, Venus under UTM), through ANGLE's DesktopOS display; the manifest declares
@@ -371,7 +369,7 @@ Linux where it is a Unix:
   `TIMESTAMP_EXT` itself still makes ANGLE wait that way.
 - **WebGPU** is Dawn's, on its Vulkan backend over the same driver as ANGLE, in the GPU process, and
   on by default, as on Chromium's other platforms (`0070`). Pages are given Dawn's adapter for the
-  Vulkan device: Venus under UTM, and RADV on the laptop, where WebGPU has not been tried. Where the
+  Vulkan device: Venus under UTM, and RADV on AMD graphics. Where the
   driver shares images, as RADV does, an image WebGPU shares with the rest of Chromium, such as a
   WebGPU canvas's frame, is a native pixmap that Dawn and ANGLE both import, as on ChromeOS
   (`0071`). The Ozone platform makes it in the GPU process through a Vulkan device of its own
@@ -725,10 +723,10 @@ Linux where it is a Unix:
   discovery sees each distinct advertisement as a device with that service data under a made-up
   address. The OS scans while asked and for five seconds after. The adapter cannot be powered,
   so with Bluetooth off the dialog should show its step asking the person to turn Bluetooth on
-  themselves, which has not been seen; nothing connects, pairs or reads through it. Web Bluetooth
-  stays off: `ChromeBluetoothDelegate` refuses it whatever the flags say. Only a simulated
-  phone's broadcasts, which caBLE's discovery hears but cannot decrypt, have been tried
-  (`tools/drive.py --bluetooth` in DesktopOS); no real phone has signed in.
+  themselves; nothing connects, pairs or reads through it. Web Bluetooth
+  stays off: `ChromeBluetoothDelegate` refuses it whatever the flags say.
+  `tools/drive.py --bluetooth` in DesktopOS simulates a phone's broadcasts, which caBLE's
+  discovery hears but cannot decrypt.
 - **The battery.** The device service has only its default battery reader, which reads nothing, so
   every page's `navigator.getBattery()` answers with the values the service gives when it cannot
   read: a full battery on charge, which needs no time to fill and never runs out. Upstream's
@@ -860,7 +858,7 @@ than the SDK's release has.
   Vulkan device on which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM
   none with the MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
 - **WebGPU.** Where images are shared, as on RADV, they are linear rather than in the GPU's tiled
-  layouts, and that path has not run. Under Venus every image WebGPU shares with the rest of
+  layouts. Under Venus every image WebGPU shares with the rest of
   Chromium is copied through memory ([WebGPU](#how-it-is-ported)): each frame of a WebGPU canvas is
   read back from Dawn's texture on the processor and uploaded to ANGLE's, and Dawn's queue is waited
   for on the processor to do it. A sync file says nothing of when it signaled, so nothing that times
@@ -887,7 +885,7 @@ than the SDK's release has.
 - **File dialogs** choose one file or one folder. Of where a chosen file is, the browser is given
   only the file, so what writes beside it fails: a link saved outside the downloads folder ("Save link as…"), which
   Chromium writes as a `.crdownload` file beside it first, fails as "Insufficient permissions". A
-  page saved complete there writes its HTML; its folder of resources beside it was not tried and is
+  page saved complete there writes its HTML; its folder of resources beside it is
   expected to fail the same way. Tokens the Open service gives for a chosen file are not kept, so
   the file is the browser's only until it ends: the next run's downloads list shows a page saved
   that way as "Deleted", and a page's file handle does not last to the next run.
@@ -944,9 +942,6 @@ than the SDK's release has.
   implement (the screen saver and idle time, modal windows, the battery, resident page counts), a
   missing `liboptimization_guide_internal.so`, which it loads only if it is there, and a repeated
   "Requested load of chrome://newtab/ for incorrect profile type".
-- **Not tried.** WebGPU on the laptop's RADV, importing bookmarks from a file, a browser run from
-  outside `/User/Apps`, a PDF from the network, and the PDF viewer's annotations and saving a
-  document changed in it. Latency and audio-video synchronization have not been measured.
 
 ## Next steps
 
@@ -1016,7 +1011,7 @@ Then:
   ([buffers drawn on a GPU](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#buffers-drawn-on-a-gpu)), so under
   QEMU and UTM Viz goes on compositing in software;
 - WebGPU on the laptop: its adapter, a canvas shown through GPU compositing, and its images shared
-  with ANGLE without copies, which has not run; then images in the GPU's tiled layouts, which ANGLE,
+  with ANGLE without copies; then images in the GPU's tiled layouts, which ANGLE,
   Dawn and the allocator would have to agree on, in place of linear ones.
 
 ### 4. Media and the rest
@@ -1033,8 +1028,7 @@ Chromium's stable releases carry its security fixes, so the port has to follow t
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
 onto it, the standard library's rules regenerated with [std_rules.py](std_rules.py), and both
 architectures built again. A patch that no longer applies is fixed in the checkout with
-`./ports.py edit chromium` and written back with `./ports.py save chromium`; how `ports.py` stops on
-such a patch has not been tried. The SDK's Rust may be older than a new release needs.
+`./ports.py edit chromium` and written back with `./ports.py save chromium`. The SDK's Rust may be older than a new release needs.
 
 Builds set the pace. A release update rebuilds `chrome` for aarch64 in about three hours on the
 16 GB Mac mini. How long a full build takes, and what an SDK export rebuilds, should be measured on

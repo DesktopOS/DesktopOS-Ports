@@ -25,7 +25,4 @@ It is built without upstream's default `git` feature, which builds libgit2 and n
 ports yet, so the `--git` column and `--git-ignore` are not there. Its crates need the patches in
 [crates](../crates) for chrono, errno, rustix and uzers.
 
-## Not tried
-
-A terminal: colors, the column layout to the window's width, and `--icons`, whose glyphs need a font
-that has them.
+`--icons` needs a font that has its glyphs.

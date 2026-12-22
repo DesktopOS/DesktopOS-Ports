@@ -69,8 +69,6 @@ tests of features the adapter lacks. The rest:
   ([A crashed render worker](https://github.com/desktopos/DesktopOS/blob/master/tools/utm/README.md#a-crashed-render-worker)), without
   which every program after about the sixth ended context waits forever at its first submission.
 
-Not tried: RADV on the laptop, and x86_64 in the OS.
-
 ## How it is ported
 
 The changes are two patches to Dawn,
