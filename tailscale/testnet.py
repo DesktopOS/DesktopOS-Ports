@@ -51,9 +51,9 @@ GO = ROOT.parent / "DesktopOS" / "build" / "toolchain" / "install" / "go" / "bin
 
 ALPINE = "https://dl-cdn.alpinelinux.org/alpine/v3.25/main/aarch64/"
 PACKAGES = {
-    "linux-virt-7.3.8-r0.apk": "367cb89d78bd84e7ac79775344236c7e4721378e799aff425f1b79bb5cb48bad",
-    "busybox-static-1.38.0-r9.apk": "f8bb13c6250b78d96be79ec5447fda1ef732513ea6ff6ce1a4a2d0938372e8bc",
-    "busybox-extras-1.38.0-r9.apk": "c1ba7afe56491fce86ea514d021797bc176d4108b8643d77b4e18c7910508209",
+    "linux-virt-7.3.10-r0.apk": "b0860e4ab2193fe3ff3e55e18d3647370dd942ec61a8733f455ee1ec0e014b5a",
+    "busybox-static-1.38.0-r13.apk": "7b67f19e3bda637873475a1e7073c6f5e380ec34e12065865c58b9e308afdbcb",
+    "busybox-extras-1.38.0-r13.apk": "35f7a674bf811e447a473e1795b221087eb7f372ab7cadbac886015622792b1b",
     "musl-1.2.6-r7.apk": "1940044c6e276d36caa76b930eed6b091509c0e016c8bad63ca7f39937bc25ec",
     "dnsmasq-2.93-r0.apk": "0cd91f511c025dcae2de96afdda46a9d873a559ea0cdfea15ba659c163bfdf5e",
 }
