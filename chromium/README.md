@@ -654,14 +654,15 @@ Linux where it is a Unix:
   with other programs' sound and converts to the device's rate. The service's finishing reading a
   submitted buffer is what asks the page for more, so its mixer paces the stream. Chromium mixes
   more channels down to two first. Its buffers are 10 ms by default and at most 1,024 frames; the
-  stream gathers small ones into each submission, so that two of the service's periods stay
-  queued. Chromium's volume is the stream's gain; the OS's master volume applies on top. The
-  delay reported to the page is what is queued with the service plus four of the device's
-  periods, the most the service keeps queued, an estimate rather than a measurement. A stream that
-  cannot open, as on a machine with no sound device, plays to nothing instead. The browser
-  process holds the streams, since Chromium's audio service runs inside it as on Fuchsia, and the
-  manifest declares `audio`. There is one output, the service's, and no input: capture is
-  silence.
+  stream gathers small ones into each submission, so that two of the service's periods stay queued.
+  Chromium's volume is the stream's gain; the OS's master volume applies on top. The delay reported
+  to the page, by which a video keeps to its sound, is what is queued with the service plus how long
+  the service says that takes to be heard
+  ([latency](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md#latency)), through
+  Bluetooth headphones too. A stream that cannot open, as on a machine with no sound device, plays
+  to nothing instead. The browser process holds the streams, since Chromium's audio service runs
+  inside it as on Fuchsia, and the manifest declares `audio`. There is one output, the service's,
+  and no input: capture is silence.
 - **Media keys.** A keyboard's play/pause, next, previous and stop keys reach what plays in the
   browser as they reach any program's: while the browser has the focus and something to play, or
   when it started playing last
