@@ -1,0 +1,1266 @@
+Subject: Show DesktopOS's cameras to pages
+
+Pages asking for a camera were told there was none. The capture device
+factory now lists the cameras of DesktopOS's camera service, but for
+infrared ones, and a capture device starts one in the listed format
+nearest to what the page asked for and gives its pictures to the client
+in whichever format they come, since the OS shares a camera between
+programs. A photo is one of the video's pictures. Both use the OS's
+executor on a thread of their own.
+
+The video capture service gets the sandbox type it has on Fuchsia, whose
+policy on DesktopOS grants the camera service alone. A monitor in the
+browser process follows the service's list from the first page that
+lists devices, so that pages hear of cameras coming and going.
+---
+ .../media/media_devices_manager.cc            |  10 +
+ .../media/media_devices_manager.h             |   8 +
+ .../service_host/utility_sandbox_delegate.cc  |   2 +-
+ media/capture/BUILD.gn                        |  17 +
+ .../create_video_capture_device_factory.cc    |  19 +-
+ .../video_capture_device_desktopos.cc         | 532 ++++++++++++++++++
+ .../video_capture_device_desktopos.h          |  72 +++
+ .../video_capture_device_factory_desktopos.cc | 113 ++++
+ .../video_capture_device_factory_desktopos.h  |  37 ++
+ media/device_monitors/BUILD.gn                |  15 +
+ .../device_monitor_desktopos.cc               | 132 +++++
+ .../device_monitor_desktopos.h                |  34 ++
+ .../desktopos/sandbox_policy_desktopos.cc     |  11 +-
+ sandbox/policy/mojom/sandbox.mojom            |   6 +-
+ sandbox/policy/sandbox_type.cc                |   8 +-
+ .../public/mojom/video_capture_service.mojom  |   4 +-
+ 16 files changed, 992 insertions(+), 28 deletions(-)
+ create mode 100644 media/capture/video/desktopos/video_capture_device_desktopos.cc
+ create mode 100644 media/capture/video/desktopos/video_capture_device_desktopos.h
+ create mode 100644 media/capture/video/desktopos/video_capture_device_factory_desktopos.cc
+ create mode 100644 media/capture/video/desktopos/video_capture_device_factory_desktopos.h
+ create mode 100644 media/device_monitors/device_monitor_desktopos.cc
+ create mode 100644 media/device_monitors/device_monitor_desktopos.h
+
+diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
+index da86c44a2a..e5d0bc0502 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -57,6 +57,10 @@
+ #include "media/device_monitors/device_monitor_mac.h"
+ #endif
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "media/device_monitors/device_monitor_desktopos.h"
++#endif
++
+ namespace content {
+ 
+ // Release video source provider in VideoCaptureDevicesChangedObserver
+@@ -925,6 +929,9 @@ void MediaDevicesManager::StartMonitoringAndPopulateCache(
+   }
+ 
+   if (start_video_device_monitoring_mode && !monitoring_started_for_video_) {
++#if BUILDFLAG(IS_DESKTOPOS)
++    camera_monitor_ = std::make_unique<media::DeviceMonitorDesktopOS>();
++#endif
+ #if BUILDFLAG(IS_MAC)
+     RegisterVideoCaptureDevicesChangedObserver();
+ #endif
+@@ -979,6 +986,9 @@ void MediaDevicesManager::StopMonitoring(
+     }
+ #endif
+     video_capture_service_device_changed_observer_.reset();
++#if BUILDFLAG(IS_DESKTOPOS)
++    camera_monitor_.reset();
++#endif
+     monitoring_started_for_video_ = false;
+     SetCachePolicy(MediaDeviceType::kMediaVideoInput, CachePolicy::NO_CACHE);
+   }
+diff --git a/content/browser/renderer_host/media/media_devices_manager.h b/content/browser/renderer_host/media/media_devices_manager.h
+index 72bcfabb7f..1e53555d7c 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.h
++++ b/content/browser/renderer_host/media/media_devices_manager.h
+@@ -43,6 +43,9 @@ using blink::mojom::VideoInputDeviceCapabilitiesPtr;
+ 
+ namespace media {
+ class AudioSystem;
++#if BUILDFLAG(IS_DESKTOPOS)
++class DeviceMonitorDesktopOS;
++#endif
+ }
+ 
+ namespace content {
+@@ -536,6 +539,11 @@ class CONTENT_EXPORT MediaDevicesManager
+   std::unique_ptr<AudioServiceDeviceListener> audio_service_device_listener_;
+   std::unique_ptr<VideoCaptureDevicesChangedObserver>
+       video_capture_service_device_changed_observer_;
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Follows the cameras while they are monitored. In the browser rather than
++  // the video capture service, whose process would then never end.
++  std::unique_ptr<media::DeviceMonitorDesktopOS> camera_monitor_;
++#endif
+ 
+   std::map<uint32_t, EnumerationState> enumeration_states_;
+   uint32_t next_enumeration_state_id_ = 0;
+diff --git a/content/browser/service_host/utility_sandbox_delegate.cc b/content/browser/service_host/utility_sandbox_delegate.cc
+index b2938195d5..8a84b60d8c 100644
+--- a/content/browser/service_host/utility_sandbox_delegate.cc
++++ b/content/browser/service_host/utility_sandbox_delegate.cc
+@@ -77,7 +77,7 @@ UtilitySandboxedProcessLauncherDelegate::
+       sandbox_type_ == sandbox::mojom::Sandbox::kOnDeviceModelExecution ||
+       sandbox_type_ == sandbox::mojom::Sandbox::kCdm ||
+       sandbox_type_ == sandbox::mojom::Sandbox::kPrintCompositor ||
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+       sandbox_type_ == sandbox::mojom::Sandbox::kVideoCapture ||
+ #endif
+ #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+diff --git a/media/capture/BUILD.gn b/media/capture/BUILD.gn
+index 31c10e8ef8..299123bee8 100644
+--- a/media/capture/BUILD.gn
++++ b/media/capture/BUILD.gn
+@@ -205,6 +205,23 @@ component("capture_lib") {
+   if (is_fuchsia) {
+     deps += [ "video/fuchsia" ]
+   }
++
++  if (is_desktopos) {
++    sources += [
++      "video/desktopos/video_capture_device_desktopos.cc",
++      "video/desktopos/video_capture_device_desktopos.h",
++      "video/desktopos/video_capture_device_factory_desktopos.cc",
++      "video/desktopos/video_capture_device_factory_desktopos.h",
++    ]
++
++    # The camera service's protocol and the camera formats it names, and the OS
++    # libraries under them, from the SDK.
++    libs = [
++      "capnp-cameras",
++      "capnp-camera",
++      "base-cpp",
++    ]
++  }
+ }
+ 
+ source_set("capture_gpu_channel") {
+diff --git a/media/capture/video/create_video_capture_device_factory.cc b/media/capture/video/create_video_capture_device_factory.cc
+index ce3bcf951d..4ace33d877 100644
+--- a/media/capture/video/create_video_capture_device_factory.cc
++++ b/media/capture/video/create_video_capture_device_factory.cc
+@@ -31,29 +31,14 @@
+ #include "media/capture/video/android/video_capture_device_factory_android.h"
+ #elif BUILDFLAG(IS_FUCHSIA)
+ #include "media/capture/video/fuchsia/video_capture_device_factory_fuchsia.h"
++#elif BUILDFLAG(IS_DESKTOPOS)
++#include "media/capture/video/desktopos/video_capture_device_factory_desktopos.h"
+ #endif
+ 
+ namespace media {
+ 
+ namespace {
+ 
+-#if BUILDFLAG(IS_DESKTOPOS)
+-// DesktopOS has no cameras for a program to open yet, so its factory lists
+-// none, and pages asking for one are told there is none.
+-class VideoCaptureDeviceFactoryDesktopOS : public VideoCaptureDeviceFactory {
+- public:
+-  VideoCaptureErrorOrDevice CreateDevice(
+-      const VideoCaptureDeviceDescriptor& device_descriptor) override {
+-    return VideoCaptureErrorOrDevice(
+-        VideoCaptureError::kVideoCaptureSystemDeviceIdNotFound);
+-  }
+-
+-  void GetDevicesInfo(GetDevicesInfoCallback callback) override {
+-    std::move(callback).Run({});
+-  }
+-};
+-#endif
+-
+ std::unique_ptr<VideoCaptureDeviceFactory>
+ CreateFakeVideoCaptureDeviceFactory() {
+   const base::CommandLine* command_line =
+diff --git a/media/capture/video/desktopos/video_capture_device_desktopos.cc b/media/capture/video/desktopos/video_capture_device_desktopos.cc
+new file mode 100644
+index 0000000000..80dfead362
+--- /dev/null
++++ b/media/capture/video/desktopos/video_capture_device_desktopos.cc
+@@ -0,0 +1,532 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/capture/video/desktopos/video_capture_device_desktopos.h"
++
++#include <base/async.h>
++#include <base/executor.h>
++#include <base/pageset.h>
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <base/system/object.h>
++#include <base/system/vmar.h>
++#include <base/vmar.h>
++#include <cameras.capnp.h>
++#include <cameras.rpc.h>
++
++#include <algorithm>
++#include <cmath>
++#include <cstdlib>
++#include <limits>
++#include <tuple>
++#include <utility>
++#include <vector>
++
++// The OS's headers mark what its libraries export with this, which is a
++// method's name in the ones below.
++#undef Export
++
++#include "base/compiler_specific.h"
++#include "base/containers/queue.h"
++#include "base/containers/span.h"
++#include "base/location.h"
++#include "base/logging.h"
++#include "base/memory/raw_ptr.h"
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/synchronization/lock.h"
++#include "base/task/bind_post_task.h"
++#include "base/thread_annotations.h"
++#include "base/threading/platform_thread.h"
++#include "base/time/time.h"
++#include "media/base/video_frame.h"
++#include "media/capture/mojom/image_capture_types.h"
++#include "media/capture/video/blob_utils.h"
++#include "ui/gfx/color_space.h"
++
++namespace media {
++
++namespace {
++
++constexpr double kMicrosecondsPerSecond = 1e6;
++
++// The thread DesktopOSCameraExecutor runs on.
++class CameraThread : public base::PlatformThread::Delegate {
++ public:
++  CameraThread() {
++    CHECK(executor_.valid());
++    CHECK(base::PlatformThread::CreateNonJoinable(0, this));
++  }
++
++  desktop::base::Executor& executor() { return executor_; }
++  desktop::base::AsyncMutex& changing() { return changing_; }
++
++  void ThreadMain() override {
++    base::PlatformThread::SetName("DesktopOSCamera");
++    executor_.run();
++  }
++
++ private:
++  desktop::base::Executor executor_;
++  desktop::base::AsyncMutex changing_{executor_};
++};
++
++CameraThread& GetCameraThread() {
++  static base::NoDestructor<CameraThread> thread;
++  return *thread;
++}
++
++float FrameRateOf(uint32_t interval) {
++  // Cameras count in units of 100 ns and the service in microseconds, so 30
++  // pictures a second is 33333 of them, and 29.97 is 33367.
++  return interval
++             ? static_cast<float>(
++                   std::round(kMicrosecondsPerSecond * 100 / interval) / 100)
++             : 0;
++}
++
++gfx::ColorSpace ColorSpaceOf(::CameraFormat::Reader format) {
++  if (format.getEncoding() == ::CameraEncoding::MJPEG) {
++    return gfx::ColorSpace::CreateJpeg();
++  }
++  return gfx::ColorSpace(
++      gfx::ColorSpace::PrimaryID::BT709, gfx::ColorSpace::TransferID::SRGB,
++      format.getBt709() ? gfx::ColorSpace::MatrixID::BT709
++                        : gfx::ColorSpace::MatrixID::SMPTE170M,
++      format.getFullRange() ? gfx::ColorSpace::RangeID::FULL
++                            : gfx::ColorSpace::RangeID::LIMITED);
++}
++
++// Which of `formats` is nearest to `wanted`: in size first, then one fast
++// enough, then one that needs no decoding.
++std::optional<uint16_t> ChooseFormat(
++    capnp::List<::CameraFormat>::Reader formats,
++    const VideoCaptureFormat& wanted) {
++  std::optional<uint16_t> chosen;
++  auto least = std::make_tuple(std::numeric_limits<int64_t>::max(), true, true);
++  for (uint32_t i = 0;
++       i < formats.size() && i <= std::numeric_limits<uint16_t>::max(); ++i) {
++    // Intervals are listed shortest first.
++    const auto intervals = formats[i].getIntervals();
++    const auto format = intervals.size()
++                            ? VideoCaptureFormatOf(formats[i], intervals[0])
++                            : std::nullopt;
++    if (!format) {
++      continue;
++    }
++    const auto cost = std::make_tuple(
++        std::abs(int64_t{format->frame_size.width()} -
++                 wanted.frame_size.width()) +
++            std::abs(int64_t{format->frame_size.height()} -
++                     wanted.frame_size.height()),
++        // Within a picture a second, since 30 may be asked for of 29.97.
++        format->frame_rate + 1 < wanted.frame_rate,
++        format->pixel_format == PIXEL_FORMAT_MJPEG);
++    if (!chosen || cost < least) {
++      chosen = static_cast<uint16_t>(i);
++      least = cost;
++    }
++  }
++  return chosen;
++}
++
++std::string Failure(const char* what, desktop::SystemCallError status) {
++  return base::StrCat({what, " (error ",
++                       base::NumberToString(static_cast<int64_t>(status)),
++                       ")"});
++}
++
++}  // namespace
++
++desktop::base::Executor& DesktopOSCameraExecutor() {
++  return GetCameraThread().executor();
++}
++
++std::optional<VideoCaptureFormat> VideoCaptureFormatOf(
++    ::CameraFormat::Reader format,
++    uint32_t interval) {
++  VideoPixelFormat pixel_format;
++  switch (format.getEncoding()) {
++    case ::CameraEncoding::MJPEG:
++      pixel_format = PIXEL_FORMAT_MJPEG;
++      break;
++    case ::CameraEncoding::YUYV:
++      pixel_format = PIXEL_FORMAT_YUY2;
++      break;
++    case ::CameraEncoding::NV12:
++      pixel_format = PIXEL_FORMAT_NV12;
++      break;
++    default:
++      return std::nullopt;
++  }
++  // VideoCaptureDeviceClient makes I420 of each picture, whose chroma is half
++  // the size.
++  if (format.getWidth() < 2 || format.getHeight() < 2 ||
++      format.getWidth() > limits::kMaxDimension ||
++      format.getHeight() > limits::kMaxDimension) {
++    return std::nullopt;
++  }
++  VideoCaptureFormat translated(gfx::Size(static_cast<int>(format.getWidth()),
++                                          static_cast<int>(format.getHeight())),
++                                FrameRateOf(interval), pixel_format);
++  if (!translated.IsValid()) {
++    return std::nullopt;
++  }
++  return translated;
++}
++
++// One start of the camera: its connection to the service, which belongs to the
++// executor's thread, and the client, which the device takes away when it stops.
++class VideoCaptureDeviceDesktopOS::Capture {
++ public:
++  Capture(std::string identity,
++          const VideoCaptureParams& params,
++          std::unique_ptr<Client> client)
++      : identity_(std::move(identity)),
++        wanted_(params.requested_format),
++        client_(std::move(client)) {}
++
++  // On the executor: shows the camera's pictures to the client until End.
++  static desktop::base::Task Run(std::shared_ptr<Capture> capture) {
++    if (!co_await capture->Start()) {
++      co_return;
++    }
++    while (!capture->ending_) {
++      auto taken = co_await capture->camera_->nextFrameRequest().send();
++      if (capture->ending_) {
++        break;
++      }
++      if (!taken.ok()) {
++        capture->Fail(
++            VideoCaptureError::kVideoCaptureManagerDeviceConnectionLost,
++            Failure("The camera stopped", taken.status()));
++        break;
++      }
++      const auto picture = taken.results();
++      const uint64_t offset = uint64_t{picture.getFrame()} * capture->place_;
++      if (picture.getLength() > capture->place_ ||
++          offset + picture.getLength() > capture->pool_size_) {
++        capture->Fail(
++            VideoCaptureError::kVideoCaptureManagerDeviceConnectionLost,
++            "The camera service named no picture");
++        break;
++      }
++      // SAFETY: checked against the mapping's size above. The service leaves
++      // the picture's place alone until the next nextFrame.
++      capture->Deliver(
++          UNSAFE_BUFFERS(base::span<const uint8_t>(
++              capture->pool_.get() + offset, picture.getLength())),
++          base::TimeTicks() + base::Microseconds(picture.getTime()));
++    }
++  }
++
++  // On the executor: stops the camera. It has stopped before the next Start
++  // begins, which would otherwise find the camera still in this one's format.
++  static desktop::base::Task End(std::shared_ptr<Capture> capture) {
++    capture->ending_ = true;
++    auto held = co_await GetCameraThread().changing().lock();
++    if (capture->started_ && !capture->transport_->finished()) {
++      (void)co_await capture->camera_->stopRequest().send();
++    }
++    if (capture->transport_) {
++      capture->transport_->close();
++    }
++  }
++
++  // On the device's thread: nothing reaches the client once this returns.
++  void ReleaseClient() {
++    std::unique_ptr<Client> client;
++    base::queue<TakePhotoCallback> photos;
++    base::AutoLock lock(lock_);
++    client.swap(client_);
++    photos.swap(photos_);
++  }
++
++  void InvalidateBuffers() {
++    base::AutoLock lock(lock_);
++    if (client_) {
++      client_->InvalidateBuffers();
++    }
++  }
++
++  void TakePhoto(TakePhotoCallback callback) {
++    base::AutoLock lock(lock_);
++    photos_.push(std::move(callback));
++  }
++
++  void GetPhotoState(GetPhotoStateCallback callback) {
++    gfx::Size size;
++    {
++      base::AutoLock lock(lock_);
++      size = format_.frame_size;
++    }
++    if (size.IsEmpty()) {
++      // Not started yet. Dropping the callback says so.
++      return;
++    }
++    // A photo is one of the video's pictures, at its size.
++    auto state = mojo::CreateEmptyPhotoState();
++    state->width = mojom::Range::New(size.width(), size.width(), size.width(),
++                                     /*step=*/0);
++    state->height = mojom::Range::New(size.height(), size.height(),
++                                      size.height(), /*step=*/0);
++    std::move(callback).Run(std::move(state));
++  }
++
++ private:
++  desktop::base::Async<bool> Start() {
++    auto held = co_await GetCameraThread().changing().lock();
++    if (ending_) {
++      co_return false;
++    }
++    auto& executor = DesktopOSCameraExecutor();
++    auto opened = co_await desktop::base::openService(executor, "camera");
++    if (!opened.ok()) {
++      Fail(VideoCaptureError::
++               kInProcessDeviceLauncherFailedToCreateDeviceInstance,
++           Failure("DesktopOS's camera service would not open",
++                   opened.status()));
++      co_return false;
++    }
++    transport_ = std::make_unique<desktop::base::rpc::Client>(
++        executor, opened.handles.service.take(),
++        desktop::rpc::Cameras::kInterfaceId);
++    camera_ = std::make_unique<desktop::rpc::Cameras::Client>(*transport_);
++    transport_->start();
++
++    auto listed = co_await camera_->listRequest().send();
++    if (!listed.ok()) {
++      Fail(VideoCaptureError::
++               kInProcessDeviceLauncherFailedToCreateDeviceInstance,
++           Failure("The cameras cannot be listed", listed.status()));
++      co_return false;
++    }
++    std::optional<capnp::List<::CameraFormat>::Reader> formats;
++    for (auto camera : listed.results().getCameras()) {
++      if (identity_ == camera.getIdentity().cStr()) {
++        formats = camera.getFormats();
++        break;
++      }
++    }
++    const auto chosen =
++        formats ? ChooseFormat(*formats, wanted_) : std::optional<uint16_t>();
++    if (!chosen) {
++      Fail(VideoCaptureError::kVideoCaptureSystemDeviceIdNotFound,
++           "The camera is gone");
++      co_return false;
++    }
++
++    auto request = camera_->startRequest();
++    request.setIdentity(identity_.c_str());
++    request.setFormat(*chosen);
++    request.setInterval(wanted_.frame_rate > 0
++                            ? static_cast<uint32_t>(std::lround(
++                                  kMicrosecondsPerSecond / wanted_.frame_rate))
++                            : 0);
++    auto started = co_await request.send();
++    if (!started.ok()) {
++      Fail(VideoCaptureError::
++               kInProcessDeviceLauncherFailedToCreateDeviceInstance,
++           Failure("The camera would not start", started.status()));
++      co_return false;
++    }
++    started_ = true;
++
++    const auto results = started.results();
++    const auto format =
++        results.getFormat() < formats->size()
++            ? VideoCaptureFormatOf((*formats)[results.getFormat()],
++                                   results.getInterval())
++            : std::nullopt;
++    if (!format) {
++      Fail(VideoCaptureError::
++               kInProcessDeviceLauncherFailedToCreateDeviceInstance,
++           "The camera started in a format Chromium cannot take");
++      co_return false;
++    }
++    color_space_ = ColorSpaceOf((*formats)[results.getFormat()]);
++    place_ = results.getFrameSize();
++    pages_ = started.handles.pages.take();
++    if (!Map()) {
++      Fail(VideoCaptureError::
++               kInProcessDeviceLauncherFailedToCreateDeviceInstance,
++           "The camera's pictures cannot be mapped");
++      co_return false;
++    }
++
++    base::AutoLock lock(lock_);
++    format_ = *format;
++    if (client_) {
++      client_->OnStarted();
++    }
++    co_return true;
++  }
++
++  // Maps the whole of `pages_`, to read.
++  bool Map() {
++    desktop::ObjectInfo info{};
++    if (desktop::base::objectInfo(pages_.handle(), &info) !=
++            desktop::SystemCallError::kSuccess ||
++        info.type != desktop::ObjectType::kPageset || !info.pageset.size) {
++      return false;
++    }
++    pool_size_ = info.pageset.size;
++    uintptr_t start = 0;
++    desktop::VmarHandle vmar;
++    if (desktop::base::vmarReserve(desktop::kCurrentAddressSpace, pool_size_, 0,
++                                   &start, &vmar) !=
++        desktop::SystemCallError::kSuccess) {
++      return false;
++    }
++    mapping_ = desktop::base::Vmar(
++        desktop::base::VmarRef(vmar, start, static_cast<size_t>(pool_size_)));
++    desktop::VmarMapRequest request{};
++    request.vmar = vmar;
++    request.requestedStart = start;
++    request.size = static_cast<size_t>(pool_size_);
++    request.protection = desktop::MemoryPermissions::kRead;
++    request.maximumProtection = desktop::MemoryPermissions::kRead;
++    request.cache = desktop::MemoryCache::kWriteBack;
++    request.pageset = pages_.handle();
++    uintptr_t mapped = 0;
++    if (desktop::base::vmarMap(&request, &mapped) !=
++        desktop::SystemCallError::kSuccess) {
++      return false;
++    }
++    pool_ = reinterpret_cast<const uint8_t*>(mapped);
++    return true;
++  }
++
++  void Deliver(base::span<const uint8_t> data, base::TimeTicks time) {
++    base::AutoLock lock(lock_);
++    if (!client_) {
++      return;
++    }
++    if (data.empty() ||
++        data.size() < VideoFrame::AllocationSize(format_.pixel_format,
++                                                 format_.frame_size)) {
++      client_->OnFrameDropped(
++          VideoCaptureFrameDropReason::kDeviceClientFrameHasInvalidFormat);
++      return;
++    }
++    if (first_time_.is_null()) {
++      first_time_ = time;
++    }
++    client_->OnIncomingCapturedData(
++        data, format_, color_space_, /*clockwise_rotation=*/0,
++        /*flip_y=*/false, /*reference_time=*/time,
++        /*timestamp=*/time - first_time_, /*capture_begin_timestamp=*/time,
++        /*metadata=*/std::nullopt);
++    while (!photos_.empty()) {
++      auto photo =
++          RotateAndBlobify(data.data(), static_cast<uint32_t>(data.size()),
++                           format_, /*rotation=*/0);
++      if (photo) {
++        std::move(photos_.front()).Run(std::move(photo));
++      }
++      photos_.pop();
++    }
++  }
++
++  void Fail(VideoCaptureError error, const std::string& reason) {
++    LOG(ERROR) << reason << ".";
++    base::AutoLock lock(lock_);
++    if (client_) {
++      client_->OnError(error, FROM_HERE, reason);
++    }
++  }
++
++  const std::string identity_;
++  const VideoCaptureFormat wanted_;
++
++  // The executor's thread holds the lock while it calls the client.
++  base::Lock lock_;
++  std::unique_ptr<Client> client_ GUARDED_BY(lock_);
++  // What the pictures come in, once started.
++  VideoCaptureFormat format_ GUARDED_BY(lock_);
++  // Each answered with the next picture, on its caller's thread.
++  base::queue<TakePhotoCallback> photos_ GUARDED_BY(lock_);
++
++  // Everything below belongs to the executor's thread.
++  std::unique_ptr<desktop::base::rpc::Client> transport_;
++  std::unique_ptr<desktop::rpc::Cameras::Client> camera_;
++  desktop::base::Pageset pages_;
++  desktop::base::Vmar mapping_;
++  raw_ptr<const uint8_t, AllowPtrArithmetic> pool_ = nullptr;
++  uint64_t pool_size_ = 0;
++  // The size of each picture's place in the pool.
++  uint32_t place_ = 0;
++  gfx::ColorSpace color_space_;
++  base::TimeTicks first_time_;
++  bool started_ = false;
++  bool ending_ = false;
++};
++
++VideoCaptureDeviceDesktopOS::VideoCaptureDeviceDesktopOS(std::string identity)
++    : identity_(std::move(identity)) {}
++
++VideoCaptureDeviceDesktopOS::~VideoCaptureDeviceDesktopOS() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  StopAndDeAllocate();
++}
++
++void VideoCaptureDeviceDesktopOS::AllocateAndStart(
++    const VideoCaptureParams& params,
++    std::unique_ptr<Client> client) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  DCHECK(!capture_);
++  capture_ = std::make_shared<Capture>(identity_, params, std::move(client));
++  DesktopOSCameraExecutor().post([capture = capture_] {
++    DesktopOSCameraExecutor().spawn(Capture::Run(capture));
++  });
++}
++
++void VideoCaptureDeviceDesktopOS::StopAndDeAllocate() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (!capture_) {
++    return;
++  }
++  capture_->ReleaseClient();
++  DesktopOSCameraExecutor().post([capture = std::move(capture_)] {
++    DesktopOSCameraExecutor().spawn(Capture::End(capture));
++  });
++  capture_.reset();
++}
++
++void VideoCaptureDeviceDesktopOS::GetPhotoState(
++    GetPhotoStateCallback callback) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (capture_) {
++    capture_->GetPhotoState(std::move(callback));
++  }
++}
++
++void VideoCaptureDeviceDesktopOS::SetPhotoOptions(
++    mojom::PhotoSettingsPtr settings,
++    SetPhotoOptionsCallback callback) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  // There is nothing to set, as GetPhotoState says. A page taking a photo sets
++  // its options first, none though they may be.
++  if (capture_) {
++    std::move(callback).Run(true);
++  }
++}
++
++void VideoCaptureDeviceDesktopOS::TakePhoto(TakePhotoCallback callback) {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (capture_) {
++    capture_->TakePhoto(
++        base::BindPostTaskToCurrentDefault(std::move(callback)));
++  }
++}
++
++void VideoCaptureDeviceDesktopOS::InvalidateBuffers() {
++  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
++  if (capture_) {
++    capture_->InvalidateBuffers();
++  }
++}
++
++}  // namespace media
+diff --git a/media/capture/video/desktopos/video_capture_device_desktopos.h b/media/capture/video/desktopos/video_capture_device_desktopos.h
+new file mode 100644
+index 0000000000..4a8e868c9f
+--- /dev/null
++++ b/media/capture/video/desktopos/video_capture_device_desktopos.h
+@@ -0,0 +1,72 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_CAPTURE_VIDEO_DESKTOPOS_VIDEO_CAPTURE_DEVICE_DESKTOPOS_H_
++#define MEDIA_CAPTURE_VIDEO_DESKTOPOS_VIDEO_CAPTURE_DEVICE_DESKTOPOS_H_
++
++#include <camera.capnp.h>
++
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <string>
++
++#include "base/threading/thread_checker.h"
++#include "media/capture/video/video_capture_device.h"
++#include "media/capture/video_capture_types.h"
++
++namespace desktop::base {
++class Executor;
++}
++
++namespace media {
++
++// The executor every call to DesktopOS's camera service is made on, on a
++// thread of its own that starts with the first use and lasts as long as the
++// process.
++desktop::base::Executor& DesktopOSCameraExecutor();
++
++// `format` as Chromium has it, when each picture lasts `interval`
++// microseconds. Nothing for luma alone, which only infrared sensors send, and
++// for a size Chromium cannot take.
++std::optional<VideoCaptureFormat> VideoCaptureFormatOf(
++    ::CameraFormat::Reader format,
++    uint32_t interval);
++
++// A camera, shown by DesktopOS's camera service (drivers/camera.md in
++// DesktopOS), which shares it with other programs. The first of them settles
++// the format its pictures come in, so they may differ from what was asked for,
++// and each is given to the client in the format it has.
++class VideoCaptureDeviceDesktopOS : public VideoCaptureDevice {
++ public:
++  // `identity` is the service's name for the camera.
++  explicit VideoCaptureDeviceDesktopOS(std::string identity);
++  VideoCaptureDeviceDesktopOS(const VideoCaptureDeviceDesktopOS&) = delete;
++  VideoCaptureDeviceDesktopOS& operator=(const VideoCaptureDeviceDesktopOS&) =
++      delete;
++  ~VideoCaptureDeviceDesktopOS() override;
++
++  // VideoCaptureDevice:
++  void AllocateAndStart(const VideoCaptureParams& params,
++                        std::unique_ptr<Client> client) override;
++  void StopAndDeAllocate() override;
++  void GetPhotoState(GetPhotoStateCallback callback) override;
++  void SetPhotoOptions(mojom::PhotoSettingsPtr settings,
++                       SetPhotoOptionsCallback callback) override;
++  void TakePhoto(TakePhotoCallback callback) override;
++  void InvalidateBuffers() override;
++
++ private:
++  class Capture;
++
++  const std::string identity_;
++  // While started. Its work on the executor keeps it until that ends.
++  std::shared_ptr<Capture> capture_;
++
++  THREAD_CHECKER(thread_checker_);
++};
++
++}  // namespace media
++
++#endif  // MEDIA_CAPTURE_VIDEO_DESKTOPOS_VIDEO_CAPTURE_DEVICE_DESKTOPOS_H_
+diff --git a/media/capture/video/desktopos/video_capture_device_factory_desktopos.cc b/media/capture/video/desktopos/video_capture_device_factory_desktopos.cc
+new file mode 100644
+index 0000000000..fc62850efd
+--- /dev/null
++++ b/media/capture/video/desktopos/video_capture_device_factory_desktopos.cc
+@@ -0,0 +1,113 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/capture/video/desktopos/video_capture_device_factory_desktopos.h"
++
++#include <base/async.h>
++#include <base/executor.h>
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <cameras.capnp.h>
++#include <cameras.rpc.h>
++
++#include <memory>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback.h"
++#include "base/logging.h"
++#include "base/task/bind_post_task.h"
++#include "media/capture/video/desktopos/video_capture_device_desktopos.h"
++
++namespace media {
++
++namespace {
++
++using ListedCallback =
++    base::OnceCallback<void(std::vector<VideoCaptureDeviceInfo>)>;
++
++// On the executor: lists the cameras over a connection of its own.
++desktop::base::Async<std::vector<VideoCaptureDeviceInfo>> ListCameras() {
++  std::vector<VideoCaptureDeviceInfo> devices;
++  auto& executor = DesktopOSCameraExecutor();
++  auto opened = co_await desktop::base::openService(executor, "camera");
++  if (!opened.ok()) {
++    // As when a person has not let the browser use the camera.
++    LOG(WARNING) << "DesktopOS's camera service would not open (error "
++                 << static_cast<int>(opened.status()) << ").";
++    co_return devices;
++  }
++  desktop::base::rpc::Client transport(executor, opened.handles.service.take(),
++                                       desktop::rpc::Cameras::kInterfaceId);
++  desktop::rpc::Cameras::Client cameras(transport);
++  transport.start();
++  auto listed = co_await cameras.listRequest().send();
++  if (!listed.ok()) {
++    LOG(ERROR) << "The cameras cannot be listed (error "
++               << static_cast<int>(listed.status()) << ").";
++    co_return devices;
++  }
++  for (auto camera : listed.results().getCameras()) {
++    if (camera.getInfrared()) {
++      continue;
++    }
++    VideoCaptureDeviceInfo device(VideoCaptureDeviceDescriptor(
++        camera.getName().cStr(), camera.getIdentity().cStr()));
++    for (auto format : camera.getFormats()) {
++      for (uint32_t interval : format.getIntervals()) {
++        if (auto translated = VideoCaptureFormatOf(format, interval)) {
++          device.supported_formats.push_back(*translated);
++        }
++      }
++    }
++    if (!device.supported_formats.empty()) {
++      devices.push_back(std::move(device));
++    }
++  }
++  co_return devices;
++}
++
++desktop::base::Task AnswerWithCameras(std::shared_ptr<ListedCallback> answer) {
++  auto devices = co_await ListCameras();
++  std::move(*answer).Run(std::move(devices));
++}
++
++}  // namespace
++
++VideoCaptureDeviceFactoryDesktopOS::VideoCaptureDeviceFactoryDesktopOS() =
++    default;
++
++VideoCaptureDeviceFactoryDesktopOS::~VideoCaptureDeviceFactoryDesktopOS() {
++  DCHECK(thread_checker_.CalledOnValidThread());
++}
++
++VideoCaptureErrorOrDevice VideoCaptureDeviceFactoryDesktopOS::CreateDevice(
++    const VideoCaptureDeviceDescriptor& device_descriptor) {
++  DCHECK(thread_checker_.CalledOnValidThread());
++  // One that has gone fails when it starts.
++  return VideoCaptureErrorOrDevice(
++      std::make_unique<VideoCaptureDeviceDesktopOS>(
++          device_descriptor.device_id));
++}
++
++void VideoCaptureDeviceFactoryDesktopOS::GetDevicesInfo(
++    GetDevicesInfoCallback callback) {
++  DCHECK(thread_checker_.CalledOnValidThread());
++  auto answer =
++      std::make_shared<ListedCallback>(base::BindPostTaskToCurrentDefault(
++          base::BindOnce(&VideoCaptureDeviceFactoryDesktopOS::OnListed,
++                         weak_factory_.GetWeakPtr(), std::move(callback))));
++  DesktopOSCameraExecutor().post([answer = std::move(answer)] {
++    DesktopOSCameraExecutor().spawn(AnswerWithCameras(answer));
++  });
++}
++
++void VideoCaptureDeviceFactoryDesktopOS::OnListed(
++    GetDevicesInfoCallback callback,
++    std::vector<VideoCaptureDeviceInfo> devices) {
++  DCHECK(thread_checker_.CalledOnValidThread());
++  std::move(callback).Run(std::move(devices));
++}
++
++}  // namespace media
+diff --git a/media/capture/video/desktopos/video_capture_device_factory_desktopos.h b/media/capture/video/desktopos/video_capture_device_factory_desktopos.h
+new file mode 100644
+index 0000000000..b8edc529b1
+--- /dev/null
++++ b/media/capture/video/desktopos/video_capture_device_factory_desktopos.h
+@@ -0,0 +1,37 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_CAPTURE_VIDEO_DESKTOPOS_VIDEO_CAPTURE_DEVICE_FACTORY_DESKTOPOS_H_
++#define MEDIA_CAPTURE_VIDEO_DESKTOPOS_VIDEO_CAPTURE_DEVICE_FACTORY_DESKTOPOS_H_
++
++#include <vector>
++
++#include "base/memory/weak_ptr.h"
++#include "media/capture/video/video_capture_device_factory.h"
++
++namespace media {
++
++// The cameras DesktopOS's camera service lists, but for infrared sensors,
++// whose pictures are not for looking at.
++class CAPTURE_EXPORT VideoCaptureDeviceFactoryDesktopOS
++    : public VideoCaptureDeviceFactory {
++ public:
++  VideoCaptureDeviceFactoryDesktopOS();
++  ~VideoCaptureDeviceFactoryDesktopOS() override;
++
++  // VideoCaptureDeviceFactory:
++  VideoCaptureErrorOrDevice CreateDevice(
++      const VideoCaptureDeviceDescriptor& device_descriptor) override;
++  void GetDevicesInfo(GetDevicesInfoCallback callback) override;
++
++ private:
++  void OnListed(GetDevicesInfoCallback callback,
++                std::vector<VideoCaptureDeviceInfo> devices);
++
++  base::WeakPtrFactory<VideoCaptureDeviceFactoryDesktopOS> weak_factory_{this};
++};
++
++}  // namespace media
++
++#endif  // MEDIA_CAPTURE_VIDEO_DESKTOPOS_VIDEO_CAPTURE_DEVICE_FACTORY_DESKTOPOS_H_
+diff --git a/media/device_monitors/BUILD.gn b/media/device_monitors/BUILD.gn
+index 8be985585a..c3b0d6594d 100644
+--- a/media/device_monitors/BUILD.gn
++++ b/media/device_monitors/BUILD.gn
+@@ -37,6 +37,21 @@ source_set("device_monitors") {
+     frameworks = [ "Foundation.framework" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [
++      "device_monitor_desktopos.cc",
++      "device_monitor_desktopos.h",
++    ]
++
++    # The camera service's protocol, and the OS libraries under it, from the
++    # SDK.
++    libs = [
++      "capnp-cameras",
++      "capnp-camera",
++      "base-cpp",
++    ]
++  }
++
+   if (is_win) {
+     sources += [
+       "system_message_window_win.cc",
+diff --git a/media/device_monitors/device_monitor_desktopos.cc b/media/device_monitors/device_monitor_desktopos.cc
+new file mode 100644
+index 0000000000..879bf8efb5
+--- /dev/null
++++ b/media/device_monitors/device_monitor_desktopos.cc
+@@ -0,0 +1,132 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/device_monitors/device_monitor_desktopos.h"
++
++#include <base/async.h>
++#include <base/executor.h>
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <cameras.capnp.h>
++#include <cameras.rpc.h>
++
++#include <cstdint>
++#include <utility>
++
++#include "base/logging.h"
++#include "base/no_destructor.h"
++#include "base/system/system_monitor.h"
++#include "base/threading/platform_thread.h"
++
++namespace media {
++
++namespace {
++
++// The thread the OS's executor runs on, started with the first monitor.
++class MonitorThread : public base::PlatformThread::Delegate {
++ public:
++  MonitorThread() {
++    CHECK(executor_.valid());
++    CHECK(base::PlatformThread::CreateNonJoinable(0, this));
++  }
++
++  desktop::base::Executor& executor() { return executor_; }
++
++  void ThreadMain() override {
++    base::PlatformThread::SetName("DesktopOSCameraMonitor");
++    executor_.run();
++  }
++
++ private:
++  desktop::base::Executor executor_;
++};
++
++desktop::base::Executor& MonitorExecutor() {
++  static base::NoDestructor<MonitorThread> thread;
++  return thread->executor();
++}
++
++}  // namespace
++
++// Used only on the executor's thread.
++class DeviceMonitorDesktopOS::Watcher {
++ public:
++  static desktop::base::Task Run(std::shared_ptr<Watcher> watcher) {
++    // A service that ended is opened again, and lists the cameras anew.
++    while (co_await watcher->Watch()) {
++    }
++  }
++
++  void Stop() {
++    stopped_ = true;
++    if (transport_) {
++      transport_->close();
++    }
++  }
++
++ private:
++  // Follows the cameras over one connection. Whether it ended after listing
++  // them, and so is worth opening again.
++  desktop::base::Async<bool> Watch() {
++    auto opened =
++        co_await desktop::base::openService(MonitorExecutor(), "camera");
++    if (stopped_) {
++      co_return false;
++    }
++    if (!opened.ok()) {
++      LOG(WARNING) << "DesktopOS's camera service would not open (error "
++                   << static_cast<int>(opened.status())
++                   << "), so cameras are not followed.";
++      co_return false;
++    }
++    auto transport = std::make_shared<desktop::base::rpc::Client>(
++        MonitorExecutor(), opened.handles.service.take(),
++        desktop::rpc::Cameras::kInterfaceId);
++    transport_ = transport;
++    desktop::rpc::Cameras::Client cameras(*transport);
++    transport->start();
++
++    // Zero is answered at once, and each generation after it once a camera
++    // comes or goes.
++    uint32_t generation = 0;
++    bool listed_any = false;
++    while (true) {
++      auto request = cameras.listRequest();
++      request.setSince(generation);
++      auto listed = co_await request.send();
++      if (stopped_) {
++        co_return false;
++      }
++      if (!listed.ok()) {
++        co_return listed_any;
++      }
++      generation = listed.results().getGeneration();
++      // The first list ever is what whoever made this reads next.
++      if (listed_before_) {
++        if (auto* monitor = base::SystemMonitor::Get()) {
++          monitor->ProcessDevicesChanged(
++              base::SystemMonitor::DEVTYPE_VIDEO_CAPTURE);
++        }
++      }
++      listed_before_ = true;
++      listed_any = true;
++    }
++  }
++
++  std::shared_ptr<desktop::base::rpc::Client> transport_;
++  bool listed_before_ = false;
++  bool stopped_ = false;
++};
++
++DeviceMonitorDesktopOS::DeviceMonitorDesktopOS()
++    : watcher_(std::make_shared<Watcher>()) {
++  MonitorExecutor().post(
++      [watcher = watcher_] { MonitorExecutor().spawn(Watcher::Run(watcher)); });
++}
++
++DeviceMonitorDesktopOS::~DeviceMonitorDesktopOS() {
++  MonitorExecutor().post([watcher = std::move(watcher_)] { watcher->Stop(); });
++}
++
++}  // namespace media
+diff --git a/media/device_monitors/device_monitor_desktopos.h b/media/device_monitors/device_monitor_desktopos.h
+new file mode 100644
+index 0000000000..a36773a681
+--- /dev/null
++++ b/media/device_monitors/device_monitor_desktopos.h
+@@ -0,0 +1,34 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_DEVICE_MONITORS_DEVICE_MONITOR_DESKTOPOS_H_
++#define MEDIA_DEVICE_MONITORS_DEVICE_MONITOR_DESKTOPOS_H_
++
++#include <memory>
++
++#include "media/base/media_export.h"
++
++namespace media {
++
++// Tells base::SystemMonitor when a camera comes or goes, as DesktopOS's camera
++// service does, for as long as this exists. The service is watched on a thread
++// of its own, which runs the OS's executor. A browser the person has not let
++// use the camera hears of none.
++class MEDIA_EXPORT DeviceMonitorDesktopOS {
++ public:
++  DeviceMonitorDesktopOS();
++  DeviceMonitorDesktopOS(const DeviceMonitorDesktopOS&) = delete;
++  DeviceMonitorDesktopOS& operator=(const DeviceMonitorDesktopOS&) = delete;
++  ~DeviceMonitorDesktopOS();
++
++ private:
++  class Watcher;
++
++  // Shared with its work on the executor.
++  std::shared_ptr<Watcher> watcher_;
++};
++
++}  // namespace media
++
++#endif  // MEDIA_DEVICE_MONITORS_DEVICE_MONITOR_DESKTOPOS_H_
+diff --git a/sandbox/policy/desktopos/sandbox_policy_desktopos.cc b/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+index 953a4506c0..4f97ccc1cf 100644
+--- a/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
++++ b/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+@@ -67,11 +67,18 @@ constexpr SandboxConfig kGpuConfig = {kGpuUses, kGpuOptional, false};
+ constexpr const char* kNetworkUses[] = {"stats"};
+ constexpr const char* kNetworkOptional[] = {"network:local",
+                                             "network:internet"};
+-constexpr SandboxConfig kNetworkConfig = {kNetworkUses, kNetworkOptional, false};
++constexpr SandboxConfig kNetworkConfig = {kNetworkUses, kNetworkOptional,
++                                          false};
+ 
+ constexpr const char* kAudioUses[] = {"audio"};
+ constexpr SandboxConfig kAudioConfig = {kAudioUses, {}, false};
+ 
++// The camera service, which has the cameras.
++constexpr const char* kVideoCaptureOptional[] = {"camera"};
++constexpr SandboxConfig kVideoCaptureConfig = {{},
++                                               kVideoCaptureOptional,
++                                               false};
++
+ // Everything else computes on what it is sent: the storage service reaches the
+ // profile through the browser's filesystem interface, and the decoders and
+ // parsers are given their data.
+@@ -95,6 +102,8 @@ const SandboxConfig* GetConfigForSandboxType(sandbox::mojom::Sandbox type) {
+       return &kNetworkConfig;
+     case sandbox::mojom::Sandbox::kAudio:
+       return &kAudioConfig;
++    case sandbox::mojom::Sandbox::kVideoCapture:
++      return &kVideoCaptureConfig;
+     case sandbox::mojom::Sandbox::kServiceWithJit:
+       return &kServiceWithJitConfig;
+     case sandbox::mojom::Sandbox::kService:
+diff --git a/sandbox/policy/mojom/sandbox.mojom b/sandbox/policy/mojom/sandbox.mojom
+index 39dd5eaa03..0bf56af40f 100644
+--- a/sandbox/policy/mojom/sandbox.mojom
++++ b/sandbox/policy/mojom/sandbox.mojom
+@@ -70,9 +70,9 @@ enum Sandbox {
+   // Like kUtility but allows loading of speech recognition libraries.
+   kSpeechRecognition,
+ 
+-  // Equivalent to no sandbox on all non-Fuchsia platforms.
+-  // Minimally privileged sandbox on Fuchsia.
+-  [EnableIf=is_fuchsia] kVideoCapture,
++  // Equivalent to no sandbox on all platforms but Fuchsia and DesktopOS.
++  // Minimally privileged sandbox on Fuchsia and DesktopOS.
++  [EnableIf=is_fuchsia|is_desktopos] kVideoCapture,
+ 
+   // Allows access to file contents and Windows APIs for parsing icons from PE
+   // files.
+diff --git a/sandbox/policy/sandbox_type.cc b/sandbox/policy/sandbox_type.cc
+index a715378898..12b0847fd4 100644
+--- a/sandbox/policy/sandbox_type.cc
++++ b/sandbox/policy/sandbox_type.cc
+@@ -65,7 +65,7 @@ constexpr char kProxyResolverSandbox[] = "proxy_resolver";
+ constexpr char kWebNNModelCompilationSandbox[] = "webnn_model_compilation";
+ #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+ 
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+ constexpr char kVideoCaptureSandbox[] = "video_capture";
+ #endif
+ 
+@@ -145,7 +145,7 @@ void SetCommandLineFlagsForSandboxType(base::CommandLine* command_line,
+     case Sandbox::kCdm:
+     case Sandbox::kPrintCompositor:
+     case Sandbox::kAudio:
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+     case Sandbox::kVideoCapture:
+ #endif
+ #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX)
+@@ -271,7 +271,7 @@ std::string StringFromUtilitySandboxType(Sandbox sandbox_type) {
+       return kUtilitySandbox;
+     case Sandbox::kAudio:
+       return kAudioSandbox;
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+     case Sandbox::kVideoCapture:
+       return kVideoCaptureSandbox;
+ #endif
+@@ -440,7 +440,7 @@ sandbox::mojom::Sandbox UtilitySandboxTypeFromString(
+     return Sandbox::kOnDeviceTranslation;
+   }
+ #endif
+-#if BUILDFLAG(IS_FUCHSIA)
++#if BUILDFLAG(IS_FUCHSIA) || BUILDFLAG(IS_DESKTOPOS)
+   if (sandbox_string == kVideoCaptureSandbox) {
+     return Sandbox::kVideoCapture;
+   }
+diff --git a/services/video_capture/public/mojom/video_capture_service.mojom b/services/video_capture/public/mojom/video_capture_service.mojom
+index 84bf118359..7751c86443 100644
+--- a/services/video_capture/public/mojom/video_capture_service.mojom
++++ b/services/video_capture/public/mojom/video_capture_service.mojom
+@@ -23,10 +23,10 @@ interface AcceleratorFactory {
+       pending_receiver<chromeos_camera.mojom.MjpegDecodeAccelerator> jda);
+ };
+ 
+-[EnableIf=is_fuchsia]
++[EnableIf=is_fuchsia|is_desktopos]
+ const sandbox.mojom.Sandbox kVideoCaptureSandbox
+   = sandbox.mojom.Sandbox.kVideoCapture;
+-[EnableIfNot=is_fuchsia]
++[EnableIfNot=is_fuchsia|is_desktopos]
+ const sandbox.mojom.Sandbox kVideoCaptureSandbox
+   = sandbox.mojom.Sandbox.kNoSandbox;
+ 

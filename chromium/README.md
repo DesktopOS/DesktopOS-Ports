@@ -45,7 +45,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, audio, stats, open, launcher entries, the GPU, HID devices, phones' passkey advertisements, its secret, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, the camera, stats, open, launcher entries, the GPU, HID devices, phones' passkey advertisements, its secret, jit, Downloads
 Chromium/Icons.icons                     its icon, for the launcher and the window's caption
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
@@ -82,8 +82,8 @@ aarch64, the build tested under QEMU, links without ThinLTO, which is quicker to
 With the machine stopped, `./ports.py install chromium --arch <arch>` puts the bundle in the
 production build's data volume as `/User/Apps/Chromium`. The launcher lists it as Chromium, and
 the first time it is opened the OS asks, on its review sheet, whether to allow what the manifest
-declares that a person is asked about: the internet, the local network, HID devices and writing its
-downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
+declares that a person is asked about: the internet, the local network, the camera, HID devices and
+writing its downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
 and a URL; Chromium's logging goes to standard error with `--enable-logging=stderr`. The browser
 keeps its profiles in `/User/State/Chromium`.
 
@@ -588,15 +588,17 @@ Linux where it is a Unix:
   | Network | `network:local`, `network:internet` and `stats`, and the directories it keeps cookies and caches in, to write | No |
   | GPU, and encoding video through VA-API | `loader`, `devices:gpu`, and `/Desktop` to read | No |
   | Audio, if run in a process of its own | `audio` | No |
+  | Video capture | `camera` | No |
   | Service with JIT (the proxy resolver) | Nothing | Yes |
   | Every other utility | Nothing | No |
 
-  `network:local`, `network:internet` and `devices:gpu` are asked for as `optional`, since a person
-  may decline them on the [review sheet](https://github.com/desktopos/DesktopOS/blob/master/services/policy.md#the-review-sheet): the
-  network service then goes without that reach and the GPU process draws in software. A directory
-  the browser does not see is left out of a child's view. A child of a type with no sandbox, and
-  every child under `--no-sandbox`, has the browser's authority. Random bytes come from `getentropy`
-  rather than `/dev/urandom`, which no view holds. Only the browser makes the profile directory.
+  `network:local`, `network:internet`, `devices:gpu` and `camera` are asked for as `optional`, since
+  a person may decline them on the [review sheet](https://github.com/desktopos/DesktopOS/blob/master/services/policy.md#the-review-sheet): the
+  network service then goes without that reach, the GPU process draws in software and pages find no
+  camera. A directory the browser does not see is left out of a child's view. A child of a type with
+  no sandbox, and every child under `--no-sandbox`, has the browser's authority. Random bytes come
+  from `getentropy` rather than `/dev/urandom`, which no view holds. Only the browser makes the
+  profile directory.
 - **Address randomization.** The OS randomizes where it places programs, libraries and memory
   ([address randomization](https://github.com/desktopos/DesktopOS/blob/master/library/address-randomization.md)). Chromium gets one
   random base for as long as any of its processes runs, so its 11.5 MB of RELRO is relocated once
@@ -679,8 +681,17 @@ Linux where it is a Unix:
   Chromium gives it only on x86 Windows, macOS, Linux and ChromeOS, and counting processors as on
   Fuchsia (its one patch). HEVC plays in Chromium only through a platform's decoder: it is
   offered where VA-API decodes it ([video decoding](#how-it-is-ported)), and not elsewhere.
-- **Cameras.** There are none: the video capture service lists no devices and opens none, since
-  DesktopOS has no camera driver.
+- **Cameras.** `getUserMedia` shows the cameras of the OS's
+  [camera service](https://github.com/desktopos/DesktopOS/blob/master/drivers/camera.md#the-camera-service), which the manifest's
+  `camera` reaches and the review sheet asks about; the browser asks again for each site.
+  `VideoCaptureDeviceFactoryDesktopOS` lists them, passing over infrared sensors, and
+  `VideoCaptureDeviceDesktopOS` starts the one a page chose in its format nearest to the size and
+  rate asked for (`0114`). Both run in the video capture service's process, which has a sandbox type here as
+  on Fuchsia. The OS shares a camera between programs, so its pictures may come in the format
+  another program chose, and Chromium scales them to what the page asked for. `takePhoto` answers
+  with a picture of the video. The page has no controls of the camera, such as zoom or exposure.
+  `DeviceMonitorDesktopOS` follows cameras coming and going in the browser, from the first page
+  that lists them, so pages hear `devicechange`.
 - **HID devices.** WebHID, and WebAuthn's security keys, which Chromium also reaches through the
   device service, open the OS's HID devices (`0067`). DesktopOS names each function of a HID
   device, whether on USB, Bluetooth or I2C, in the device registry's `hid` class
@@ -1019,9 +1030,9 @@ Then:
 
 Video playback: FFmpeg decodes VP9, H.264 and AAC; H.264, HEVC and VP9 decode on the laptop's GPU
 through VA-API ([how it is ported](#how-it-is-ported)), and the HEVC freeze in the
-[limitations](#limitations) is unresolved. Capture once the OS records sound and has cameras, with
-permission prompts. Then accessibility, printing to printers once DesktopOS has them, and the
-locales other than American English (118 MB, built but not staged).
+[limitations](#limitations) is unresolved. Recording sound once the OS does. Then
+accessibility, printing to printers once DesktopOS has them, and the locales other than American
+English (118 MB, built but not staged).
 
 ### Staying current
 
