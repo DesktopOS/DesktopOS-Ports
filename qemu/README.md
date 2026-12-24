@@ -79,8 +79,9 @@ qemu -accel desktop -M q35,hpet=off -smp 4 -m 6G \
     -cdrom windows11.iso -nic user,model=e1000e -device qemu-xhci -device usb-tablet
 ```
 
-With the `hv-` options and `hpet=off` Windows reads the time without returning to QEMU, and it is much
-slower without them. Press a key in the viewer as the machine starts, and it starts the installer.
+With the `hv-` options Windows reads the time without returning to QEMU, and it is much slower without
+them. It also starts programs faster with `hpet=off`. Press a key in the viewer as the machine starts,
+and it starts the installer.
 
 The firmware has no Secure Boot, which the installer checks for. To have it go on without, press
 Shift+F10 at its first page and enter:
