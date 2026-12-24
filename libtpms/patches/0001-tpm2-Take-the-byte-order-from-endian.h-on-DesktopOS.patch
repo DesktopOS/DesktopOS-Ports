@@ -1,0 +1,21 @@
+Subject: tpm2: Take the byte order from endian.h on DesktopOS
+
+Its C library has the names Linux's does.
+---
+ src/tpm2/TpmProfile_Common.h | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/src/tpm2/TpmProfile_Common.h b/src/tpm2/TpmProfile_Common.h
+index 15fb8f6cae..0b2e966316 100644
+--- a/src/tpm2/TpmProfile_Common.h
++++ b/src/tpm2/TpmProfile_Common.h
+@@ -89,7 +89,8 @@
+ #else
+ # include <endian.h>
+ #endif
+-#if defined __linux__ || defined __CYGWIN__ || defined __gnu_hurd__
++#if defined __linux__ || defined __CYGWIN__ || defined __gnu_hurd__ \
++   || defined __desktopos__
+  #if __BYTE_ORDER == __LITTLE_ENDIAN
+   #define  BIG_ENDIAN_TPM       NO
+  #endif

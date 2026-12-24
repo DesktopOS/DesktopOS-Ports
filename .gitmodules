@@ -31,3 +31,6 @@
 [submodule "external/libslirp"]
 	path = external/libslirp
 	url = https://gitlab.freedesktop.org/slirp/libslirp.git
+[submodule "external/libtpms"]
+	path = external/libtpms
+	url = https://github.com/stefanberger/libtpms.git

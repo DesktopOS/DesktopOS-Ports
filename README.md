@@ -23,6 +23,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [fzf](fzf/README.md) | `fzf` | [fzf](external/fzf) |
 | [git](git/README.md) | `git` | [Git](external/git) |
 | [glib](glib/README.md) | None, a library other ports link | [GLib](https://gitlab.gnome.org/GNOME/glib), a release archive |
+| [libtpms](libtpms/README.md) | None, a library other ports link | [libtpms](external/libtpms) |
 | [linux](linux/README.md) | `Linux` | [Linux](https://kernel.org), a release archive, and [Alpine Linux](https://alpinelinux.org)'s root file system |
 | [linux-media-driver](linux-media-driver/README.md) | `LinuxMediaDriver` | [Intel's media driver](https://github.com/intel/media-driver), a release archive, for Linux |
 | [linux-mesa](linux-mesa/README.md) | `LinuxMesa` | [Mesa](https://mesa3d.org), a release archive, for Linux |
