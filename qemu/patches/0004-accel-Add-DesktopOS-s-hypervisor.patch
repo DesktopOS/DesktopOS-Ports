@@ -2,6 +2,9 @@ Subject: accel: Add DesktopOS's hypervisor
 
 The kernel runs the processors and gives QEMU what they do that needs it: memory with nothing mapped, ports,
 CPUID, model-specific registers and halts. QEMU keeps the interrupt controllers and the timers, as with NVMM.
+
+A guest finds KVM's clock, and with QEMU's hv- options the parts of Hyper-V's interface Windows keeps time and
+ends interrupts by.
 ---
  accel/Kconfig                           |    3 +
  accel/stubs/desktop-stub.c              |   10 +
@@ -14,20 +17,22 @@ CPUID, model-specific registers and halts. QEMU keeps the interrupt controllers 
  target/i386/cpu.c                       |    6 +
  target/i386/cpu.h                       |    3 +-
  target/i386/desktop/desktop-accel-ops.c |   84 ++
- target/i386/desktop/desktop-all.c       | 1058 +++++++++++++++++++++++
- target/i386/desktop/desktop-cpu.c       |  176 ++++
- target/i386/desktop/desktop-i386.h      |   34 +
+ target/i386/desktop/desktop-all.c       | 1107 +++++++++++++++++++++++
+ target/i386/desktop/desktop-cpu.c       |  183 ++++
+ target/i386/desktop/desktop-hyperv.c    |  270 ++++++
+ target/i386/desktop/desktop-i386.h      |   49 +
  target/i386/desktop/desktop-memory.c    |  208 +++++
- target/i386/desktop/meson.build         |    9 +
+ target/i386/desktop/meson.build         |   10 +
  target/i386/emulate/meson.build         |    2 +
  target/i386/helper.c                    |    3 +-
  target/i386/meson.build                 |    2 +
- 19 files changed, 1640 insertions(+), 9 deletions(-)
+ 20 files changed, 1982 insertions(+), 9 deletions(-)
  create mode 100644 accel/stubs/desktop-stub.c
  create mode 100644 include/system/desktop.h
  create mode 100644 target/i386/desktop/desktop-accel-ops.c
  create mode 100644 target/i386/desktop/desktop-all.c
  create mode 100644 target/i386/desktop/desktop-cpu.c
+ create mode 100644 target/i386/desktop/desktop-hyperv.c
  create mode 100644 target/i386/desktop/desktop-i386.h
  create mode 100644 target/i386/desktop/desktop-memory.c
  create mode 100644 target/i386/desktop/meson.build
@@ -354,10 +359,10 @@ index 0000000000..eb8c4bc102
 +type_init(desktop_accel_ops_register);
 diff --git a/target/i386/desktop/desktop-all.c b/target/i386/desktop/desktop-all.c
 new file mode 100644
-index 0000000000..eb7d5db9ec
+index 0000000000..c5493db629
 --- /dev/null
 +++ b/target/i386/desktop/desktop-all.c
-@@ -0,0 +1,1058 @@
+@@ -0,0 +1,1107 @@
 +/*
 + * DesktopOS accelerator: running the guest's processors
 + *
@@ -407,8 +412,8 @@ index 0000000000..eb7d5db9ec
 +    uint64_t cr3;
 +    uint64_t pdptrs[4];
 +
-+    /* The host's time stamp counter when the guest's was zero. */
-+    uint64_t tsc_zero;
++    /* How far the guest's time stamp counter is ahead of the host's. */
++    uint64_t tsc_offset;
 +
 +    /* The task priority's class as the kernel has it. */
 +    uint8_t tpr;
@@ -418,8 +423,9 @@ index 0000000000..eb7d5db9ec
 +};
 +
 +bool desktop_allowed;
-+static uint64_t desktop_tsc_zero;
-+static uint32_t desktop_tsc_khz;
++/* The first processor's, which the others start with: their counters read the same. */
++static uint64_t desktop_tsc_offset;
++uint32_t desktop_tsc_khz;
 +
 +static void desktop_check(int error, const char *what)
 +{
@@ -484,13 +490,11 @@ index 0000000000..eb7d5db9ec
 +    CPUX86State *env = cpu_env(cpu);
 +    AccelCPUState *state = cpu->accel;
 +    struct desktop_system s;
-+    uint64_t now;
 +
 +    if (state->system_read) {
 +        return;
 +    }
 +    desktop_check(desktop_vcpu_read_system(state->vcpu, &s), "read a processor's registers");
-+    now = cpu_get_host_ticks();
 +
 +    desktop_get_segment(&env->segs[R_CS], &s.cs);
 +    desktop_get_segment(&env->segs[R_DS], &s.ds);
@@ -528,11 +532,7 @@ index 0000000000..eb7d5db9ec
 +
 +    state->cr3 = s.cr3;
 +    memcpy(state->pdptrs, s.pdptrs, sizeof(s.pdptrs));
-+
-+    /* A guest that set its counter keeps it so. The difference is otherwise the call's own time. */
-+    if (llabs((int64_t)(now - state->tsc_zero - s.tsc)) > (1 << 24)) {
-+        state->tsc_zero = now - s.tsc;
-+    }
++    state->tsc_offset = s.tsc_offset;
 +
 +    x86_update_hflags(env);
 +    state->system_read = true;
@@ -587,7 +587,7 @@ index 0000000000..eb7d5db9ec
 +        }
 +    }
 +
-+    s.tsc = cpu_get_host_ticks() - state->tsc_zero;
++    s.tsc_offset = state->tsc_offset;
 +    desktop_check(desktop_vcpu_write_system(state->vcpu, &s), "set a processor's registers");
 +}
 +
@@ -669,6 +669,7 @@ index 0000000000..eb7d5db9ec
 +    state->exit.changes = 0;
 +    state->exit.accepts = 0;
 +    state->system_read = true;
++    state->tsc_offset = desktop_tsc_offset;
 +    desktop_put_all(cpu);
 +}
 +
@@ -821,23 +822,28 @@ index 0000000000..eb7d5db9ec
 +
 +static void desktop_handle_cpuid(CPUState *cpu)
 +{
-+    CPUX86State *env = cpu_env(cpu);
++    X86CPU *x86_cpu = X86_CPU(cpu);
++    CPUX86State *env = &x86_cpu->env;
++    bool hyperv = desktop_hyperv_enabled(x86_cpu);
++    uint32_t kvm = hyperv ? KVM_CPUID_SIGNATURE + 0x100 : KVM_CPUID_SIGNATURE;
 +    uint32_t leaf = env->regs[R_EAX], eax, ebx, ecx, edx;
 +
 +    /* The answers that depend on what the guest has turned on. */
 +    if (leaf == 1 || leaf == 7 || leaf == 0xd) {
 +        desktop_get_system(cpu);
 +    }
-+    if (leaf == 0x40000000) {
++    if (hyperv && leaf >= KVM_CPUID_SIGNATURE && leaf < kvm) {
++        desktop_hyperv_cpuid(x86_cpu, leaf, &eax, &ebx, &ecx, &edx);
++    } else if (leaf == kvm) {
 +        /*
 +         * KVM's signature, under which Linux uses x2APIC mode without an IOMMU. Of its features
 +         * the guest has the clock, and that port 0x80 is no use as a delay.
 +         */
-+        eax = 0x40000010;
++        eax = hyperv ? kvm + 1 : 0x40000010;
 +        memcpy(&ebx, "KVMK", 4);
 +        memcpy(&ecx, "VMKV", 4);
 +        memcpy(&edx, "M\0\0\0", 4);
-+    } else if (leaf == 0x40000001) {
++    } else if (leaf == kvm + 1) {
 +        eax = 1u << KVM_FEATURE_NOP_IO_DELAY;
 +        if (desktop_tsc_khz) {
 +            eax |= 1u << KVM_FEATURE_CLOCKSOURCE2 | 1u << KVM_FEATURE_CLOCKSOURCE_STABLE_BIT;
@@ -884,8 +890,8 @@ index 0000000000..eb7d5db9ec
 +
 +/*
 + * Registers systems read and write without asking whether they are there, which read as zero and
-+ * keep nothing: machine checks, performance counters, last branch records, bus frequencies and
-+ * what a hypervisor's guest finds in AMD's configuration registers.
++ * keep nothing: performance counters, last branch records, bus frequencies and what a hypervisor's
++ * guest finds in AMD's configuration registers.
 + */
 +static bool desktop_ignored_msr(uint32_t msr)
 +{
@@ -899,12 +905,10 @@ index 0000000000..eb7d5db9ec
 +    case 0xce:                                    /* platform information */
 +    case MSR_P6_PERFCTR0 ... MSR_P6_PERFCTR0 + 1:
 +    case 0x140:                                   /* miscellaneous features */
-+    case MSR_MCG_CAP ... MSR_MCG_CTL:
 +    case MSR_P6_EVNTSEL0 ... MSR_P6_EVNTSEL0 + 1:
 +    case MSR_IA32_PERF_STATUS:
 +    case 0x199:                                   /* performance control */
 +    case 0x1d9 ... 0x1de:                         /* debug control and last branches */
-+    case MSR_MC0_CTL ... MSR_MC0_CTL + 0x7f:
 +    case MSR_RAPL_POWER_UNIT:
 +    case MSR_PKG_ENERGY_STATUS:
 +    case MSR_K7_EVNTSEL0 ... MSR_K7_PERFCTR0 + 3:
@@ -923,6 +927,41 @@ index 0000000000..eb7d5db9ec
 +    default:
 +        return false;
 +    }
++}
++
++/*
++ * Machine checks: QEMU's banks, which nothing but its monitor's mce command reports an error in. A
++ * bank's registers after its control register take zeros alone. Whether the register is there.
++ */
++static bool desktop_machine_check_msr(CPUX86State *env, uint32_t msr, bool write, uint64_t *value)
++{
++    uint64_t *kept;
++    bool clear_only = false;
++
++    if (msr == MSR_MCG_CAP) {
++        if (!write) {
++            *value = env->mcg_cap;
++        }
++        return !write;
++    } else if (msr == MSR_MCG_STATUS) {
++        kept = &env->mcg_status;
++    } else if (msr == MSR_MCG_CTL && (env->mcg_cap & MCG_CTL_P)) {
++        kept = &env->mcg_ctl;
++    } else if (msr >= MSR_MC0_CTL &&
++               msr < MSR_MC0_CTL + 4 * (env->mcg_cap & MCG_CAP_BANKS_MASK)) {
++        kept = &env->mce_banks[msr - MSR_MC0_CTL];
++        clear_only = (msr - MSR_MC0_CTL) % 4 != 0;
++    } else {
++        return false;
++    }
++    if (write) {
++        if (clear_only && *value) {
++            return false;
++        }
++        *kept = *value;
++    }
++    *value = *kept;
++    return true;
 +}
 +
 +/* KVM's clock */
@@ -973,12 +1012,20 @@ index 0000000000..eb7d5db9ec
 +    physical_memory_write(address, &time, sizeof(time));
 +}
 +
++uint64_t desktop_guest_tsc(CPUState *cpu)
++{
++    struct desktop_system s;
++
++    desktop_check(desktop_vcpu_read_system(cpu->accel->vcpu, &s), "read a processor's time");
++    return s.tsc;
++}
++
 +/* The time of day when the guest's time stamp counter was zero. */
 +static void desktop_write_wall_clock(CPUState *cpu, uint64_t address)
 +{
 +    int8_t shift;
 +    uint32_t scale = desktop_tsc_scale(&shift);
-+    uint64_t tsc = cpu_get_host_ticks() - cpu->accel->tsc_zero;
++    uint64_t tsc = desktop_guest_tsc(cpu);
 +    uint64_t since = (unsigned __int128)(shift < 0 ? tsc >> -shift : tsc << shift) * scale >> 32;
 +    uint64_t zero = qemu_clock_get_ns(QEMU_CLOCK_HOST) - since;
 +    struct desktop_kvm_wall_clock clock = {
@@ -1015,6 +1062,9 @@ index 0000000000..eb7d5db9ec
 +        BQL_LOCK_GUARD();
 +        known = !(write ? apic_msr_write(x86_cpu->apic_state, msr - MSR_APIC_START, value)
 +                        : apic_msr_read(x86_cpu->apic_state, msr - MSR_APIC_START, &value));
++    } else if (desktop_machine_check_msr(env, msr, write, &value) ||
++               desktop_hyperv_msr(x86_cpu, msr, write, &value)) {
++        /* It has answered. */
 +    } else if (msr == MSR_MTRRcap && !write) {
 +        value = MSR_MTRRcap_VCNT | MSR_MTRRcap_FIXRANGE_SUPPORT | MSR_MTRRcap_WC_SUPPORTED;
 +    } else if (msr == MSR_IA32_MISC_ENABLE) {
@@ -1303,13 +1353,18 @@ index 0000000000..eb7d5db9ec
 +{
 +    AccelCPUState *state = g_new0(AccelCPUState, 1);
 +    int error = desktop_vcpu_create(cpu->cpu_index, &state->vcpu);
++    struct desktop_system s;
 +
 +    if (error) {
 +        error_report("desktop: could not create processor %d: error %d", cpu->cpu_index, error);
 +        g_free(state);
 +        return -1;
 +    }
-+    state->tsc_zero = desktop_tsc_zero;
++    if (cpu == first_cpu) {
++        desktop_check(desktop_vcpu_read_system(state->vcpu, &s), "read a processor's time");
++        desktop_tsc_offset = s.tsc_offset;
++    }
++    state->tsc_offset = desktop_tsc_offset;
 +    cpu_env(cpu)->emu_mmio_buf = g_malloc(4096);
 +    cpu_env(cpu)->tsc_khz = desktop_tsc_khz;
 +    state->interrupt = -1;
@@ -1388,7 +1443,6 @@ index 0000000000..eb7d5db9ec
 +        return -EINVAL;
 +    }
 +
-+    desktop_tsc_zero = cpu_get_host_ticks();
 +    desktop_tsc_khz = desktop_tsc_rate();
 +    init_decoder();
 +    init_emu(&desktop_emul_ops);
@@ -1418,10 +1472,10 @@ index 0000000000..eb7d5db9ec
 +type_init(desktop_accel_register);
 diff --git a/target/i386/desktop/desktop-cpu.c b/target/i386/desktop/desktop-cpu.c
 new file mode 100644
-index 0000000000..001a16df27
+index 0000000000..6ae5ece36b
 --- /dev/null
 +++ b/target/i386/desktop/desktop-cpu.c
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,183 @@
 +/*
 + * DesktopOS accelerator: the processors a guest may have
 + *
@@ -1433,12 +1487,12 @@ index 0000000000..001a16df27
 +#include "host-cpu.h"
 +#include "accel/accel-cpu-target.h"
 +#include "system/desktop.h"
++#include "desktop-i386.h"
 +
 +/*
 + * What a guest may be told the computer's processor has: what the kernel keeps for each processor
-+ * and nothing a guest would need it to switch or answer for. Machine checks, monitor and mwait,
-+ * performance counters, virtualization, protection keys, AVX-512 and the speculation controls are
-+ * left out.
++ * and nothing a guest would need it to switch or answer for. Monitor and mwait, performance
++ * counters, virtualization, protection keys, AVX-512 and the speculation controls are left out.
 + */
 +#define LEAF1_ECX                                                                                 \
 +    (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSSE3 | CPUID_EXT_FMA | CPUID_EXT_CX16 |    \
@@ -1484,8 +1538,12 @@ index 0000000000..001a16df27
 +    case 1:
 +        /* QEMU's own interrupt controller has x2APIC mode, and no deadline timer. */
 +        value[R_ECX] = (value[R_ECX] & LEAF1_ECX) | CPUID_EXT_X2APIC | CPUID_EXT_HYPERVISOR;
-+        /* QEMU tells a guest of several processors in a package so. */
-+        value[R_EDX] = (value[R_EDX] & LEAF1_EDX) | CPUID_APIC | CPUID_MTRR | CPUID_HT;
++        /*
++         * QEMU has the interrupt controller, the memory type registers and the machine check banks,
++         * and tells a guest of several processors in a package so.
++         */
++        value[R_EDX] = (value[R_EDX] & LEAF1_EDX) | CPUID_APIC | CPUID_MTRR | CPUID_MCE | CPUID_MCA |
++                       CPUID_HT;
 +        break;
 +    case 6:
 +        value[R_EAX] = CPUID_6_EAX_ARAT;
@@ -1554,8 +1612,6 @@ index 0000000000..001a16df27
 +
 +/* What differs here from what QEMU's own models have by default. */
 +static PropValue desktop_default_props[] = {
-+    { "mca", "off" },
-+    { "mce", "off" },
 +    { "monitor", "off" },
 +    { "svm", "off" },
 +    { "x2apic", "on" },
@@ -1578,11 +1634,16 @@ index 0000000000..001a16df27
 +    desktop_xsave_init();
 +}
 +
++static bool desktop_cpu_realize(CPUState *cs, Error **errp)
++{
++    return host_cpu_realizefn(cs, errp) && desktop_hyperv_check(X86_CPU(cs), errp);
++}
++
 +static void desktop_cpu_accel_class_init(ObjectClass *oc, const void *data)
 +{
 +    AccelCPUClass *acc = ACCEL_CPU_CLASS(oc);
 +
-+    acc->cpu_target_realize = host_cpu_realizefn;
++    acc->cpu_target_realize = desktop_cpu_realize;
 +    acc->cpu_instance_init = desktop_cpu_instance_init;
 +}
 +
@@ -1598,12 +1659,288 @@ index 0000000000..001a16df27
 +    type_register_static(&desktop_cpu_accel_type);
 +}
 +type_init(desktop_cpu_accel_register);
+diff --git a/target/i386/desktop/desktop-hyperv.c b/target/i386/desktop/desktop-hyperv.c
+new file mode 100644
+index 0000000000..377bfee2c4
+--- /dev/null
++++ b/target/i386/desktop/desktop-hyperv.c
+@@ -0,0 +1,270 @@
++/*
++ * DesktopOS accelerator: what Windows is told of the hypervisor
++ *
++ * The parts of Hyper-V's interface for guests that QEMU's hv-relaxed, hv-vapic, hv-time, hv-vpindex
++ * and hv-frequencies ask for. With them Windows reads the time from a page of its own memory and
++ * the time stamp counter, and does not leave the guest for a timer's registers each time.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "cpu.h"
++#include "qapi/error.h"
++#include "qemu/main-loop.h"
++#include "qemu/timer.h"
++#include "exec/target_page.h"
++#include "hw/core/cpu.h"
++#include "hw/i386/apic.h"
++#include "kvm/hyperv-proto.h"
++#include "system/address-spaces.h"
++#include "system/memory.h"
++#include "system/physmem.h"
++#include "desktop-i386.h"
++
++/* Hyper-V counts time in units of 100 ns. */
++#define HYPERV_TICKS_PER_SECOND 10000000ull
++
++/* The pages the guest gives are named by address, with this bit to say that they are to be used. */
++#define HYPERV_PAGE_ENABLE 1ull
++
++/* The time is the time stamp counter * scale >> 64, + offset, while the sequence is not zero. */
++struct desktop_hyperv_time {
++    uint32_t sequence;
++    uint32_t reserved;
++    uint64_t scale;
++    int64_t offset;
++};
++
++static const int desktop_hyperv_features[] = {
++    HYPERV_FEAT_RELAXED, HYPERV_FEAT_VAPIC,       HYPERV_FEAT_TIME,
++    HYPERV_FEAT_VPINDEX, HYPERV_FEAT_FREQUENCIES,
++};
++
++bool desktop_hyperv_check(X86CPU *cpu, Error **errp)
++{
++    uint64_t other = cpu->hyperv_features;
++
++    for (int i = 0; i < ARRAY_SIZE(desktop_hyperv_features); i++) {
++        other &= ~BIT_ULL(desktop_hyperv_features[i]);
++    }
++    if (other || cpu->hyperv_passthrough ||
++        cpu->hyperv_spinlock_attempts != HYPERV_SPINLOCK_NEVER_NOTIFY) {
++        error_setg(errp, "The desktop accelerator has hv-relaxed, hv-vapic, hv-time, hv-vpindex "
++                         "and hv-frequencies, and no other hv- features");
++        return false;
++    }
++    if (!desktop_tsc_khz && (hyperv_feat_enabled(cpu, HYPERV_FEAT_TIME) ||
++                             hyperv_feat_enabled(cpu, HYPERV_FEAT_FREQUENCIES))) {
++        error_setg(errp, "hv-time and hv-frequencies need a time stamp counter of a constant rate");
++        return false;
++    }
++    return true;
++}
++
++void desktop_hyperv_cpuid(X86CPU *cpu, uint32_t leaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
++                          uint32_t *edx)
++{
++    *eax = *ebx = *ecx = *edx = 0;
++    switch (leaf) {
++    case HV_CPUID_VENDOR_AND_MAX_FUNCTIONS:
++        *eax = HV_CPUID_IMPLEMENT_LIMITS;
++        *ebx = cpu->hyperv_vendor_id[0];
++        *ecx = cpu->hyperv_vendor_id[1];
++        *edx = cpu->hyperv_vendor_id[2];
++        break;
++    case HV_CPUID_INTERFACE:
++        *eax = cpu->hyperv_interface_id[0];
++        *ebx = cpu->hyperv_interface_id[1];
++        *ecx = cpu->hyperv_interface_id[2];
++        *edx = cpu->hyperv_interface_id[3];
++        break;
++    case HV_CPUID_VERSION:
++        *eax = cpu->hyperv_ver_id_build;
++        *ebx = (uint32_t)cpu->hyperv_ver_id_major << 16 | cpu->hyperv_ver_id_minor;
++        *ecx = cpu->hyperv_ver_id_sp;
++        *edx = (uint32_t)cpu->hyperv_ver_id_sb << 24 | (cpu->hyperv_ver_id_sn & 0xffffff);
++        break;
++    case HV_CPUID_FEATURES:
++        *eax = HV_HYPERCALL_AVAILABLE;
++        *edx = HV_CPU_DYNAMIC_PARTITIONING_AVAILABLE;
++        if (hyperv_feat_enabled(cpu, HYPERV_FEAT_VAPIC)) {
++            *eax |= HV_APIC_ACCESS_AVAILABLE;
++        }
++        if (hyperv_feat_enabled(cpu, HYPERV_FEAT_TIME)) {
++            *eax |= HV_TIME_REF_COUNT_AVAILABLE | HV_REFERENCE_TSC_AVAILABLE;
++        }
++        if (hyperv_feat_enabled(cpu, HYPERV_FEAT_VPINDEX)) {
++            *eax |= HV_VP_INDEX_AVAILABLE;
++        }
++        if (hyperv_feat_enabled(cpu, HYPERV_FEAT_FREQUENCIES)) {
++            *eax |= HV_ACCESS_FREQUENCY_MSRS;
++            *edx |= HV_FREQUENCY_MSRS_AVAILABLE;
++        }
++        break;
++    case HV_CPUID_ENLIGHTMENT_INFO:
++        if (hyperv_feat_enabled(cpu, HYPERV_FEAT_RELAXED)) {
++            *eax |= HV_RELAXED_TIMING_RECOMMENDED;
++        }
++        if (hyperv_feat_enabled(cpu, HYPERV_FEAT_VAPIC)) {
++            *eax |= HV_APIC_ACCESS_RECOMMENDED;
++        }
++        *ebx = cpu->hyperv_spinlock_attempts;
++        break;
++    case HV_CPUID_IMPLEMENT_LIMITS:
++        *eax = cpu->hv_max_vps;
++        *ebx = cpu->hyperv_limits[0];
++        *ecx = cpu->hyperv_limits[1];
++        *edx = cpu->hyperv_limits[2];
++        break;
++    }
++}
++
++/*
++ * The page a guest calls to ask something of the hypervisor. There is nothing here to ask for, so
++ * the page itself answers that there is no such call.
++ */
++static void desktop_hyperv_write_calls(uint64_t address)
++{
++    static const uint8_t code[] = {
++        0xb8, HV_STATUS_INVALID_HYPERCALL_CODE, 0, 0, 0, /* mov eax, the status */
++        0x31, 0xd2,                                      /* xor edx, edx */
++        0xc3,                                            /* ret */
++    };
++
++    physical_memory_write(address, code, sizeof(code));
++}
++
++static uint64_t desktop_hyperv_time_scale(void)
++{
++    return ((unsigned __int128)HYPERV_TICKS_PER_SECOND << 64) / (desktop_tsc_khz * 1000ull);
++}
++
++static void desktop_hyperv_write_time(uint64_t address)
++{
++    struct desktop_hyperv_time time = { .sequence = 1, .scale = desktop_hyperv_time_scale() };
++
++    physical_memory_write(address, &time, sizeof(time));
++}
++
++/* One of the local APIC's registers, whichever way the guest has it take accesses. */
++static bool desktop_hyperv_apic(X86CPU *cpu, int index, bool write, uint64_t *value)
++{
++    uint64_t base = cpu_get_apic_base(cpu->apic_state);
++    hwaddr address = (base & MSR_IA32_APICBASE_BASE) + (index << 4);
++    uint32_t half;
++
++    if (base & MSR_IA32_APICBASE_EXTD) {
++        return !(write ? apic_msr_write(cpu->apic_state, index, *value)
++                       : apic_msr_read(cpu->apic_state, index, value));
++    }
++    if (write) {
++        half = *value;
++        address_space_write(&address_space_memory, address, MEMTXATTRS_UNSPECIFIED, &half, 4);
++    } else {
++        address_space_read(&address_space_memory, address, MEMTXATTRS_UNSPECIFIED, &half, 4);
++        *value = half;
++    }
++    return true;
++}
++
++static bool desktop_hyperv_vapic(X86CPU *cpu, uint32_t msr, bool write, uint64_t *value)
++{
++    CPUX86State *env = &cpu->env;
++    uint64_t high;
++
++    switch (msr) {
++    case HV_X64_MSR_EOI:
++        return write && desktop_hyperv_apic(cpu, 0x0b, true, &(uint64_t){ 0 });
++    case HV_X64_MSR_TPR:
++        return desktop_hyperv_apic(cpu, 0x08, write, value);
++    case HV_X64_MSR_ICR:
++        if (cpu_get_apic_base(cpu->apic_state) & MSR_IA32_APICBASE_EXTD) {
++            return desktop_hyperv_apic(cpu, 0x30, write, value);
++        }
++        high = *value >> 32;
++        desktop_hyperv_apic(cpu, 0x31, write, &high);
++        desktop_hyperv_apic(cpu, 0x30, write, value);
++        if (!write) {
++            *value |= high << 32;
++        }
++        return true;
++    case HV_X64_MSR_APIC_ASSIST_PAGE:
++        if (write) {
++            env->msr_hv_vapic = *value;
++            if (*value & HYPERV_PAGE_ENABLE) {
++                /* The guest is never told here that it may leave an interrupt's EOI out. */
++                physical_memory_write(*value & TARGET_PAGE_MASK, &(uint32_t){ 0 }, 4);
++            }
++        }
++        *value = env->msr_hv_vapic;
++        return true;
++    default:
++        return false;
++    }
++}
++
++bool desktop_hyperv_msr(X86CPU *cpu, uint32_t msr, bool write, uint64_t *value)
++{
++    /* What the guest's processors share is kept with the first. */
++    CPUX86State *shared = cpu_env(first_cpu);
++    uint64_t tsc;
++
++    if (!desktop_hyperv_enabled(cpu)) {
++        return false;
++    }
++
++    BQL_LOCK_GUARD();
++    switch (msr) {
++    case HV_X64_MSR_GUEST_OS_ID:
++        if (write) {
++            shared->msr_hv_guest_os_id = *value;
++            if (!*value) {
++                shared->msr_hv_hypercall &= ~(uint64_t)HV_HYPERCALL_ENABLE;
++            }
++        }
++        *value = shared->msr_hv_guest_os_id;
++        return true;
++    case HV_X64_MSR_HYPERCALL:
++        /* The guest has to have said what it is. */
++        if (write && shared->msr_hv_guest_os_id) {
++            shared->msr_hv_hypercall = *value;
++            if (*value & HV_HYPERCALL_ENABLE) {
++                desktop_hyperv_write_calls(*value & TARGET_PAGE_MASK);
++            }
++        }
++        *value = shared->msr_hv_hypercall;
++        return true;
++    case HV_X64_MSR_VP_INDEX:
++        *value = CPU(cpu)->cpu_index;
++        return !write && hyperv_feat_enabled(cpu, HYPERV_FEAT_VPINDEX);
++    case HV_X64_MSR_TIME_REF_COUNT:
++        if (write || !hyperv_feat_enabled(cpu, HYPERV_FEAT_TIME)) {
++            return false;
++        }
++        tsc = desktop_guest_tsc(CPU(cpu));
++        *value = (unsigned __int128)tsc * desktop_hyperv_time_scale() >> 64;
++        return true;
++    case HV_X64_MSR_REFERENCE_TSC:
++        if (!hyperv_feat_enabled(cpu, HYPERV_FEAT_TIME)) {
++            return false;
++        }
++        if (write) {
++            shared->msr_hv_tsc = *value;
++            if (*value & HYPERV_PAGE_ENABLE) {
++                desktop_hyperv_write_time(*value & TARGET_PAGE_MASK);
++            }
++        }
++        *value = shared->msr_hv_tsc;
++        return true;
++    case HV_X64_MSR_TSC_FREQUENCY:
++        *value = desktop_tsc_khz * 1000ull;
++        return !write && hyperv_feat_enabled(cpu, HYPERV_FEAT_FREQUENCIES);
++    case HV_X64_MSR_APIC_FREQUENCY:
++        *value = NANOSECONDS_PER_SECOND;
++        return !write && hyperv_feat_enabled(cpu, HYPERV_FEAT_FREQUENCIES);
++    default:
++        return hyperv_feat_enabled(cpu, HYPERV_FEAT_VAPIC) &&
++               desktop_hyperv_vapic(cpu, msr, write, value);
++    }
++}
 diff --git a/target/i386/desktop/desktop-i386.h b/target/i386/desktop/desktop-i386.h
 new file mode 100644
-index 0000000000..2a150ed99b
+index 0000000000..fdefbd79c5
 --- /dev/null
 +++ b/target/i386/desktop/desktop-i386.h
-@@ -0,0 +1,34 @@
+@@ -0,0 +1,49 @@
 +/*
 + * DesktopOS accelerator: what its files share
 + *
@@ -1627,10 +1964,25 @@ index 0000000000..2a150ed99b
 +void desktop_memory_init(void);
 +DesktopFault desktop_memory_fault(hwaddr address, bool write);
 +
++/* The rate of the time stamp counter, or 0 if it is not constant. */
++extern uint32_t desktop_tsc_khz;
++uint64_t desktop_guest_tsc(CPUState *cpu);
++
 +int desktop_vcpu_init(CPUState *cpu);
 +int desktop_vcpu_exec(CPUState *cpu);
 +void desktop_vcpu_finish(CPUState *cpu);
 +void desktop_vcpu_stop(CPUState *cpu);
++
++/* Whether the guest is given Hyper-V's interface. KVM's then follows it. */
++static inline bool desktop_hyperv_enabled(X86CPU *cpu)
++{
++    return cpu->hyperv_features;
++}
++
++bool desktop_hyperv_check(X86CPU *cpu, Error **errp);
++void desktop_hyperv_cpuid(X86CPU *cpu, uint32_t leaf, uint32_t *eax, uint32_t *ebx, uint32_t *ecx,
++                          uint32_t *edx);
++bool desktop_hyperv_msr(X86CPU *cpu, uint32_t msr, bool write, uint64_t *value);
 +
 +void desktop_cpu_synchronize_state(CPUState *cpu);
 +void desktop_cpu_synchronize_post_reset(CPUState *cpu);
@@ -1854,15 +2206,16 @@ index 0000000000..aff0810d12
 +}
 diff --git a/target/i386/desktop/meson.build b/target/i386/desktop/meson.build
 new file mode 100644
-index 0000000000..c5fd032998
+index 0000000000..c6e2532a9c
 --- /dev/null
 +++ b/target/i386/desktop/meson.build
-@@ -0,0 +1,9 @@
+@@ -0,0 +1,10 @@
 +i386_system_ss.add(when: 'CONFIG_DESKTOP', if_true: [
 +  files(
 +    'desktop-accel-ops.c',
 +    'desktop-all.c',
 +    'desktop-cpu.c',
++    'desktop-hyperv.c',
 +    'desktop-memory.c',
 +  ),
 +  desktop_guest,

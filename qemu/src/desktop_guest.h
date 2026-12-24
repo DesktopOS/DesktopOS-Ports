@@ -105,7 +105,8 @@ struct desktop_system {
     uint64_t dr[4], dr6, dr7;
     uint64_t star, lstar, cstar, sfmask, kernel_gs_base;
     uint64_t sysenter_cs, sysenter_esp, sysenter_eip;
-    uint64_t tsc, tsc_aux;
+    /* A write takes the offset, by which the counter is ahead of the host's, and not the counter. */
+    uint64_t tsc, tsc_offset, tsc_aux;
     uint64_t pdptrs[4];
 };
 

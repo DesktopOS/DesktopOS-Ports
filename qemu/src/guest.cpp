@@ -34,6 +34,7 @@ SAME(desktop_system, pat, VcpuSystemState, pat);
 SAME(desktop_system, dr7, VcpuSystemState, dr7);
 SAME(desktop_system, kernel_gs_base, VcpuSystemState, kernelGsBase);
 SAME(desktop_system, tsc, VcpuSystemState, timeStampCounter);
+SAME(desktop_system, tsc_offset, VcpuSystemState, countOffset);
 SAME(desktop_system, pdptrs, VcpuSystemState, pageDirectoryPointers);
 static_assert(sizeof(struct desktop_vectors) == sizeof(VcpuVectorState));
 SAME(desktop_vectors, mxcsr, VcpuVectorState, mxcsr);
