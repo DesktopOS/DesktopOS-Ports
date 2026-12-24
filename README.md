@@ -22,6 +22,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [ffmpeg-media](ffmpeg-media/README.md) | `FFmpegMedia` | [FFmpeg](external/ffmpeg), as a media extension |
 | [fzf](fzf/README.md) | `fzf` | [fzf](external/fzf) |
 | [git](git/README.md) | `git` | [Git](external/git) |
+| [glib](glib/README.md) | None, a library other ports link | [GLib](https://gitlab.gnome.org/GNOME/glib), a release archive |
 | [linux](linux/README.md) | `Linux` | [Linux](https://kernel.org), a release archive, and [Alpine Linux](https://alpinelinux.org)'s root file system |
 | [linux-media-driver](linux-media-driver/README.md) | `LinuxMediaDriver` | [Intel's media driver](https://github.com/intel/media-driver), a release archive, for Linux |
 | [linux-mesa](linux-mesa/README.md) | `LinuxMesa` | [Mesa](https://mesa3d.org), a release archive, for Linux |
@@ -234,7 +235,7 @@ port:
 | `ARCHIVE` | No | An upstream that is a release archive rather than a submodule: its `url` and `sha256`. It is downloaded once to `build/downloads` and unpacked; `edit` makes its work tree a repository of the archive's files |
 | `CASE_SENSITIVE` | No | True for an upstream with files whose names differ only in case. On a Mac its source, build and work tree are then on a case-sensitive disk image, `build/case-sensitive.sparseimage`, which `ports.py` makes and attaches at `/Volumes/DesktopOS-Ports` |
 | `GCLIENT`, `CHECKOUT` | For a gclient port | The gclient solution, or the port whose checkout this one builds from |
-| `BUNDLE` | Yes | The bundle's name |
+| `BUNDLE` | Yes | The bundle's name, or `None` for a port that builds a library for others. Such a port stages nothing, and `install` and [releases](#releases) leave it out |
 | `APPLICATION` | Yes | The bundle's [launcher entries](#launcher-entries), or `None` |
 | `NAME` | No | What the desktop calls the program where its first launcher entry's name is not that, or it has none: its manifest's [`application` name](https://github.com/desktopos/DesktopOS/blob/master/apps/shell/launcher.md#application-entries) |
 | `PATCHES` | No | Another port whose patches this one applies to the same upstream, for two ports that build it differently. `edit` and `save` refuse such a port and name the other |
@@ -254,12 +255,20 @@ The `port` passed to `build` provides:
   `port.architecture` and `port.sdk` are the architecture and the SDK being built for.
 - `port.meson(options=..., source=...)` configures `source` (the recipe's directory by default)
   with the SDK's cross file and the given `-D` options, then builds it.
-- `port.configure(arguments, source=..., name=...)` runs upstream's configure script, or
-  `source`'s, in the build directory with `arguments`, builds with make, and returns the directory.
-  It is for a script that takes a cross compiler on its command line, as FFmpeg's does. With
+- `port.archive(name, {"url": ..., "sha256": ...})` unpacks a release archive the port builds beside
+  its upstream, such as a library's, in `build/upstream/<port>-<name>`, and returns that directory.
+- `port.library(source, name, options=..., uses=[...])` builds a library the SDK does not have with
+  its own Meson build, statically, and installs it in `port.prefix`, `build/<arch>/<port>-prefix`,
+  which it returns. What the port builds after finds it there with pkg-config. `uses` are the
+  prefixes of other ports whose libraries it needs. A new SDK export or new options start the build
+  over.
+- `port.configure(arguments, source=..., name=..., environment=...)` runs upstream's configure
+  script, or `source`'s, in the build directory with `arguments`, builds with make, and returns the
+  directory. It is for a script that takes a cross compiler on its command line, as FFmpeg's does. With
   `name` it builds in `build/<arch>/<port>-<name>/`, so the port's own code can then be built with
-  `port.meson`, as ffmpeg-media's is. A new SDK export, new arguments or a changed script start
-  the build over. `port.make(targets)` runs make again for the targets named.
+  `port.meson`, as ffmpeg-media's is. `environment` is added to what the script runs in. A new SDK
+  export, new arguments or a changed script start the build over. `port.make(targets)` runs make
+  again for the targets named.
 - `port.tool(name)` gives the SDK's `cc`, `c++`, `ar`, `ranlib`, `nm`, `strip`, `objcopy` and
   `pkg-config`. `port.configure` and `port.make` run with the SDK's `bin` first on `PATH`, so a
   build that records its configuration, as FFmpeg's does, can be given each tool's name alone.

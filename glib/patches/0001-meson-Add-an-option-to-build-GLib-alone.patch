@@ -1,0 +1,57 @@
+Subject: meson: Add an option to build GLib alone
+
+A program that uses only libglib-2.0 needs neither GObject, GModule and GIO nor libffi, which
+GObject is built on.
+---
+ meson.build   | 12 +++++++++---
+ meson.options |  5 +++++
+ 2 files changed, 14 insertions(+), 3 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index 84ad2993e1..e08dd98fc1 100644
+--- a/meson.build
++++ b/meson.build
+@@ -2295,11 +2295,13 @@ else
+ endif
+ 
+ # Import the gvdb sources as a subproject to avoid having the copylib in-tree
+-subproject('gvdb', default_options: {'tests': false})
+-gvdb_dep = dependency('gvdb')
++if not get_option('glib_only')
++  subproject('gvdb', default_options: {'tests': false})
++  gvdb_dep = dependency('gvdb')
++endif
+ 
+ libm = cc.find_library('m', required : false)
+-libffi_dep = dependency('libffi', version : '>= 3.0.0', default_options: {'werror': false, 'tests': false, 'doc': false})
++libffi_dep = get_option('glib_only') ? disabler() : dependency('libffi', version : '>= 3.0.0', default_options: {'werror': false, 'tests': false, 'doc': false})
+ 
+ libz_dep = dependency('zlib')
+ 
+@@ -2815,6 +2817,10 @@ gnome = import('gnome')
+ subdir('build-aux')
+ subdir('tools')
+ subdir('glib')
++if get_option('glib_only')
++  configure_file(output : 'config.h', configuration : glib_conf)
++  subdir_done()
++endif
+ subdir('gobject')
+ subdir('gthread')
+ subdir('gmodule')
+diff --git a/meson.options b/meson.options
+index 5ebbe4d87b..1b51b2fdc2 100644
+--- a/meson.options
++++ b/meson.options
+@@ -103,6 +103,11 @@ option('installed_tests',
+        value : false,
+        description : 'enable installed tests')
+ 
++option('glib_only',
++       type : 'boolean',
++       value : false,
++       description : 'Build the GLib library alone, without GObject, GModule and GIO')
++
+ option('nls',
+        type : 'feature',
+        value : 'auto',

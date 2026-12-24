@@ -1,0 +1,22 @@
+Subject: gunix: Say that DesktopOS cannot name a descriptor's file
+
+It has no call that gives the path a descriptor was opened by.
+---
+ glib/glib-unix.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/glib/glib-unix.c b/glib/glib-unix.c
+index 24a20dfa3b..b1ef9391e8 100644
+--- a/glib/glib-unix.c
++++ b/glib/glib-unix.c
+@@ -1006,6 +1006,10 @@ g_unix_fd_query_path (int      fd,
+   g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS,
+                "g_unix_fd_query_path() not supported on HURD");
+   return NULL;
++#elif defined (__desktopos__)
++  g_set_error (error, G_FILE_ERROR, G_FILE_ERROR_NOSYS,
++               "g_unix_fd_query_path() not supported on DesktopOS");
++  return NULL;
+ #else
+   #error "g_unix_fd_query_path() not supported on this platform"
+ #endif

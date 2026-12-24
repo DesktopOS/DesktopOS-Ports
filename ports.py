@@ -220,15 +220,19 @@ def unpack(archive: Path, destination: Path) -> None:
     run(["tar", "-xf", archive, "-C", destination, "--strip-components", "1"])
 
 
-def unpacked_upstream(name: str, module: ModuleType) -> Path:
-    """<root>/upstream/<port>: the recipe's ARCHIVE as released, unpacked once for each archive."""
-    archive = download(module.ARCHIVE["url"], module.ARCHIVE["sha256"])
-    tree = build_root(module) / "upstream" / name
-    marker = tree.with_name(name + ".json")
-    if not tree.is_dir() or not marker.is_file() or marker.read_text() != module.ARCHIVE["sha256"]:
-        unpack(archive, tree)
-        marker.write_text(module.ARCHIVE["sha256"])
+def unpacked(archive: dict[str, str], tree: Path) -> Path:
+    """`tree`: a release archive, given by its `url` and `sha256`, as released, unpacked once for each archive."""
+    downloaded = download(archive["url"], archive["sha256"])
+    marker = tree.with_name(tree.name + ".json")
+    if not tree.is_dir() or not marker.is_file() or marker.read_text() != archive["sha256"]:
+        unpack(downloaded, tree)
+        marker.write_text(archive["sha256"])
     return tree
+
+
+def unpacked_upstream(name: str, module: ModuleType) -> Path:
+    """<root>/upstream/<port>: the recipe's ARCHIVE."""
+    return unpacked(module.ARCHIVE, build_root(module) / "upstream" / name)
 
 
 def patches(name: str) -> list[Path]:
@@ -837,7 +841,8 @@ class Port:
         self.sdk = sdk
         self.architecture = sdk.architecture
         self.directory = ROOT / name
-        self.bundle = ROOT / "out" / self.architecture / module.BUNDLE
+        # A port whose BUNDLE is None builds a library for other ports, and stages nothing.
+        self.bundle = ROOT / "out" / self.architecture / module.BUNDLE if module.BUNDLE else None
         if checkout := checkout_of(name, module):
             # GN keeps its build directory inside the source tree its paths are relative to, one per port, since
             # ports sharing a checkout build with arguments of their own.
@@ -846,6 +851,16 @@ class Port:
         else:
             self.source = patched(name, module)
             self.build = build_root(module) / self.architecture / name
+
+    @property
+    def installed(self) -> str:
+        """Where the bundle is installed, for the paths a build records."""
+        return f"/User/Apps/{self.bundle.name if self.bundle else self.name}"
+
+    @property
+    def prefix(self) -> Path:
+        """Where library() installs the libraries the port builds: their include, lib and lib/pkgconfig."""
+        return self.build.with_name(f"{self.name}-prefix")
 
     def other(self, name: str) -> Port:
         """Builds another port for the same architecture, once however many ask for it, for a port whose bundle holds
@@ -899,6 +914,71 @@ class Port:
         run([find("cmake"), "--build", directory])
         return directory
 
+    def archive(self, name: str, archive: dict[str, str]) -> Path:
+        """build/upstream/<port>-<name>: a release archive the port builds beside its upstream, such as a library's,
+        given as ARCHIVE is."""
+        return unpacked(archive, build_root(self.recipe) / "upstream" / f"{self.name}-{name}")
+
+    def library(self, source: Path, name: str, options: dict[str, str] | None = None, uses: list[Path] = ()) -> Path:
+        """Builds a library the SDK does not have with its own Meson build, statically and in
+        build/<arch>/<port>-<name>, installs it in the port's `prefix` for what the port builds next to link, and
+        returns the prefix. `uses` are the prefixes of other ports whose libraries it needs beside the port's own. A
+        new export, or new options, start the build over."""
+        directory = self.build.with_name(f"{self.name}-{name}")
+        marker = directory / "ports-sdk.json"
+        prefixes = [self.prefix, *uses]
+        current = {
+            "sdk": str(self.sdk.path),
+            "fingerprint": self.sdk.fingerprint(),
+            "options": options or {},
+            "uses": [str(prefix) for prefix in uses],
+        }
+        try:
+            previous = json.loads(marker.read_text())
+        except (OSError, ValueError):
+            previous = {}
+        if previous != current:
+            shutil.rmtree(directory, ignore_errors=True)
+            directory.mkdir(parents=True)
+            packages = [self.sdk.path / "lib" / "pkgconfig", *[prefix / "lib" / "pkgconfig" for prefix in prefixes]]
+            lines = ["[properties]", f"pkg_config_libdir = {[str(package) for package in packages]}"]
+            # What a build would learn of the C library by running a program.
+            lines += [f"{known} = true" for known in ("have_c99_vsnprintf", "have_c99_snprintf", "have_unix98_printf")]
+            lines += ["[built-in options]"]
+            for language in ("c", "cpp"):
+                compiling = [f"-I{prefix / 'include'}" for prefix in prefixes]
+                linking = [f"-L{prefix / 'lib'}" for prefix in prefixes]
+                lines += [f"{language}_args = {compiling}", f"{language}_link_args = {linking}"]
+            cross = directory.with_name(directory.name + ".ini")
+            cross.write_text("\n".join(lines) + "\n")
+            run(
+                [
+                    find("meson"),
+                    "setup",
+                    "--cross-file",
+                    self.sdk.path / "share" / "meson-cross.ini",
+                    "--cross-file",
+                    cross,
+                    # The paths a library records are the bundle's, and its package file finds the library from
+                    # where the file itself is.
+                    f"--prefix={self.installed}",
+                    "--libdir=lib",
+                    "--buildtype=release",
+                    "-Ddefault_library=static",
+                    "-Dpkgconfig.relocatable=true",
+                    *[f"-D{key}={value}" for key, value in (options or {}).items()],
+                    directory,
+                    source,
+                ]
+            )
+            # Recorded before building, so a build that stops partway carries on from where it got to.
+            marker.write_text(json.dumps(current))
+        run([find("ninja"), "-C", directory])
+        with tempfile.TemporaryDirectory(dir=directory) as staged:
+            run([find("meson"), "install", "-C", directory, "--no-rebuild", "--quiet", "--destdir", staged])
+            shutil.copytree(f"{staged}{self.installed}", self.prefix, symlinks=True, dirs_exist_ok=True)
+        return self.prefix
+
     def meson(self, options: dict[str, str] | None = None, source: Path | None = None) -> None:
         """Configures `source` (the port's directory by default) with the SDK's cross file, then builds it."""
         source = source or self.directory
@@ -922,7 +1002,7 @@ class Port:
                     self.sdk.path / "share" / "meson-cross.ini",
                     # Where the bundle is installed, for the paths a build records, rather than the default prefix of
                     # the Meson that runs it.
-                    f"--prefix=/User/Apps/{self.bundle.name}",
+                    f"--prefix={self.installed}",
                     *[f"-D{key}={value}" for key, value in (options or {}).items()],
                     self.build,
                     source,
@@ -946,14 +1026,21 @@ class Port:
         """The environment configure() and make() run in: this process's, with the SDK's bin first on PATH."""
         return dict(os.environ, PATH=f"{self.sdk.path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
 
-    def configure(self, arguments: list[str], source: Path | None = None, name: str | None = None) -> Path:
+    def configure(
+        self,
+        arguments: list[str],
+        source: Path | None = None,
+        name: str | None = None,
+        environment: dict[str, str] | None = None,
+    ) -> Path:
         """Runs the configure script of `source` (upstream's by default) in the port's build directory with
         `arguments`, which name the compilers and tools themselves (tool() gives the SDK's), then builds with make,
         and returns the directory. For a configure script that builds out of its source tree and takes a cross
         compiler on its command line, as FFmpeg's does. With `name` it builds in a directory of its own beside the
-        port's, as cmake() does, so the port's own code can be built in the port's with meson(). A new export, new
-        arguments or a changed configure script start the build over: nothing in the build tracks the base
-        libraries the driver adds to every link, or what configure found."""
+        port's, as cmake() does, so the port's own code can be built in the port's with meson(). `environment` is
+        added to what the script runs in, for one that takes tools there. A new export, new arguments or a changed
+        configure script start the build over: nothing in the build tracks the base libraries the driver adds to
+        every link, or what configure found."""
         source = source or self.source
         directory = self.build.with_name(f"{self.name}-{name}") if name else self.build
         marker = directory / "ports-sdk.json"
@@ -965,12 +1052,17 @@ class Port:
             "sdk": str(self.sdk.path),
             "fingerprint": self.sdk.fingerprint(),
             "arguments": arguments,
+            "environment": environment or {},
             "script": hashlib.sha256((source / "configure").read_bytes()).hexdigest(),
         }
         if previous != current or not (directory / "Makefile").is_file():
             shutil.rmtree(directory, ignore_errors=True)
             directory.mkdir(parents=True)
-            run([source / "configure", *arguments], cwd=directory, env=self.tool_environment())
+            run(
+                [source / "configure", *arguments],
+                cwd=directory,
+                env=self.tool_environment() | (environment or {}),
+            )
             # Recorded before building, so a build that stops partway carries on from where it got to.
             marker.write_text(json.dumps(current))
         self.make(directory=directory)
@@ -1634,7 +1726,9 @@ def install(options: argparse.Namespace) -> None:
     must not be in use."""
     if options.image and options.arch == "all":
         fail("--image names one architecture's image; pass --arch")
-    built = build(options)
+    built = [port for port in build(options) if port.bundle]
+    if not built:
+        fail("a port that builds a library has no bundle to install; install one that links it")
     tool = Path(options.os) / "tools" / "mkdesktopfs.py"
     if not tool.is_file():
         fail(f"{tool} does not exist; --os names the DesktopOS checkout")
@@ -1672,8 +1766,8 @@ OS_RELEASE = re.compile(r"\d{4}\.\d{2}\.\d{2}(\.[1-9]\d*)?")
 
 
 def released() -> list[str]:
-    """The ports a release holds: every one whose recipe does not set RELEASE to False."""
-    return [name for name in ports() if getattr(recipe(name), "RELEASE", True)]
+    """The ports a release holds: every one with a bundle whose recipe does not set RELEASE to False."""
+    return [name for name in ports() if recipe(name).BUNDLE and getattr(recipe(name), "RELEASE", True)]
 
 
 @contextlib.contextmanager
@@ -2178,7 +2272,7 @@ def main() -> int:
     options = parser.parse_args()
     if options.command == "list":
         for name in ports():
-            print(f"{name:16} {recipe(name).BUNDLE}")
+            print(f"{name:16} {recipe(name).BUNDLE or '(a library)'}")
     elif options.command == "build":
         build(options)
     else:
