@@ -784,8 +784,18 @@ Linux where it is a Unix:
   read its files but cannot ask the agent as the browser. The agent's store is encrypted once the
   person has a password ([keys.md](https://github.com/desktopos/DesktopOS/blob/master/services/keys.md#the-store)); without one it is
   hidden but in the clear, so it does not keep them from whatever can read the disk.
-- **Notifications** are shown by the browser's own message center: DesktopOS has no notification
-  service for a program to post to.
+- **Notifications and downloads** are the browser windows'
+  [status](https://github.com/desktopos/DesktopOS/blob/master/services/status.md), since DesktopOS has no
+  notifications: a mark on the window, with a line, which `WindowStatusDesktopOS` makes from both
+  (`window_status_desktopos.h`). A site's or an extension's notification gives New, with the title of
+  the latest and how many others are still open, to the last used window with a tab of the site, or else to the
+  profile's last used window. Choosing it on the desktop shows the site's tab and clicks the notification.
+  One that comes from a background tab of the window a person is using marks that tab in the tab strip, and
+  one from a site with no tab waits until they leave the window. A notification closes once its tab, or
+  without one its window, has been looked at. Its body, picture, sound and buttons are not shown. The
+  few notifications of the browser's own that ask something still come from its message center.
+  A download gives Working with its progress to the window it was started in once it has run for two
+  seconds, Waiting for you while it needs keeping, and New or Failed as it ends.
 - **The process singleton** is the OS's: the browser declares a
   [single instance](https://github.com/desktopos/DesktopOS/blob/master/services/open.md#single-instances), and its own
   `process_singleton_desktopos.cc` stands in for Linux's socket in `/tmp` and links in the profile:
@@ -997,9 +1007,7 @@ through the OS's services, and other programs' web pages open in the browser
 - a file dropped from another program added to what the browser sees, as the file dialog adds the
   file chosen;
 - the output's size, which the window protocol cannot be asked for, so the screen is the window's;
-- a status icon, since a bundle provides no services and only services publish
-  [bar items](https://github.com/desktopos/DesktopOS/blob/master/library/bar/README.md);
-- notifications to the desktop.
+- a status icon, as a [bar item](https://github.com/desktopos/DesktopOS/blob/master/library/bar/README.md).
 
 ### 3. The GPU process and acceleration
 

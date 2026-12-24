@@ -1,0 +1,1297 @@
+Subject: Say what a DesktopOS window has for a person in its status
+
+DesktopOS has no notifications. A program says what state each of its windows
+is in, and the desktop marks the window with it (the OS checkout's
+services/status.md). So a site's or an extension's notification is the status
+of the window with a tab of it, and marks that tab in the tab strip while a
+person is looking at another tab of the window. It is open until the site
+closes it or a person looks, and choosing the status clicks it.
+
+Downloads are said the same way, in place of a taskbar button's progress:
+under way with how far along, waiting to be kept, done or failed.
+---
+ chrome/browser/download/BUILD.gn              |   4 +
+ .../download/download_status_updater.cc       |   2 +-
+ .../download_status_updater_desktopos.cc      |  70 +++
+ chrome/browser/notifications/BUILD.gn         |  20 +-
+ .../notification_platform_bridge_desktopos.cc |  76 ++-
+ .../notifications/window_status_desktopos.cc  | 536 ++++++++++++++++++
+ .../notifications/window_status_desktopos.h   | 201 +++++++
+ .../desktopos/desktopos_connection.cc         |  25 +
+ .../platform/desktopos/desktopos_connection.h |   9 +
+ .../platform/desktopos/desktopos_window.cc    |  75 +++
+ .../platform/desktopos/desktopos_window.h     |   9 +
+ .../extensions/desktopos_extension.cc         |   6 +
+ .../extensions/desktopos_extension.h          |  39 +-
+ 13 files changed, 1065 insertions(+), 7 deletions(-)
+ create mode 100644 chrome/browser/download/download_status_updater_desktopos.cc
+ create mode 100644 chrome/browser/notifications/window_status_desktopos.cc
+ create mode 100644 chrome/browser/notifications/window_status_desktopos.h
+
+diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
+index fb1b41b07c..2e7843580c 100644
+--- a/chrome/browser/download/BUILD.gn
++++ b/chrome/browser/download/BUILD.gn
+@@ -365,6 +365,10 @@ source_set("impl") {
+     sources += [ "download_status_updater_linux.cc" ]
+   }
+ 
++  if (is_desktopos) {
++    sources += [ "download_status_updater_desktopos.cc" ]
++  }
++
+   if (is_posix) {
+     sources += [ "trusted_sources_manager_posix.cc" ]
+   }
+diff --git a/chrome/browser/download/download_status_updater.cc b/chrome/browser/download/download_status_updater.cc
+index f2d52bdb3a..62014f6be1 100644
+--- a/chrome/browser/download/download_status_updater.cc
++++ b/chrome/browser/download/download_status_updater.cc
+@@ -178,7 +178,7 @@ void DownloadStatusUpdater::UpdateProfileKeepAlive(
+   }
+ }
+ 
+-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_DESKTOPOS)
++#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
+ void DownloadStatusUpdater::UpdateAppIconDownloadProgress(
+     download::DownloadItem* download) {
+   // TODO(avi): Implement for Android?
+diff --git a/chrome/browser/download/download_status_updater_desktopos.cc b/chrome/browser/download/download_status_updater_desktopos.cc
+new file mode 100644
+index 0000000000..5460c4509c
+--- /dev/null
++++ b/chrome/browser/download/download_status_updater_desktopos.cc
+@@ -0,0 +1,70 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "base/strings/string_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/download/download_status_updater.h"
++#include "chrome/browser/download/offline_item_utils.h"
++#include "chrome/browser/notifications/window_status_desktopos.h"
++#include "chrome/browser/profiles/profile.h"
++#include "components/download/public/common/download_interrupt_reasons.h"
++#include "content/public/browser/download_item_utils.h"
++
++namespace {
++
++using Download = WindowStatusDesktopOS::Download;
++
++Download::State StateOf(const download::DownloadItem& item) {
++  switch (item.GetState()) {
++    case download::DownloadItem::IN_PROGRESS:
++      if (item.IsDangerous() || item.IsInsecure()) {
++        return Download::State::kWaiting;
++      }
++      // Without a path, a person is being asked where to save it.
++      return item.IsPaused() || item.GetTargetFilePath().empty()
++                 ? Download::State::kGone
++                 : Download::State::kUnderWay;
++    case download::DownloadItem::COMPLETE:
++      return Download::State::kDone;
++    case download::DownloadItem::INTERRUPTED:
++      switch (item.GetLastReason()) {
++        case download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED:
++        case download::DOWNLOAD_INTERRUPT_REASON_USER_SHUTDOWN:
++        case download::DOWNLOAD_INTERRUPT_REASON_CRASH:
++          return Download::State::kGone;
++        default:
++          return Download::State::kFailed;
++      }
++    case download::DownloadItem::CANCELLED:
++    case download::DownloadItem::MAX_DOWNLOAD_STATE:
++      return Download::State::kGone;
++  }
++}
++
++}  // namespace
++
++// The window a download was started in says how it goes.
++void DownloadStatusUpdater::UpdateAppIconDownloadProgress(
++    download::DownloadItem* item) {
++  Download told;
++  told.guid = item->GetGuid();
++  told.state = StateOf(*item);
++  told.name = item->GetFileNameToReportUser().AsUTF8Unsafe();
++  told.received = item->GetReceivedBytes();
++  told.total = item->GetTotalBytes();
++  told.started = item->GetStartTime();
++  if (told.state == Download::State::kFailed) {
++    told.reason = base::UTF16ToUTF8(OfflineItemUtils::GetFailStateMessage(
++        OfflineItemUtils::ConvertDownloadInterruptReasonToFailState(
++            item->GetLastReason())));
++    // The rest of the sentence it is written into.
++    if (!told.reason.empty()) {
++      told.reason[0] = base::ToLowerASCII(told.reason[0]);
++    }
++  }
++  WindowStatusDesktopOS::Get().Follow(
++      Profile::FromBrowserContext(
++          content::DownloadItemUtils::GetBrowserContext(item)),
++      content::DownloadItemUtils::GetWebContents(item), told);
++}
+diff --git a/chrome/browser/notifications/BUILD.gn b/chrome/browser/notifications/BUILD.gn
+index ccae9c3e3a..564ec585b7 100644
+--- a/chrome/browser/notifications/BUILD.gn
++++ b/chrome/browser/notifications/BUILD.gn
+@@ -141,6 +141,15 @@ source_set("notifications") {
+     }
+   }
+ 
++  if (is_desktopos) {
++    public += [ "window_status_desktopos.h" ]
++
++    public_deps += [
++      "//chrome/browser/ui/browser_window",
++      "//ui/platform_window",
++    ]
++  }
++
+   if (enable_chrome_notifications) {
+     public += [
+       "fullscreen_notification_blocker.h",
+@@ -329,7 +338,16 @@ source_set("impl") {
+   }
+ 
+   if (is_desktopos) {
+-    sources += [ "notification_platform_bridge_desktopos.cc" ]
++    sources += [
++      "notification_platform_bridge_desktopos.cc",
++      "window_status_desktopos.cc",
++    ]
++
++    deps += [
++      "//components/tabs:public",
++      "//ui/aura",
++      "//ui/base",
++    ]
+   }
+ 
+   if (is_linux) {
+diff --git a/chrome/browser/notifications/notification_platform_bridge_desktopos.cc b/chrome/browser/notifications/notification_platform_bridge_desktopos.cc
+index 04ae0e0e60..6191e0c4bf 100644
+--- a/chrome/browser/notifications/notification_platform_bridge_desktopos.cc
++++ b/chrome/browser/notifications/notification_platform_bridge_desktopos.cc
+@@ -2,19 +2,87 @@
+ // Use of this source code is governed by a BSD-style license that can be
+ // found in the LICENSE file.
+ 
++#include <memory>
++#include <optional>
++#include <set>
++#include <string>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/task/sequenced_task_runner.h"
++#include "chrome/browser/notifications/notification_common.h"
+ #include "chrome/browser/notifications/notification_platform_bridge.h"
++#include "chrome/browser/notifications/window_status_desktopos.h"
++#include "ui/message_center/public/cpp/notification.h"
++
++namespace {
++
++// DesktopOS has no notifications. What a site or an extension has for a person
++// is the status of its window (WindowStatusDesktopOS).
++class NotificationPlatformBridgeDesktopOS : public NotificationPlatformBridge {
++ public:
++  NotificationPlatformBridgeDesktopOS() = default;
++  ~NotificationPlatformBridgeDesktopOS() override = default;
++
++  // NotificationPlatformBridge:
++  void Display(
++      NotificationHandler::Type notification_type,
++      Profile* profile,
++      const message_center::Notification& notification,
++      std::unique_ptr<NotificationCommon::Metadata> metadata) override {
++    WindowStatusDesktopOS::Get().Show(notification_type, profile, notification);
++  }
++  void Close(Profile* profile, const std::string& notification_id) override {
++    if (auto* status = WindowStatusDesktopOS::GetIfAny()) {
++      status->Close(profile, notification_id);
++    }
++  }
++  void GetDisplayed(Profile* profile,
++                    GetDisplayedNotificationsCallback callback) const override {
++    Answer(profile, std::nullopt, std::move(callback));
++  }
++  void GetDisplayedForOrigin(
++      Profile* profile,
++      const GURL& origin,
++      GetDisplayedNotificationsCallback callback) const override {
++    Answer(profile, origin, std::move(callback));
++  }
++  void SetReadyCallback(NotificationBridgeReadyCallback callback) override {
++    std::move(callback).Run(/*success=*/true);
++  }
++  void DisplayServiceShutDown(Profile* profile) override {
++    if (auto* status = WindowStatusDesktopOS::GetIfAny()) {
++      status->Forget(profile);
++    }
++  }
++
++ private:
++  static void Answer(Profile* profile,
++                     const std::optional<GURL>& origin,
++                     GetDisplayedNotificationsCallback callback) {
++    auto* status = WindowStatusDesktopOS::GetIfAny();
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(std::move(callback),
++                                  status ? status->Shown(profile, origin)
++                                         : std::set<std::string>(),
++                                  /*supports_synchronization=*/true));
++  }
++};
+ 
+-// DesktopOS has no notification service for a program to post to, so the
+-// browser shows every notification in its own message center.
++}  // namespace
+ 
+ // static
+ std::unique_ptr<NotificationPlatformBridge>
+ NotificationPlatformBridge::Create() {
+-  return nullptr;
++  return std::make_unique<NotificationPlatformBridgeDesktopOS>();
+ }
+ 
++// The rest are the browser's own, which ask something with buttons a status
++// does not have, so its message center shows them.
+ // static
+ bool NotificationPlatformBridge::CanHandleType(
+     NotificationHandler::Type notification_type) {
+-  return false;
++  return notification_type == NotificationHandler::Type::WEB_PERSISTENT ||
++         notification_type == NotificationHandler::Type::WEB_NON_PERSISTENT ||
++         notification_type == NotificationHandler::Type::EXTENSION;
+ }
+diff --git a/chrome/browser/notifications/window_status_desktopos.cc b/chrome/browser/notifications/window_status_desktopos.cc
+new file mode 100644
+index 0000000000..4b329cd72b
+--- /dev/null
++++ b/chrome/browser/notifications/window_status_desktopos.cc
+@@ -0,0 +1,536 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/notifications/window_status_desktopos.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/functional/bind.h"
++#include "base/functional/callback_helpers.h"
++#include "base/strings/utf_string_conversions.h"
++#include "chrome/browser/notifications/notification_common.h"
++#include "chrome/browser/notifications/notification_display_service_impl.h"
++#include "chrome/browser/profiles/profile.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
++#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
++#include "chrome/browser/ui/tabs/tab_strip_model.h"
++#include "components/tabs/public/tab_interface.h"
++#include "content/public/browser/web_contents.h"
++#include "ui/aura/window.h"
++#include "ui/aura/window_tree_host_platform.h"
++#include "ui/base/base_window.h"
++#include "ui/message_center/public/cpp/notification.h"
++#include "url/origin.h"
++
++namespace {
++
++// How long a download runs before the window is marked as working on it.
++constexpr base::TimeDelta kShownAfter = base::Seconds(2);
++
++// The extension of the platform window `browser` is, or null.
++ui::DesktopOSExtension* ExtensionOf(BrowserWindowInterface* browser) {
++  ui::BaseWindow* const window = browser->GetWindow();
++  aura::Window* const native = window ? window->GetNativeWindow() : nullptr;
++  if (!native || !native->GetHost()) {
++    return nullptr;
++  }
++  // Every host under Ozone is a WindowTreeHostPlatform.
++  auto* host = static_cast<aura::WindowTreeHostPlatform*>(native->GetHost());
++  return host->platform_window()
++             ? ui::GetDesktopOSExtension(*host->platform_window())
++             : nullptr;
++}
++
++// Whether a person uses the window as one of the browser's.
++bool Usable(const BrowserWindowInterface* browser) {
++  return !browser->IsDeleteScheduled() &&
++         browser->GetType() != BrowserWindowInterface::TYPE_DEVTOOLS &&
++         browser->GetType() != BrowserWindowInterface::TYPE_PICTURE_IN_PICTURE;
++}
++
++// The profile's last used window.
++BrowserWindowInterface* LastUsed(const std::string& profile) {
++  BrowserWindowInterface* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        if (Usable(browser) && browser->GetProfile()->UniqueId() == profile) {
++          found = browser;
++        }
++        return !found;
++      });
++  return found;
++}
++
++// The tab showing `origin` in the profile's last used window that has one, the
++// active tab before others.
++tabs::TabInterface* TabOf(const Profile* profile, const GURL& origin) {
++  const auto wanted = url::Origin::Create(origin);
++  tabs::TabInterface* found = nullptr;
++  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
++      [&](BrowserWindowInterface* browser) {
++        if (!Usable(browser) || browser->GetProfile() != profile) {
++          return true;
++        }
++        for (tabs::TabInterface* tab : browser->GetAllTabInterfaces()) {
++          if ((!found || tab->IsActivated()) &&
++              url::Origin::Create(tab->GetContents()->GetLastCommittedURL()) ==
++                  wanted) {
++            found = tab;
++          }
++        }
++        return !found;
++      });
++  return found;
++}
++
++// Marks a tab in its tab strip, or takes the mark away. A tab being dragged is
++// in none.
++void SetMark(tabs::TabInterface* tab, bool marked) {
++  BrowserWindowInterface* const browser = tab->GetBrowserWindowInterface();
++  TabStripModel* const strip = browser ? browser->GetTabStripModel() : nullptr;
++  if (strip && strip->GetIndexOfTab(tab) != TabStripModel::kNoTab) {
++    strip->SetTabNeedsAttention(tab->GetContents(), marked);
++  }
++}
++
++WindowStatusDesktopOS* g_status = nullptr;
++
++}  // namespace
++
++WindowStatusDesktopOS::Download::Download() = default;
++WindowStatusDesktopOS::Download::Download(const Download&) = default;
++WindowStatusDesktopOS::Download& WindowStatusDesktopOS::Download::operator=(
++    const Download&) = default;
++WindowStatusDesktopOS::Download::~Download() = default;
++
++WindowStatusDesktopOS::Notice::Notice() = default;
++WindowStatusDesktopOS::Notice::Notice(Notice&&) = default;
++WindowStatusDesktopOS::Notice& WindowStatusDesktopOS::Notice::operator=(
++    Notice&&) = default;
++WindowStatusDesktopOS::Notice::~Notice() = default;
++
++WindowStatusDesktopOS::Entry::Entry() = default;
++WindowStatusDesktopOS::Entry::Entry(Entry&&) = default;
++WindowStatusDesktopOS::Entry& WindowStatusDesktopOS::Entry::operator=(Entry&&) =
++    default;
++WindowStatusDesktopOS::Entry::~Entry() = default;
++
++WindowStatusDesktopOS::Window::Window() = default;
++WindowStatusDesktopOS::Window::Window(Window&&) = default;
++WindowStatusDesktopOS::Window& WindowStatusDesktopOS::Window::operator=(
++    Window&&) = default;
++WindowStatusDesktopOS::Window::~Window() = default;
++
++// static
++WindowStatusDesktopOS& WindowStatusDesktopOS::Get() {
++  if (!g_status) {
++    g_status = new WindowStatusDesktopOS();
++  }
++  return *g_status;
++}
++
++// static
++WindowStatusDesktopOS* WindowStatusDesktopOS::GetIfAny() {
++  return g_status;
++}
++
++WindowStatusDesktopOS::WindowStatusDesktopOS() {
++  observation_.Observe(GlobalBrowserCollection::GetInstance());
++  for (BrowserWindowInterface* browser : GetAllBrowserWindowInterfaces()) {
++    OnBrowserCreated(browser);
++  }
++}
++
++WindowStatusDesktopOS::~WindowStatusDesktopOS() = default;
++
++void WindowStatusDesktopOS::Show(
++    NotificationHandler::Type type,
++    Profile* profile,
++    const message_center::Notification& notification) {
++  Entry entry;
++  uint64_t order = next_;
++  if (auto shown = FindNotice(profile, notification.id());
++      shown != entries_.end()) {
++    // One that replaces another without asking for a person's attention again
++    // is still what they have seen of it.
++    if (!notification.renotify()) {
++      order = shown->first;
++      entry.notice.emplace();
++      entry.notice->on_window = shown->second.notice->on_window;
++      entry.notice->held = shown->second.notice->held;
++    }
++    Take(shown);
++  }
++  if (!entry.notice) {
++    entry.notice.emplace();
++  }
++  next_ = std::max(next_, order + 1);
++
++  entry.notice->type = type;
++  entry.notice->profile = profile;
++  entry.notice->id = notification.id();
++  entry.notice->origin = notification.origin_url();
++  entry.notice->title = base::UTF16ToUTF8(notification.title());
++  if (tabs::TabInterface* tab = TabOf(profile, notification.origin_url())) {
++    entry.notice->tab = tab->GetWeakPtr();
++    if (!tab->IsActivated()) {
++      SetMark(tab, true);
++    }
++  }
++  entries_.insert_or_assign(order, std::move(entry));
++  Tell();
++}
++
++void WindowStatusDesktopOS::Close(Profile* profile, const std::string& id) {
++  if (auto shown = FindNotice(profile, id); shown != entries_.end()) {
++    Take(shown);
++    Tell();
++  }
++}
++
++std::set<std::string> WindowStatusDesktopOS::Shown(
++    Profile* profile,
++    const std::optional<GURL>& origin) const {
++  std::set<std::string> ids;
++  for (const auto& [order, entry] : entries_) {
++    if (entry.notice && entry.notice->profile == profile &&
++        (!origin || url::IsSameOriginWith(entry.notice->origin, *origin))) {
++      ids.insert(entry.notice->id);
++    }
++  }
++  return ids;
++}
++
++void WindowStatusDesktopOS::Forget(Profile* profile) {
++  std::erase_if(entries_, [profile](const auto& entry) {
++    return entry.second.notice && entry.second.notice->profile == profile;
++  });
++  Tell();
++}
++
++void WindowStatusDesktopOS::Follow(Profile* profile,
++                                   content::WebContents* contents,
++                                   const Download& download) {
++  auto followed = std::ranges::find_if(entries_, [&](const auto& entry) {
++    return entry.second.transfer &&
++           entry.second.transfer->download.guid == download.guid;
++  });
++  if (followed != entries_.end() &&
++      followed->second.transfer->download.state == download.state &&
++      download.state != Download::State::kGone) {
++    followed->second.transfer->download = download;
++    Tell();
++    return;
++  }
++
++  // One in another state is newer than what was there before.
++  Entry entry;
++  if (followed != entries_.end()) {
++    entry = Take(followed);
++  } else if (tabs::TabInterface* tab =
++                 contents ? tabs::TabInterface::MaybeGetFromContents(contents)
++                          : nullptr) {
++    entry.window = tab->GetBrowserWindowInterface();
++  }
++  if (download.state != Download::State::kGone) {
++    entry.transfer.emplace(download, profile->UniqueId());
++    entries_.insert_or_assign(next_++, std::move(entry));
++  }
++  Tell();
++}
++
++void WindowStatusDesktopOS::OnBrowserCreated(BrowserWindowInterface* browser) {
++  // Unretained: this lives as long as the browser process.
++  windows_[browser].tab_changed =
++      browser->RegisterActiveTabDidChange(base::BindRepeating(
++          &WindowStatusDesktopOS::OnActiveTabChanged, base::Unretained(this)));
++}
++
++void WindowStatusDesktopOS::OnBrowserClosed(BrowserWindowInterface* browser) {
++  windows_.erase(browser);
++  for (auto& [order, entry] : entries_) {
++    if (entry.window == browser) {
++      entry.window = nullptr;
++    }
++  }
++  Tell();
++}
++
++void WindowStatusDesktopOS::OnBrowserDeactivated(
++    BrowserWindowInterface* browser) {
++  for (auto& [order, entry] : entries_) {
++    if (entry.notice && entry.window == browser) {
++      entry.notice->held = false;
++    }
++  }
++  Tell();
++}
++
++WindowStatusDesktopOS::Entries::iterator WindowStatusDesktopOS::FindNotice(
++    const Profile* profile,
++    const std::string& id) {
++  return std::ranges::find_if(entries_, [&](const auto& entry) {
++    return entry.second.notice && entry.second.notice->profile == profile &&
++           entry.second.notice->id == id;
++  });
++}
++
++// Gives the entry the window with its tab, or keeps the one it has, or gives
++// it the profile's last used.
++void WindowStatusDesktopOS::Place(Entry& entry) {
++  if (entry.notice && entry.notice->tab) {
++    entry.window = entry.notice->tab->GetBrowserWindowInterface();
++  }
++  if (!entry.window || !windows_.contains(entry.window)) {
++    entry.window = LastUsed(entry.notice ? entry.notice->profile->UniqueId()
++                                         : entry.transfer->profile);
++  }
++}
++
++void WindowStatusDesktopOS::Unmark(tabs::TabInterface* tab) {
++  if (std::ranges::none_of(entries_, [tab](const auto& entry) {
++        return entry.second.notice && entry.second.notice->tab.get() == tab;
++      })) {
++    SetMark(tab, false);
++  }
++}
++
++WindowStatusDesktopOS::Entry WindowStatusDesktopOS::Take(Entries::iterator at) {
++  Entry entry = std::move(at->second);
++  entries_.erase(at);
++  if (entry.notice && entry.notice->tab) {
++    Unmark(entry.notice->tab.get());
++  }
++  return entry;
++}
++
++void WindowStatusDesktopOS::EndSeen(uint64_t order) {
++  auto at = entries_.find(order);
++  if (at == entries_.end()) {
++    return;
++  }
++  const Notice notice = std::move(*Take(at).notice);
++  NotificationDisplayServiceImpl::GetForProfile(notice.profile)
++      ->ProcessNotificationOperation(
++          NotificationOperation::kClose, notice.type, notice.origin, notice.id,
++          /*action_index=*/std::nullopt, /*reply=*/std::nullopt,
++          /*by_user=*/false, /*is_suspicious=*/std::nullopt, base::DoNothing());
++}
++
++WindowStatusDesktopOS::Status WindowStatusDesktopOS::StatusOf(
++    const BrowserWindowInterface* browser) const {
++  // Of each state, in order of urgency, the latest and how many others.
++  struct Kind {
++    Status::State state;
++    const Entry* latest = nullptr;
++    int count = 0;
++  };
++  Kind waiting{Status::State::kWaiting}, failed{Status::State::kFailed},
++      fresh{Status::State::kNew}, working{Status::State::kWorking};
++  int64_t received = 0;
++  int64_t total = 0;
++  bool known = true;
++  for (const auto& [order, entry] : entries_) {
++    if (entry.window != browser) {
++      continue;
++    }
++    Kind* kind = nullptr;
++    if (entry.notice) {
++      kind = entry.notice->on_window && !entry.notice->held ? &fresh : nullptr;
++    } else {
++      const Download& download = entry.transfer->download;
++      switch (download.state) {
++        case Download::State::kUnderWay:
++          if (base::Time::Now() - download.started >= kShownAfter) {
++            kind = &working;
++            received += download.received;
++            total += download.total;
++            known &= download.total > 0;
++          }
++          break;
++        case Download::State::kWaiting:
++          kind = &waiting;
++          break;
++        case Download::State::kDone:
++          kind = &fresh;
++          break;
++        case Download::State::kFailed:
++          kind = &failed;
++          break;
++        case Download::State::kGone:
++          break;
++      }
++    }
++    if (kind) {
++      kind->latest = &entry;
++      ++kind->count;
++    }
++  }
++
++  Status status;
++  for (const Kind& kind : {waiting, failed, fresh, working}) {
++    if (!kind.latest) {
++      continue;
++    }
++    status.state = kind.state;
++    status.others = kind.count - 1;
++    if (kind.latest->notice) {
++      status.line = kind.latest->notice->title;
++      break;
++    }
++    const Download& download = kind.latest->transfer->download;
++    switch (kind.state) {
++      case Status::State::kWaiting:
++        status.line = "Keep " + download.name + "?";
++        break;
++      case Status::State::kFailed:
++        status.line =
++            "Could not download " + download.name + ": " + download.reason;
++        break;
++      case Status::State::kNew:
++        status.line = "Downloaded " + download.name;
++        break;
++      default:
++        status.line = "Downloading " + download.name;
++        if (known) {
++          status.progress = static_cast<float>(received) / total;
++        }
++        break;
++    }
++    break;
++  }
++  return status;
++}
++
++// Gives each window the status its entries make, where that has changed.
++void WindowStatusDesktopOS::Tell() {
++  for (auto& [order, entry] : entries_) {
++    Place(entry);
++  }
++  for (auto& [browser, window] : windows_) {
++    Status status = StatusOf(browser);
++    // In hundredths, which is what the desktop shows.
++    if (status.progress) {
++      status.progress = static_cast<int>(*status.progress * 100) / 100.0f;
++    }
++    if (status == window.told) {
++      continue;
++    }
++    if (ui::DesktopOSExtension* extension = ExtensionOf(browser)) {
++      window.told = status;
++      window.up_to = next_ - 1;
++      // Unretained: this lives as long as the browser process.
++      extension->SetStatus(
++          status, base::BindRepeating(&WindowStatusDesktopOS::Heard,
++                                      base::Unretained(this),
++                                      browser->GetWeakPtr(), window.up_to));
++    }
++  }
++}
++
++void WindowStatusDesktopOS::Click(BrowserWindowInterface* browser,
++                                  uint64_t up_to) {
++  auto latest = entries_.end();
++  for (auto at = entries_.begin(); at != entries_.end() && at->first <= up_to;
++       ++at) {
++    const Entry& entry = at->second;
++    if (entry.window == browser &&
++        (entry.notice
++             ? entry.notice->on_window && !entry.notice->held
++             : entry.transfer->download.state == Download::State::kDone)) {
++      latest = at;
++    }
++  }
++  if (latest == entries_.end() || !latest->second.notice) {
++    return;
++  }
++  const Notice notice = std::move(*Take(latest).notice);
++  // Its tab, for a site that does nothing about a click.
++  if (notice.tab && !notice.tab->IsActivated()) {
++    TabStripModel* const strip = browser->GetTabStripModel();
++    if (strip->GetIndexOfTab(notice.tab.get()) != TabStripModel::kNoTab) {
++      strip->ActivateTab(notice.tab.get());
++    }
++  }
++  NotificationDisplayServiceImpl::GetForProfile(notice.profile)
++      ->ProcessNotificationOperation(
++          NotificationOperation::kClick, notice.type, notice.origin, notice.id,
++          /*action_index=*/std::nullopt, /*reply=*/std::nullopt,
++          /*by_user=*/std::nullopt, /*is_suspicious=*/std::nullopt,
++          base::DoNothing());
++}
++
++void WindowStatusDesktopOS::Heard(base::WeakPtr<BrowserWindowInterface> closing,
++                                  uint64_t up_to,
++                                  StatusEvent event) {
++  BrowserWindowInterface* const browser = closing.get();
++  auto window = windows_.find(browser);
++  if (window == windows_.end()) {
++    return;
++  }
++
++  if (event == StatusEvent::kChosen) {
++    if (window->second.told.state == Status::State::kNew) {
++      Click(browser, up_to);
++    }
++    return;
++  }
++
++  // The desktop has taken the status away, or never took it.
++  window->second.told = Status();
++  std::vector<uint64_t> seen;
++  for (auto at = entries_.begin();
++       at != entries_.end() && at->first <= up_to;) {
++    const uint64_t order = at->first;
++    Entry& entry = at->second;
++    ++at;
++    if (entry.window != browser) {
++      continue;
++    }
++    if (entry.transfer) {
++      const Download::State state = entry.transfer->download.state;
++      if (state == Download::State::kDone ||
++          state == Download::State::kFailed) {
++        entries_.erase(order);
++      }
++      continue;
++    }
++    if (!entry.notice->on_window || entry.notice->held) {
++      continue;
++    }
++    if (entry.notice->tab && !entry.notice->tab->IsActivated()) {
++      entry.notice->on_window = false;
++    } else if (!entry.notice->tab && event == StatusEvent::kNotTaken) {
++      entry.notice->held = true;
++    } else {
++      seen.push_back(order);
++    }
++  }
++  for (uint64_t order : seen) {
++    EndSeen(order);
++  }
++  Tell();
++}
++
++// A person who changes to a tab sees what it has for them.
++void WindowStatusDesktopOS::OnActiveTabChanged(
++    BrowserWindowInterface* browser) {
++  tabs::TabInterface* const tab = browser->GetActiveTabInterface();
++  if (!tab || !browser->IsActive()) {
++    return;
++  }
++  std::vector<uint64_t> seen;
++  for (const auto& [order, entry] : entries_) {
++    if (entry.notice && entry.notice->tab.get() == tab) {
++      seen.push_back(order);
++    }
++  }
++  for (uint64_t order : seen) {
++    EndSeen(order);
++  }
++  if (!seen.empty()) {
++    Tell();
++  }
++}
+diff --git a/chrome/browser/notifications/window_status_desktopos.h b/chrome/browser/notifications/window_status_desktopos.h
+new file mode 100644
+index 0000000000..594559db06
+--- /dev/null
++++ b/chrome/browser/notifications/window_status_desktopos.h
+@@ -0,0 +1,201 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_NOTIFICATIONS_WINDOW_STATUS_DESKTOPOS_H_
++#define CHROME_BROWSER_NOTIFICATIONS_WINDOW_STATUS_DESKTOPOS_H_
++
++#include <stdint.h>
++
++#include <map>
++#include <optional>
++#include <set>
++#include <string>
++#include <vector>
++
++#include "base/callback_list.h"
++#include "base/memory/raw_ptr.h"
++#include "base/memory/weak_ptr.h"
++#include "base/scoped_observation.h"
++#include "base/time/time.h"
++#include "chrome/browser/notifications/notification_handler.h"
++#include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
++#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
++#include "ui/platform_window/extensions/desktopos_extension.h"
++#include "url/gurl.h"
++
++class BrowserWindowInterface;
++class Profile;
++
++namespace content {
++class WebContents;
++}
++
++namespace message_center {
++class Notification;
++}
++
++namespace tabs {
++class TabInterface;
++}
++
++// What each browser window has for a person, as the window's status on the
++// desktop (the OS checkout's services/status.md): notifications, which
++// DesktopOS shows no other way, and downloads. A window has one status, so
++// this says the most urgent of what it has, naming the latest and counting the
++// others.
++//
++// A notification belongs to the window with a tab of the site it is from, the
++// last used first, or else to the profile's last used window. It is open until
++// the site closes it or a person sees it, which is to look at its tab, or
++// where it has none, at its window. A person looking at the window but at
++// another tab of it is shown the notification's tab marked in the tab strip.
++// Choosing the window's status on the desktop clicks the latest notification.
++//
++// Lives on the UI thread, as long as the browser.
++class WindowStatusDesktopOS : public BrowserCollectionObserver {
++ public:
++  // A download under way, or that ended since a person last looked at the
++  // window it was started in.
++  struct Download {
++    enum class State {
++      kUnderWay,
++      // It goes on once a person says to keep it.
++      kWaiting,
++      kDone,
++      kFailed,
++      // Paused, canceled or discarded, which a person did themselves.
++      kGone,
++    };
++
++    Download();
++    Download(const Download&);
++    Download& operator=(const Download&);
++    ~Download();
++
++    std::string guid;
++    State state = State::kGone;
++    // The file's name, and why it failed.
++    std::string name;
++    std::string reason;
++    // Bytes received, and of how many, or zero where that is not known.
++    int64_t received = 0;
++    int64_t total = 0;
++    base::Time started;
++  };
++
++  static WindowStatusDesktopOS& Get();
++  // Null before the first call to Get, as while the browser ends without one.
++  static WindowStatusDesktopOS* GetIfAny();
++
++  WindowStatusDesktopOS(const WindowStatusDesktopOS&) = delete;
++  WindowStatusDesktopOS& operator=(const WindowStatusDesktopOS&) = delete;
++
++  // Opens a notification, or replaces the one with its id, and closes one.
++  void Show(NotificationHandler::Type type,
++            Profile* profile,
++            const message_center::Notification& notification);
++  void Close(Profile* profile, const std::string& id);
++  // The ids of the profile's open notifications, from `origin` or from all.
++  std::set<std::string> Shown(Profile* profile,
++                              const std::optional<GURL>& origin) const;
++  // Forgets a profile that is going away.
++  void Forget(Profile* profile);
++
++  // Follows a download of `profile` that `contents`, if any, started.
++  void Follow(Profile* profile,
++              content::WebContents* contents,
++              const Download& download);
++
++  // BrowserCollectionObserver:
++  void OnBrowserCreated(BrowserWindowInterface* browser) override;
++  void OnBrowserClosed(BrowserWindowInterface* browser) override;
++  void OnBrowserDeactivated(BrowserWindowInterface* browser) override;
++
++ private:
++  using Status = ui::DesktopOSExtension::Status;
++  using StatusEvent = ui::DesktopOSExtension::StatusEvent;
++
++  struct Notice {
++    Notice();
++    Notice(Notice&&);
++    Notice& operator=(Notice&&);
++    ~Notice();
++
++    NotificationHandler::Type type;
++    raw_ptr<Profile> profile;
++    std::string id;
++    GURL origin;
++    std::string title;
++    base::WeakPtr<tabs::TabInterface> tab;
++    // Whether its window still says it, rather than its tab alone.
++    bool on_window = true;
++    // It came while a person was looking at the window, which has no tab of
++    // it, so the window says it once they look away.
++    bool held = false;
++  };
++
++  struct Transfer {
++    Download download;
++    // The profile's unique id, which outlives it.
++    std::string profile;
++  };
++
++  // A notice or a transfer, by when it became what it is, in the order the
++  // window's line prefers them, with the window it belongs to, if that is
++  // still open. The window is found again whenever the entry's tab or window
++  // has gone.
++  struct Entry {
++    Entry();
++    Entry(Entry&&);
++    Entry& operator=(Entry&&);
++    ~Entry();
++
++    std::optional<Notice> notice;
++    std::optional<Transfer> transfer;
++    raw_ptr<BrowserWindowInterface> window;
++  };
++  using Entries = std::map<uint64_t, Entry>;
++
++  struct Window {
++    Window();
++    Window(Window&&);
++    Window& operator=(Window&&);
++    ~Window();
++
++    Status told;
++    // The latest entry there was when it was told.
++    uint64_t up_to = 0;
++    base::CallbackListSubscription tab_changed;
++  };
++
++  WindowStatusDesktopOS();
++  ~WindowStatusDesktopOS() override;
++
++  Entries::iterator FindNotice(const Profile* profile, const std::string& id);
++  void Place(Entry& entry);
++  // Takes the mark in the tab strip from a tab with no notice.
++  void Unmark(tabs::TabInterface* tab);
++  // Takes an entry out, returning it, with its tab's mark.
++  Entry Take(Entries::iterator at);
++  // Takes out a notice a person has seen, and tells the site it closed.
++  void EndSeen(uint64_t order);
++
++  Status StatusOf(const BrowserWindowInterface* browser) const;
++  void Tell();
++  void Heard(base::WeakPtr<BrowserWindowInterface> closing,
++             uint64_t up_to,
++             StatusEvent event);
++  // Clicks the latest notification of what the window's status was made of, up
++  // to `up_to`, if that is the latest of it.
++  void Click(BrowserWindowInterface* browser, uint64_t up_to);
++  void OnActiveTabChanged(BrowserWindowInterface* browser);
++
++  Entries entries_;
++  uint64_t next_ = 1;
++  std::map<raw_ptr<BrowserWindowInterface>, Window> windows_;
++  base::ScopedObservation<GlobalBrowserCollection, BrowserCollectionObserver>
++      observation_{this};
++};
++
++#endif  // CHROME_BROWSER_NOTIFICATIONS_WINDOW_STATUS_DESKTOPOS_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 46599450cc..3c109d9215 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -298,6 +298,28 @@ void DesktopOSWindowConnection::Activate() {
+       }(this));
+ }
+ 
++void DesktopOSWindowConnection::SetStatus(desktop::window::Status status,
++                                          StatusTaken taken) {
++  if (stopping_) {
++    return;
++  }
++  if (!open_) {
++    status_ = std::move(status);
++    status_taken_ = std::move(taken);
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self, desktop::window::Status status,
++         StatusTaken taken) -> desktop::base::Task {
++        auto state = co_await self->window_.setStatus(status);
++        if (!self->stopping_) {
++          std::move(taken).Run(state);
++        }
++        --self->running_;
++      }(this, std::move(status), std::move(taken)));
++}
++
+ void DesktopOSWindowConnection::Place(uint32_t placement) {
+   if (stopping_ || !open_) {
+     return;
+@@ -726,6 +748,9 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+       open_ = true;
+       Configured();
+       ShareWithGpu();
++      if (auto status = std::exchange(status_, std::nullopt)) {
++        SetStatus(std::move(*status), std::move(status_taken_));
++      }
+       ++running_;
+       DesktopOSConnection::Get().executor().spawn(ReadInput());
+       ++running_;
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 389f2503cd..e1e753b0f2 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -155,6 +155,12 @@ class DesktopOSWindowConnection {
+   // only just after a person has opened the browser again (the OS checkout's
+   // services/windows.md, Activation), and otherwise refuses.
+   void Activate();
++  // Says what the tiled window is doing (the OS checkout's
++  // services/status.md), or what it opens saying. `taken` runs here with the
++  // state the compositor takes it as, or nothing if it refused it.
++  using StatusTaken =
++      base::OnceCallback<void(std::optional<desktop::window::StatusState>)>;
++  void SetStatus(desktop::window::Status status, StatusTaken taken);
+   // Moves the tiled window where a drag that carried a window left
+   // `placement`.
+   void Place(uint32_t placement);
+@@ -279,6 +285,9 @@ class DesktopOSWindowConnection {
+ 
+   desktop::window::Window window_;
+   std::string title_;
++  // A status said before the window opened, and who hears of it.
++  std::optional<desktop::window::Status> status_;
++  StatusTaken status_taken_;
+   std::string entry_;
+   // Where a tiled window opens, if a drag that carried a window left a place.
+   const uint32_t placement_;
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index a32e28a014..a5a104f2f3 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -15,8 +15,10 @@
+ #include <utility>
+ 
+ #include "base/functional/bind.h"
++#include "base/logging.h"
+ #include "base/no_destructor.h"
+ #include "base/run_loop.h"
++#include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversion_utils.h"
+ #include "base/strings/utf_string_conversions.h"
+ #include "base/task/bind_post_task.h"
+@@ -938,6 +940,16 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+                   : PlatformWindowOcclusionState::kOccluded);
+         }
+         break;
++      case desktop::window::Input::kStatusChosen:
++      case desktop::window::Input::kStatusSeen:
++        if (status_heard_) {
++          // Copied, since hearing it can say another.
++          auto heard = status_heard_;
++          heard.Run(event.kind == desktop::window::Input::kStatusChosen
++                        ? StatusEvent::kChosen
++                        : StatusEvent::kSeen);
++        }
++        break;
+       default:
+         break;
+     }
+@@ -1771,6 +1783,69 @@ void DesktopOSWindow::ObserveRefresh(
+   }
+ }
+ 
++void DesktopOSWindow::SetStatus(
++    const Status& status,
++    base::RepeatingCallback<void(StatusEvent)> heard) {
++  if (kind_ != Kind::kTiled || closed_) {
++    return;
++  }
++  desktop::window::Status told;
++  switch (status.state) {
++    case Status::State::kNone:
++      told.state = desktop::window::StatusState::kNone;
++      break;
++    case Status::State::kWorking:
++      told.state = desktop::window::StatusState::kWorking;
++      break;
++    case Status::State::kNew:
++      told.state = desktop::window::StatusState::kNew;
++      break;
++    case Status::State::kFailed:
++      told.state = desktop::window::StatusState::kFailed;
++      break;
++    case Status::State::kWaiting:
++      told.state = desktop::window::StatusState::kWaiting;
++      break;
++  }
++  // The others are said however much of the line is cut to fit.
++  const std::string others =
++      status.others ? base::StringPrintf(", and %d more", status.others) : "";
++  told.line =
++      desktop::window::statusText(
++          status.line, desktop::window::kMaximumStatusLine - others.size()) +
++      others;
++  if (status.progress) {
++    told.progress = std::clamp(*status.progress, 0.0f, 1.0f);
++  }
++  status_heard_ = std::move(heard);
++  WithConnection([told = std::move(told), said = ++statuses_,
++                  runner = base::SequencedTaskRunner::GetCurrentDefault(),
++                  window = weak_factory_.GetWeakPtr()](
++                     DesktopOSWindowConnection& connection) {
++    connection.SetStatus(
++        told, base::BindPostTask(
++                  runner,
++                  base::BindOnce(&DesktopOSWindow::OnStatusTaken, window, said,
++                                 desktop::window::endsOnceSeen(told.state))));
++  });
++}
++
++void DesktopOSWindow::OnStatusTaken(
++    uint32_t said,
++    bool ends_once_seen,
++    std::optional<desktop::window::StatusState> state) {
++  if (!state) {
++    LOG(WARNING) << "The compositor refused a window's status.";
++    return;
++  }
++  if (said == statuses_ && ends_once_seen && status_heard_ &&
++      *state == desktop::window::StatusState::kNone) {
++    // Copied, since hearing it can say another.
++    auto heard = status_heard_;
++    heard.Run(StatusEvent::kNotTaken);
++  }
++}
++
+ void DesktopOSWindow::MoveCursorTo(const gfx::Point& location) {}
+ 
+ void DesktopOSWindow::ConfineCursorToBounds(const gfx::Rect& bounds) {}
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index c3eef3860c..b19c721fec 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -78,6 +78,10 @@ class DesktopOSWindow : public PlatformWindow,
+   // A request to enter or leave fullscreen was answered: with whether the
+   // window is fullscreen, or nothing if the compositor refused it.
+   void OnFullscreenAnswered(std::optional<bool> fullscreen);
++  // What the compositor took the status said in the `said`th call as.
++  void OnStatusTaken(uint32_t said,
++                     bool ends_once_seen,
++                     std::optional<desktop::window::StatusState> state);
+ 
+   // PlatformWindow:
+   void Show(bool inactive) override;
+@@ -134,6 +138,8 @@ class DesktopOSWindow : public PlatformWindow,
+   bool IsShown() const override;
+   void ObserveRefresh(
+       base::RepeatingCallback<void(const Refresh&)> changed) override;
++  void SetStatus(const Status& status,
++                 base::RepeatingCallback<void(StatusEvent)> heard) override;
+ 
+  private:
+   enum class Kind {
+@@ -251,6 +257,9 @@ class DesktopOSWindow : public PlatformWindow,
+   // and who is told when it changes.
+   Refresh refresh_;
+   base::RepeatingCallback<void(const Refresh&)> refresh_changed_;
++  // Who hears what becomes of the window's status, and how many it has had.
++  base::RepeatingCallback<void(StatusEvent)> status_heard_;
++  uint32_t statuses_ = 0;
+   bool configured_ = false;
+   bool visible_ = false;
+   // Whether Chromium was told the window is active, and whether it has the
+diff --git a/ui/platform_window/extensions/desktopos_extension.cc b/ui/platform_window/extensions/desktopos_extension.cc
+index 762004596c..a156a226bc 100644
+--- a/ui/platform_window/extensions/desktopos_extension.cc
++++ b/ui/platform_window/extensions/desktopos_extension.cc
+@@ -27,6 +27,12 @@ DesktopOSExtension::FileRequest& DesktopOSExtension::FileRequest::operator=(
+     const FileRequest&) = default;
+ DesktopOSExtension::FileRequest::~FileRequest() = default;
+ 
++DesktopOSExtension::Status::Status() = default;
++DesktopOSExtension::Status::Status(const Status&) = default;
++DesktopOSExtension::Status& DesktopOSExtension::Status::operator=(
++    const Status&) = default;
++DesktopOSExtension::Status::~Status() = default;
++
+ DesktopOSExtension::~DesktopOSExtension() = default;
+ 
+ void DesktopOSExtension::SetDesktopOSExtension(PlatformWindow* window,
+diff --git a/ui/platform_window/extensions/desktopos_extension.h b/ui/platform_window/extensions/desktopos_extension.h
+index 80c76f313b..f5b2a607aa 100644
+--- a/ui/platform_window/extensions/desktopos_extension.h
++++ b/ui/platform_window/extensions/desktopos_extension.h
+@@ -23,7 +23,7 @@ class PlatformWindow;
+ // the window (the powerbox; the OS checkout's services/open.md). The file the
+ // person chooses is added to what the process sees before its path is given.
+ // It says whether the compositor shows it at all, and how often the output it
+-// is on refreshes.
++// is on refreshes, and tells the desktop what the browser is doing in it.
+ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+  public:
+   // A kind of file the dialog offers: a name to show and the extensions it
+@@ -94,6 +94,43 @@ class COMPONENT_EXPORT(PLATFORM_WINDOW) DesktopOSExtension {
+   virtual void ObserveRefresh(
+       base::RepeatingCallback<void(const Refresh&)> changed) = 0;
+ 
++  // What the window's program is doing or has for a person, which the desktop
++  // marks the window with (the OS checkout's services/status.md).
++  struct Status {
++    enum class State { kNone, kWorking, kNew, kFailed, kWaiting };
++
++    Status();
++    Status(const Status&);
++    Status& operator=(const Status&);
++    ~Status();
++
++    State state = State::kNone;
++    // In UTF-8, and how many others like it there are, which it says at its
++    // end.
++    std::string line;
++    int others = 0;
++    // How far along kWorking is, from 0 to 1, where that is known.
++    std::optional<float> progress;
++
++    friend bool operator==(const Status&, const Status&) = default;
++  };
++
++  // What became of a status.
++  enum class StatusEvent {
++    // A person chose it on the desktop, which then brings the window forward.
++    kChosen,
++    // A person looked at the window, which ended a kNew or kFailed one.
++    kSeen,
++    // It was kNew or kFailed, and a person was looking at the window already,
++    // so it was not taken.
++    kNotTaken,
++  };
++
++  // Says what the window is doing in place of what was said before. `heard`
++  // runs on the calling sequence, until the next call.
++  virtual void SetStatus(const Status& status,
++                         base::RepeatingCallback<void(StatusEvent)> heard) = 0;
++
+  protected:
+   virtual ~DesktopOSExtension();
+ 
