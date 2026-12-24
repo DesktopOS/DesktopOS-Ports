@@ -1,0 +1,83 @@
+Subject: util: Allocate a machine's memory from pagesets on DesktopOS
+
+A pageset is what the kernel maps into a guest, and into QEMU for the devices.
+---
+ meson.build        |  6 ++++++
+ util/meson.build   |  2 +-
+ util/oslib-posix.c | 19 +++++++++++++++++--
+ 3 files changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/meson.build b/meson.build
+index b023f572ff..8e53ce7b18 100644
+--- a/meson.build
++++ b/meson.build
+@@ -931,6 +931,12 @@ if host_os == 'netbsd'
+   endif
+ endif
+ 
++# Memory a guest can map, for all of QEMU.
++desktop_guest = not_found
++if host_os == 'desktopos'
++  desktop_guest = dependency('desktop-guest')
++endif
++
+ tcg_arch = host_arch
+ if have_tcg
+   if host_arch == 'unknown'
+diff --git a/util/meson.build b/util/meson.build
+index fa174c07a5..1d6749ee31 100644
+--- a/util/meson.build
++++ b/util/meson.build
+@@ -15,7 +15,7 @@ if host_os != 'windows'
+   if host_os == 'freebsd'
+     freebsd_dep = util
+   endif
+-  util_ss.add(files('oslib-posix.c'), freebsd_dep)
++  util_ss.add(files('oslib-posix.c'), freebsd_dep, desktop_guest)
+   util_ss.add(files('qemu-thread-posix.c'))
+   util_ss.add(files('memfd.c'))
+   util_ss.add(files('drm.c'))
+diff --git a/util/oslib-posix.c b/util/oslib-posix.c
+index dc001da66d..949fa92f61 100644
+--- a/util/oslib-posix.c
++++ b/util/oslib-posix.c
+@@ -58,6 +58,10 @@
+ #include <lwp.h>
+ #endif
+ 
++#ifdef __desktopos__
++#include <desktop_guest.h>
++#endif
++
+ #include "qemu/memalign.h"
+ #include "qemu/mmap-alloc.h"
+ 
+@@ -211,7 +215,16 @@ void *qemu_anon_ram_alloc(size_t size, uint64_t *alignment, bool shared,
+     const uint32_t qemu_map_flags = (shared ? QEMU_MAP_SHARED : 0) |
+                                     (noreserve ? QEMU_MAP_NORESERVE : 0);
+     size_t align = QEMU_VMALLOC_ALIGN;
+-#ifndef EMSCRIPTEN
++#if defined(__desktopos__)
++    /* Memory the accelerator can map into the guest as well, whose pages exist once touched. */
++    void *ptr = desktop_memory_allocate(size);
++
++    (void)qemu_map_flags;
++    if (!ptr) {
++        errno = ENOMEM;
++        return NULL;
++    }
++#elif !defined(EMSCRIPTEN)
+     void *ptr = qemu_ram_mmap(-1, size, align, qemu_map_flags, 0);
+ 
+     if (ptr == MAP_FAILED) {
+@@ -238,7 +251,9 @@ void *qemu_anon_ram_alloc(size_t size, uint64_t *alignment, bool shared,
+ void qemu_anon_ram_free(void *ptr, size_t size)
+ {
+     trace_qemu_anon_ram_free(ptr, size);
+-#ifndef EMSCRIPTEN
++#if defined(__desktopos__)
++    desktop_memory_free(ptr, size);
++#elif !defined(EMSCRIPTEN)
+     qemu_ram_munmap(-1, ptr, size);
+ #else
+     /*

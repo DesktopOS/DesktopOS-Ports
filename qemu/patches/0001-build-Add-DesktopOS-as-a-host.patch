@@ -1,0 +1,67 @@
+Subject: build: Add DesktopOS as a host
+
+The Python tools the tests use are left out there: they need setuptools, and the tests do not run in a cross
+build. GModule's header is not needed for what transactions.h declares.
+---
+ configure                   | 12 ++++++++----
+ include/qemu/transactions.h |  2 +-
+ meson.build                 |  2 +-
+ 3 files changed, 10 insertions(+), 6 deletions(-)
+
+diff --git a/configure b/configure
+index 745899b0e6..b88b932eef 100755
+--- a/configure
++++ b/configure
+@@ -358,6 +358,8 @@ elif check_define EMSCRIPTEN ; then
+   cross_compile="yes"
+ elif check_define __GNU__; then
+   host_os=gnu
++elif check_define __desktopos__; then
++  host_os=desktopos
+ else
+   # This is a fatal error, but don't report it yet, because we
+   # might be going to just print the --help text, or it might
+@@ -983,11 +985,13 @@ if test "$download" = "enabled" ; then
+     mkvenv_online_flag=" --online"
+ fi
+ 
+-# Unconditionally install our tooling group. PyPI is allowed if enabled here.
++# Install our tooling group, which the tests use. PyPI is allowed if enabled here.
+ 
+-$mkvenv ensuregroup $mkvenv_online_flag \
+-        --dir "${source_path}/python/wheels" \
+-        ${source_path}/pythondeps.toml tooling || exit 1
++if test "$host_os" != desktopos; then
++  $mkvenv ensuregroup $mkvenv_online_flag \
++          --dir "${source_path}/python/wheels" \
++          ${source_path}/pythondeps.toml tooling || exit 1
++fi
+ 
+ # Conditionally ensure Sphinx is installed.
+ 
+diff --git a/include/qemu/transactions.h b/include/qemu/transactions.h
+index 2f2060acd9..5c3defe56b 100644
+--- a/include/qemu/transactions.h
++++ b/include/qemu/transactions.h
+@@ -39,7 +39,7 @@
+ #ifndef QEMU_TRANSACTIONS_H
+ #define QEMU_TRANSACTIONS_H
+ 
+-#include <gmodule.h>
++#include <glib.h>
+ 
+ typedef struct TransactionActionDrv {
+     void (*abort)(void *opaque);
+diff --git a/meson.build b/meson.build
+index 35e10d8cf1..b023f572ff 100644
+--- a/meson.build
++++ b/meson.build
+@@ -54,7 +54,7 @@ genh = []
+ qapi_trace_events = []
+ 
+ bsd_oses = ['gnu/kfreebsd', 'freebsd', 'netbsd', 'openbsd', 'dragonfly', 'darwin']
+-supported_oses = ['windows', 'freebsd', 'netbsd', 'openbsd', 'darwin', 'sunos', 'linux', 'emscripten']
++supported_oses = ['desktopos', 'windows', 'freebsd', 'netbsd', 'openbsd', 'darwin', 'sunos', 'linux', 'emscripten']
+ supported_cpus = ['ppc64', 's390x', 'riscv64', 'x86_64',
+   'aarch64', 'loongarch64', 'sparc64', 'wasm64']
+ 

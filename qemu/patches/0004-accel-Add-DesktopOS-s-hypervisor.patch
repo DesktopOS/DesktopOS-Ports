@@ -1,0 +1,1916 @@
+Subject: accel: Add DesktopOS's hypervisor
+
+The kernel runs the processors and gives QEMU what they do that needs it: memory with nothing mapped, ports,
+CPUID, model-specific registers and halts. QEMU keeps the interrupt controllers and the timers, as with NVMM.
+---
+ accel/Kconfig                           |    3 +
+ accel/stubs/desktop-stub.c              |   10 +
+ accel/stubs/meson.build                 |    1 +
+ include/system/desktop.h                |   27 +
+ include/system/hw_accel.h               |    4 +-
+ meson.build                             |    7 +-
+ qapi/accelerator.json                   |    4 +-
+ qemu-options.hx                         |    8 +-
+ target/i386/cpu.c                       |    6 +
+ target/i386/cpu.h                       |    3 +-
+ target/i386/desktop/desktop-accel-ops.c |   84 ++
+ target/i386/desktop/desktop-all.c       | 1058 +++++++++++++++++++++++
+ target/i386/desktop/desktop-cpu.c       |  176 ++++
+ target/i386/desktop/desktop-i386.h      |   34 +
+ target/i386/desktop/desktop-memory.c    |  208 +++++
+ target/i386/desktop/meson.build         |    9 +
+ target/i386/emulate/meson.build         |    2 +
+ target/i386/helper.c                    |    3 +-
+ target/i386/meson.build                 |    2 +
+ 19 files changed, 1640 insertions(+), 9 deletions(-)
+ create mode 100644 accel/stubs/desktop-stub.c
+ create mode 100644 include/system/desktop.h
+ create mode 100644 target/i386/desktop/desktop-accel-ops.c
+ create mode 100644 target/i386/desktop/desktop-all.c
+ create mode 100644 target/i386/desktop/desktop-cpu.c
+ create mode 100644 target/i386/desktop/desktop-i386.h
+ create mode 100644 target/i386/desktop/desktop-memory.c
+ create mode 100644 target/i386/desktop/meson.build
+
+diff --git a/accel/Kconfig b/accel/Kconfig
+index 6d052875ee..7e0820eb49 100644
+--- a/accel/Kconfig
++++ b/accel/Kconfig
+@@ -4,6 +4,9 @@ config WHPX
+ config NVMM
+     bool
+ 
++config DESKTOP
++    bool
++
+ config HVF
+     bool
+ 
+diff --git a/accel/stubs/desktop-stub.c b/accel/stubs/desktop-stub.c
+new file mode 100644
+index 0000000000..4a6923e0f5
+--- /dev/null
++++ b/accel/stubs/desktop-stub.c
+@@ -0,0 +1,10 @@
++/*
++ * DesktopOS accelerator stubs for QEMU
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "system/desktop.h"
++
++bool desktop_allowed;
+diff --git a/accel/stubs/meson.build b/accel/stubs/meson.build
+index 7c6d7ad943..f708097e29 100644
+--- a/accel/stubs/meson.build
++++ b/accel/stubs/meson.build
+@@ -1,4 +1,5 @@
+ stub_ss.add(files(
++  'desktop-stub.c',
+   'hvf-stub.c',
+   'kvm-stub.c',
+   'nitro-stub.c',
+diff --git a/include/system/desktop.h b/include/system/desktop.h
+new file mode 100644
+index 0000000000..d6c006c512
+--- /dev/null
++++ b/include/system/desktop.h
+@@ -0,0 +1,27 @@
++/*
++ * DesktopOS accelerator support, for code that is not the accelerator's
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef QEMU_DESKTOP_H
++#define QEMU_DESKTOP_H
++
++#ifdef COMPILING_PER_TARGET
++# ifdef CONFIG_DESKTOP
++#  define CONFIG_DESKTOP_IS_POSSIBLE
++# endif
++#else
++# define CONFIG_DESKTOP_IS_POSSIBLE
++#endif
++
++#ifdef CONFIG_DESKTOP_IS_POSSIBLE
++extern bool desktop_allowed;
++#define desktop_enabled() (desktop_allowed)
++#else
++#define desktop_enabled() 0
++#endif
++
++uint32_t desktop_get_supported_cpuid(uint32_t leaf, uint32_t subleaf, int reg);
++
++#endif
+diff --git a/include/system/hw_accel.h b/include/system/hw_accel.h
+index f0c10b6d80..0d1a3b2389 100644
+--- a/include/system/hw_accel.h
++++ b/include/system/hw_accel.h
+@@ -12,6 +12,7 @@
+ #define QEMU_HW_ACCEL_H
+ 
+ #include "hw/core/cpu.h"
++#include "system/desktop.h"
+ #include "system/kvm.h"
+ #include "system/hvf.h"
+ #include "system/mshv.h"
+@@ -48,7 +49,8 @@ void cpu_synchronize_post_init(CPUState *cpu);
+  */
+ static inline bool hwaccel_enabled(void)
+ {
+-    return hvf_enabled()
++    return desktop_enabled()
++        || hvf_enabled()
+         || kvm_enabled()
+         || nvmm_enabled()
+         || whpx_enabled();
+diff --git a/meson.build b/meson.build
+index 4781f23a12..dbed1ada35 100644
+--- a/meson.build
++++ b/meson.build
+@@ -317,6 +317,7 @@ elif cpu == 'x86_64'
+     'CONFIG_HVF': ['x86_64-softmmu'],
+     'CONFIG_NITRO': ['x86_64-softmmu'],
+     'CONFIG_NVMM': ['i386-softmmu', 'x86_64-softmmu'],
++    'CONFIG_DESKTOP': ['x86_64-softmmu'],
+     'CONFIG_WHPX': ['x86_64-softmmu'],
+     'CONFIG_MSHV': ['x86_64-softmmu'],
+   }
+@@ -933,10 +934,13 @@ if host_os == 'netbsd'
+   endif
+ endif
+ 
+-# Memory a guest can map, for all of QEMU.
++# Memory a guest can map, for all of QEMU, and the kernel's virtual machines on x86_64.
+ desktop_guest = not_found
+ if host_os == 'desktopos'
+   desktop_guest = dependency('desktop-guest')
++  if host_arch == 'x86_64'
++    accelerators += 'CONFIG_DESKTOP'
++  endif
+ endif
+ 
+ tcg_arch = host_arch
+@@ -4884,6 +4888,7 @@ if have_system
+   summary_info += {'Nitro support':     config_all_accel.has_key('CONFIG_NITRO')}
+   summary_info += {'HVF support':       config_all_accel.has_key('CONFIG_HVF')}
+   summary_info += {'WHPX support':      config_all_accel.has_key('CONFIG_WHPX')}
++  summary_info += {'DesktopOS support': config_all_accel.has_key('CONFIG_DESKTOP')}
+   summary_info += {'NVMM support':      config_all_accel.has_key('CONFIG_NVMM')}
+   summary_info += {'MSHV support':      config_all_accel.has_key('CONFIG_MSHV')}
+   summary_info += {'Xen support':       xen.found()}
+diff --git a/qapi/accelerator.json b/qapi/accelerator.json
+index e422fc7ee6..5321e74bc9 100644
+--- a/qapi/accelerator.json
++++ b/qapi/accelerator.json
+@@ -62,6 +62,8 @@
+ # @Accelerator:
+ #     Information about support for MSHV acceleration
+ #
++# @desktop: DesktopOS (since 11.2)
++#
+ # @hvf: Apple Hypervisor.framework
+ #
+ # @kvm: KVM
+@@ -80,7 +82,7 @@
+ #
+ # Since: 10.2
+ ##
+-{ 'enum': 'Accelerator', 'data': ['hvf', 'kvm', 'mshv', 'nvmm', 'qtest', 'tcg', 'whpx', 'xen'] }
++{ 'enum': 'Accelerator', 'data': ['desktop', 'hvf', 'kvm', 'mshv', 'nvmm', 'qtest', 'tcg', 'whpx', 'xen'] }
+ 
+ ##
+ # @AcceleratorInfo:
+diff --git a/qemu-options.hx b/qemu-options.hx
+index 5fe9d73eaa..bbae868a8d 100644
+--- a/qemu-options.hx
++++ b/qemu-options.hx
+@@ -28,7 +28,7 @@ DEF("machine", HAS_ARG, QEMU_OPTION_machine, \
+     "-machine [type=]name[,prop=value[,...]]\n"
+     "                selects emulated machine ('-machine help' for list)\n"
+     "                property accel=accel1[:accel2[:...]] selects accelerator\n"
+-    "                supported accelerators are kvm, xen, hvf, nitro, nvmm, whpx, mshv or tcg (default: tcg)\n"
++    "                supported accelerators are kvm, xen, hvf, nitro, nvmm, whpx, mshv, desktop or tcg (default: tcg)\n"
+     "                vmport=on|off|auto controls emulation of vmport (default: auto)\n"
+     "                dump-guest-core=on|off include guest memory in a core dump (default=on)\n"
+     "                mem-merge=on|off controls memory merge support (default: on)\n"
+@@ -70,7 +70,7 @@ SRST
+ 
+     ``accel=accels1[:accels2[:...]]``
+         This is used to enable an accelerator. Depending on the target
+-        architecture, kvm, xen, hvf, nitro, nvmm, whpx, mshv or tcg can be
++        architecture, kvm, xen, hvf, nitro, nvmm, whpx, mshv, desktop or tcg can be
+         available. By default, tcg is used. If there is more than one
+         accelerator specified, the next one is used if the previous one
+         fails to initialize.
+@@ -241,7 +241,7 @@ ERST
+ 
+ DEF("accel", HAS_ARG, QEMU_OPTION_accel,
+     "-accel [accel=]accelerator[,prop=value[,...]]\n"
+-    "                select accelerator (kvm, xen, hvf, nitro, nvmm, whpx, mshv or tcg; use 'help' for a list)\n"
++    "                select accelerator (kvm, xen, hvf, nitro, nvmm, whpx, mshv, desktop or tcg; use 'help' for a list)\n"
+     "                igd-passthru=on|off (enable Xen integrated Intel graphics passthrough, default=off)\n"
+     "                kernel-irqchip=on|off|split controls accelerated irqchip support (default=on)\n"
+     "                kvm-shadow-mem=size of KVM shadow MMU in bytes\n"
+@@ -256,7 +256,7 @@ DEF("accel", HAS_ARG, QEMU_OPTION_accel,
+ SRST
+ ``-accel name[,prop=value[,...]]``
+     This is used to enable an accelerator. Depending on the target
+-    architecture, kvm, xen, hvf, nitro, nvmm, whpx, mshv or tcg can be available.
++    architecture, kvm, xen, hvf, nitro, nvmm, whpx, mshv, desktop or tcg can be available.
+     By default, tcg is used. If there is more than one accelerator
+     specified, the next one is used if the previous one fails to
+     initialize.
+diff --git a/target/i386/cpu.c b/target/i386/cpu.c
+index 40974bee26..bff7241c64 100644
+--- a/target/i386/cpu.c
++++ b/target/i386/cpu.c
+@@ -27,6 +27,7 @@
+ #include "exec/translation-block.h"
+ #include "system/hvf.h"
+ #include "system/mshv.h"
++#include "system/desktop.h"
+ #include "system/whpx.h"
+ #include "whpx/whpx-i386.h"
+ #include "hvf/hvf-i386.h"
+@@ -8253,6 +8254,11 @@ uint64_t x86_cpu_get_supported_feature_word(X86CPU *cpu, FeatureWord w)
+             r = whpx_get_supported_msr_feature(wi->msr.index);
+             break;
+         }
++    } else if (desktop_enabled()) {
++        if (wi->type != CPUID_FEATURE_WORD) {
++            return 0;
++        }
++        r = desktop_get_supported_cpuid(wi->cpuid.eax, wi->cpuid.ecx, wi->cpuid.reg);
+     } else if (tcg_enabled() || qtest_enabled()) {
+         r = wi->tcg_features;
+     } else {
+diff --git a/target/i386/cpu.h b/target/i386/cpu.h
+index 3945e90371..38f3ec766c 100644
+--- a/target/i386/cpu.h
++++ b/target/i386/cpu.h
+@@ -2322,7 +2322,8 @@ typedef struct CPUArchState {
+     /* Shared register page */
+     struct hv_vp_register_page *regs_page;
+ #endif
+-#if defined(CONFIG_HVF) || defined(CONFIG_MSHV) || defined(CONFIG_WHPX)
++#if defined(CONFIG_HVF) || defined(CONFIG_MSHV) || \
++    defined(CONFIG_WHPX) || defined(CONFIG_DESKTOP)
+     void *emu_mmio_buf;
+ #endif
+ #if defined(CONFIG_MSHV)
+diff --git a/target/i386/desktop/desktop-accel-ops.c b/target/i386/desktop/desktop-accel-ops.c
+new file mode 100644
+index 0000000000..eb8c4bc102
+--- /dev/null
++++ b/target/i386/desktop/desktop-accel-ops.c
+@@ -0,0 +1,84 @@
++/*
++ * DesktopOS accelerator: the threads that run the guest's processors
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "cpu.h"
++#include "qemu/guest-random.h"
++#include "qemu/main-loop.h"
++#include "accel/accel-cpu-ops.h"
++#include "system/cpus.h"
++#include "desktop-i386.h"
++
++static void *desktop_vcpu_thread(void *argument)
++{
++    CPUState *cpu = argument;
++
++    rcu_register_thread();
++    bql_lock();
++    qemu_thread_get_self(cpu->thread);
++    cpu->thread_id = qemu_get_thread_id();
++    current_cpu = cpu;
++
++    if (desktop_vcpu_init(cpu)) {
++        exit(1);
++    }
++    cpu_thread_signal_created(cpu);
++    qemu_guest_random_seed_thread_part2(cpu->random_seed);
++
++    do {
++        qemu_process_cpu_events(cpu);
++        if (cpu_can_run(cpu) && desktop_vcpu_exec(cpu) == EXCP_DEBUG) {
++            cpu_handle_guest_debug(cpu);
++        }
++    } while (!cpu->unplug || cpu_can_run(cpu));
++
++    desktop_vcpu_finish(cpu);
++    cpu_thread_signal_destroyed(cpu);
++    bql_unlock();
++    rcu_unregister_thread();
++    return NULL;
++}
++
++static void desktop_start_vcpu_thread(CPUState *cpu)
++{
++    char name[VCPU_THREAD_NAME_SIZE];
++
++    snprintf(name, sizeof(name), "CPU %d", cpu->cpu_index);
++    qemu_thread_create(cpu->thread, name, desktop_vcpu_thread, cpu, QEMU_THREAD_JOINABLE);
++}
++
++static void desktop_kick_vcpu_thread(CPUState *cpu)
++{
++    qatomic_set(&cpu->exit_request, true);
++    desktop_vcpu_stop(cpu);
++}
++
++static void desktop_accel_ops_class_init(ObjectClass *oc, const void *data)
++{
++    AccelOpsClass *ops = ACCEL_OPS_CLASS(oc);
++
++    ops->create_vcpu_thread = desktop_start_vcpu_thread;
++    ops->kick_vcpu_thread = desktop_kick_vcpu_thread;
++    ops->handle_interrupt = generic_handle_interrupt;
++
++    ops->synchronize_post_reset = desktop_cpu_synchronize_post_reset;
++    ops->synchronize_post_init = desktop_cpu_synchronize_post_init;
++    ops->synchronize_state = desktop_cpu_synchronize_state;
++    ops->synchronize_pre_loadvm = desktop_cpu_synchronize_pre_loadvm;
++}
++
++static const TypeInfo desktop_accel_ops_type = {
++    .name = ACCEL_OPS_NAME("desktop"),
++    .parent = TYPE_ACCEL_OPS,
++    .class_init = desktop_accel_ops_class_init,
++    .abstract = true,
++};
++
++static void desktop_accel_ops_register(void)
++{
++    type_register_static(&desktop_accel_ops_type);
++}
++type_init(desktop_accel_ops_register);
+diff --git a/target/i386/desktop/desktop-all.c b/target/i386/desktop/desktop-all.c
+new file mode 100644
+index 0000000000..eb7d5db9ec
+--- /dev/null
++++ b/target/i386/desktop/desktop-all.c
+@@ -0,0 +1,1058 @@
++/*
++ * DesktopOS accelerator: running the guest's processors
++ *
++ * The kernel runs the guest and returns for what it does not do itself. The guest is one whose
++ * monitor keeps the interrupt controllers and timers, so QEMU's own devices, among them its local
++ * APIC, are the whole machine.
++ *
++ * While a processor is not running, the general registers in CPUX86State are the guest's: they are
++ * copied there on each return and back for each run. The system registers are read when something
++ * needs them, and the vector registers only when the rest of QEMU asks for the whole state.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "cpu.h"
++#include "qapi/error.h"
++#include "qemu/accel.h"
++#include "qemu/error-report.h"
++#include "qemu/log.h"
++#include "qemu/main-loop.h"
++#include "qemu/timer.h"
++#include "hw/i386/apic.h"
++#include "hw/i386/apic_internal.h"
++#include "standard-headers/asm-x86/kvm_para.h"
++#include "migration/blocker.h"
++#include "system/address-spaces.h"
++#include "system/cpus.h"
++#include "system/desktop.h"
++#include "system/physmem.h"
++#include "system/runstate.h"
++#include "emulate/x86.h"
++#include "emulate/x86_decode.h"
++#include "emulate/x86_emu.h"
++#include "emulate/x86_flags.h"
++#include "desktop-i386.h"
++
++struct AccelCPUState {
++    desktop_vcpu vcpu;
++    struct desktop_exit exit;
++
++    /* CPUX86State has the guest's system registers, and has changed ones to give back. */
++    bool system_read;
++    bool system_changed;
++
++    /* As the kernel last gave them: the page directory pointers go with this cr3. */
++    uint64_t cr3;
++    uint64_t pdptrs[4];
++
++    /* The host's time stamp counter when the guest's was zero. */
++    uint64_t tsc_zero;
++
++    /* The task priority's class as the kernel has it. */
++    uint8_t tpr;
++
++    /* The interrupt taken from the controller that the guest has not been given yet, or -1. */
++    int interrupt;
++};
++
++bool desktop_allowed;
++static uint64_t desktop_tsc_zero;
++static uint32_t desktop_tsc_khz;
++
++static void desktop_check(int error, const char *what)
++{
++    if (error) {
++        error_report("desktop: could not %s: error %d", what, error);
++        abort();
++    }
++}
++
++/* The processor's state */
++
++static void desktop_get_general(CPUX86State *env, const struct desktop_registers *r)
++{
++    env->regs[R_EAX] = r->rax;
++    env->regs[R_EBX] = r->rbx;
++    env->regs[R_ECX] = r->rcx;
++    env->regs[R_EDX] = r->rdx;
++    env->regs[R_ESI] = r->rsi;
++    env->regs[R_EDI] = r->rdi;
++    env->regs[R_EBP] = r->rbp;
++    env->regs[R_ESP] = r->rsp;
++    memcpy(&env->regs[R_R8], &r->r8, 8 * sizeof(uint64_t));
++    env->eip = r->rip;
++    env->eflags = r->rflags;
++}
++
++static void desktop_put_general(const CPUX86State *env, struct desktop_registers *r)
++{
++    r->rax = env->regs[R_EAX];
++    r->rbx = env->regs[R_EBX];
++    r->rcx = env->regs[R_ECX];
++    r->rdx = env->regs[R_EDX];
++    r->rsi = env->regs[R_ESI];
++    r->rdi = env->regs[R_EDI];
++    r->rbp = env->regs[R_EBP];
++    r->rsp = env->regs[R_ESP];
++    memcpy(&r->r8, &env->regs[R_R8], 8 * sizeof(uint64_t));
++    r->rip = env->eip;
++    r->rflags = env->eflags;
++}
++
++static void desktop_get_segment(SegmentCache *cache, const struct desktop_segment *segment)
++{
++    cache->selector = segment->selector;
++    cache->base = segment->base;
++    cache->limit = segment->limit;
++    cache->flags = (segment->attributes & 0xff) << DESC_TYPE_SHIFT |
++                   (uint32_t)(segment->attributes >> 8 & 0xf) << DESC_AVL_SHIFT;
++}
++
++static void desktop_put_segment(const SegmentCache *cache, struct desktop_segment *segment)
++{
++    segment->selector = cache->selector;
++    segment->base = cache->base;
++    segment->limit = cache->limit;
++    segment->attributes = (cache->flags >> DESC_TYPE_SHIFT & 0xff) |
++                          (cache->flags >> DESC_AVL_SHIFT & 0xf) << 8;
++}
++
++static void desktop_get_system(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    AccelCPUState *state = cpu->accel;
++    struct desktop_system s;
++    uint64_t now;
++
++    if (state->system_read) {
++        return;
++    }
++    desktop_check(desktop_vcpu_read_system(state->vcpu, &s), "read a processor's registers");
++    now = cpu_get_host_ticks();
++
++    desktop_get_segment(&env->segs[R_CS], &s.cs);
++    desktop_get_segment(&env->segs[R_DS], &s.ds);
++    desktop_get_segment(&env->segs[R_ES], &s.es);
++    desktop_get_segment(&env->segs[R_FS], &s.fs);
++    desktop_get_segment(&env->segs[R_GS], &s.gs);
++    desktop_get_segment(&env->segs[R_SS], &s.ss);
++    desktop_get_segment(&env->tr, &s.tr);
++    desktop_get_segment(&env->ldt, &s.ldtr);
++    env->gdt.base = s.gdtr.base;
++    env->gdt.limit = s.gdtr.limit;
++    env->idt.base = s.idtr.base;
++    env->idt.limit = s.idtr.limit;
++
++    env->cr[0] = s.cr0;
++    env->cr[2] = s.cr2;
++    env->cr[3] = s.cr3;
++    env->cr[4] = s.cr4;
++    env->efer = s.efer;
++    env->xcr0 = s.xcr0;
++    env->pat = s.pat;
++    memcpy(env->dr, s.dr, sizeof(s.dr));
++    env->dr[6] = s.dr6;
++    env->dr[7] = s.dr7;
++    env->star = s.star;
++    env->lstar = s.lstar;
++    env->cstar = s.cstar;
++    env->fmask = s.sfmask;
++    env->kernelgsbase = s.kernel_gs_base;
++    env->sysenter_cs = s.sysenter_cs;
++    env->sysenter_esp = s.sysenter_esp;
++    env->sysenter_eip = s.sysenter_eip;
++    env->tsc = s.tsc;
++    env->tsc_aux = s.tsc_aux;
++
++    state->cr3 = s.cr3;
++    memcpy(state->pdptrs, s.pdptrs, sizeof(s.pdptrs));
++
++    /* A guest that set its counter keeps it so. The difference is otherwise the call's own time. */
++    if (llabs((int64_t)(now - state->tsc_zero - s.tsc)) > (1 << 24)) {
++        state->tsc_zero = now - s.tsc;
++    }
++
++    x86_update_hflags(env);
++    state->system_read = true;
++}
++
++static void desktop_put_system(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    AccelCPUState *state = cpu->accel;
++    struct desktop_system s = { 0 };
++
++    desktop_put_segment(&env->segs[R_CS], &s.cs);
++    desktop_put_segment(&env->segs[R_DS], &s.ds);
++    desktop_put_segment(&env->segs[R_ES], &s.es);
++    desktop_put_segment(&env->segs[R_FS], &s.fs);
++    desktop_put_segment(&env->segs[R_GS], &s.gs);
++    desktop_put_segment(&env->segs[R_SS], &s.ss);
++    desktop_put_segment(&env->tr, &s.tr);
++    desktop_put_segment(&env->ldt, &s.ldtr);
++    s.gdtr.base = env->gdt.base;
++    s.gdtr.limit = env->gdt.limit;
++    s.idtr.base = env->idt.base;
++    s.idtr.limit = env->idt.limit;
++
++    s.cr0 = env->cr[0];
++    s.cr2 = env->cr[2];
++    s.cr3 = env->cr[3];
++    s.cr4 = env->cr[4];
++    s.efer = env->efer;
++    s.xcr0 = env->xcr0;
++    s.pat = env->pat;
++    memcpy(s.dr, env->dr, sizeof(s.dr));
++    s.dr6 = env->dr[6];
++    s.dr7 = env->dr[7];
++    s.star = env->star;
++    s.lstar = env->lstar;
++    s.cstar = env->cstar;
++    s.sfmask = env->fmask;
++    s.kernel_gs_base = env->kernelgsbase;
++    s.sysenter_cs = env->sysenter_cs;
++    s.sysenter_esp = env->sysenter_esp;
++    s.sysenter_eip = env->sysenter_eip;
++    s.tsc_aux = env->tsc_aux;
++
++    /* The processor loaded these with cr3, and memory may have changed since. */
++    if ((env->cr[0] & CR0_PG_MASK) && (env->cr[4] & CR4_PAE_MASK) && !(env->efer & MSR_EFER_LMA)) {
++        if (env->cr[3] == state->cr3) {
++            memcpy(s.pdptrs, state->pdptrs, sizeof(s.pdptrs));
++        } else {
++            address_space_read(&address_space_memory, env->cr[3] & ~0x1full,
++                               MEMTXATTRS_UNSPECIFIED, s.pdptrs, sizeof(s.pdptrs));
++        }
++    }
++
++    s.tsc = cpu_get_host_ticks() - state->tsc_zero;
++    desktop_check(desktop_vcpu_write_system(state->vcpu, &s), "set a processor's registers");
++}
++
++static void desktop_get_vectors(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    struct desktop_vectors v;
++
++    desktop_check(desktop_vcpu_read_vectors(cpu->accel->vcpu, &v),
++                  "read a processor's vector registers");
++    env->fpuc = v.fcw;
++    env->fpstt = v.fsw >> 11 & 7;
++    env->fpus = v.fsw & ~0x3800;
++    for (int i = 0; i < 8; i++) {
++        env->fptags[i] = !(v.ftw >> i & 1);
++        memcpy(&env->fpregs[i], v.st[i], sizeof(v.st[i]));
++    }
++    env->fpop = v.fop;
++    env->fpip = v.fip;
++    env->fpdp = v.fdp;
++    env->mxcsr = v.mxcsr;
++    for (int i = 0; i < ARRAY_SIZE(v.xmm); i++) {
++        memcpy(&env->xmm_regs[i].ZMM_Q(0), v.xmm[i], sizeof(v.xmm[i]));
++        memcpy(&env->xmm_regs[i].ZMM_Q(2), v.ymm_high[i], sizeof(v.ymm_high[i]));
++    }
++}
++
++static void desktop_put_vectors(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    struct desktop_vectors v = { 0 };
++
++    v.fcw = env->fpuc;
++    v.fsw = (env->fpus & ~0x3800) | (env->fpstt & 7) << 11;
++    for (int i = 0; i < 8; i++) {
++        v.ftw |= !env->fptags[i] << i;
++        memcpy(v.st[i], &env->fpregs[i], sizeof(v.st[i]));
++    }
++    v.fop = env->fpop;
++    v.fip = env->fpip;
++    v.fdp = env->fpdp;
++    v.mxcsr = env->mxcsr;
++    for (int i = 0; i < ARRAY_SIZE(v.xmm); i++) {
++        memcpy(v.xmm[i], &env->xmm_regs[i].ZMM_Q(0), sizeof(v.xmm[i]));
++        memcpy(v.ymm_high[i], &env->xmm_regs[i].ZMM_Q(2), sizeof(v.ymm_high[i]));
++    }
++    desktop_check(desktop_vcpu_write_vectors(cpu->accel->vcpu, &v),
++                  "set a processor's vector registers");
++}
++
++/* Gives the kernel all of the state, which the rest of QEMU may have changed. */
++static void desktop_put_all(CPUState *cpu)
++{
++    AccelCPUState *state = cpu->accel;
++
++    desktop_put_vectors(cpu);
++    state->system_changed = true;
++    state->exit.changes |= DESKTOP_SET_REGISTERS;
++    cpu->vcpu_dirty = false;
++}
++
++static void desktop_do_synchronize_state(CPUState *cpu, run_on_cpu_data data)
++{
++    if (!cpu->vcpu_dirty) {
++        desktop_get_system(cpu);
++        desktop_get_vectors(cpu);
++        cpu->vcpu_dirty = true;
++    }
++}
++
++/* After a reset, which also ends whatever the processor was in the middle of. */
++static void desktop_do_synchronize_reset(CPUState *cpu, run_on_cpu_data data)
++{
++    AccelCPUState *state = cpu->accel;
++
++    desktop_check(desktop_vcpu_clear_events(state->vcpu), "reset a processor");
++    state->tpr = 0;
++    state->interrupt = -1;
++    state->exit.changes = 0;
++    state->exit.accepts = 0;
++    state->system_read = true;
++    desktop_put_all(cpu);
++}
++
++static void desktop_do_synchronize_init(CPUState *cpu, run_on_cpu_data data)
++{
++    cpu->accel->system_read = true;
++    desktop_put_all(cpu);
++}
++
++static void desktop_do_synchronize_loadvm(CPUState *cpu, run_on_cpu_data data)
++{
++    cpu->vcpu_dirty = true;
++}
++
++void desktop_cpu_synchronize_state(CPUState *cpu)
++{
++    if (!cpu->vcpu_dirty) {
++        run_on_cpu(cpu, desktop_do_synchronize_state, RUN_ON_CPU_NULL);
++    }
++}
++
++void desktop_cpu_synchronize_post_reset(CPUState *cpu)
++{
++    run_on_cpu(cpu, desktop_do_synchronize_reset, RUN_ON_CPU_NULL);
++}
++
++void desktop_cpu_synchronize_post_init(CPUState *cpu)
++{
++    run_on_cpu(cpu, desktop_do_synchronize_init, RUN_ON_CPU_NULL);
++}
++
++void desktop_cpu_synchronize_pre_loadvm(CPUState *cpu)
++{
++    run_on_cpu(cpu, desktop_do_synchronize_loadvm, RUN_ON_CPU_NULL);
++}
++
++/* What the guest does that comes here */
++
++static void desktop_raise(CPUState *cpu, int exception, uint32_t code)
++{
++    struct desktop_exit *exit = &cpu->accel->exit;
++
++    exit->exception = exception;
++    exit->exception_code = code;
++    exit->changes |= DESKTOP_RAISE_EXCEPTION;
++    switch (exception) {
++    case EXCP08_DBLE:
++    case EXCP0A_TSS ... EXCP0E_PAGE:
++    case EXCP11_ALGN:
++        exit->changes |= DESKTOP_EXCEPTION_CODE;
++        break;
++    }
++}
++
++static void desktop_finish_instruction(CPUState *cpu)
++{
++    struct desktop_exit *exit = &cpu->accel->exit;
++
++    cpu_env(cpu)->eip = exit->next_instruction;
++    exit->changes |= DESKTOP_SET_REGISTERS;
++}
++
++/* Runs the instruction the guest is at, which touches a device. */
++static void desktop_emulate(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    AccelCPUState *state = cpu->accel;
++    struct x86_decode decode = { 0 };
++    x86_insn_stream stream = {
++        .bytes = state->exit.instruction,
++        .len = state->exit.instruction_length,
++    };
++
++    desktop_get_system(cpu);
++    env->exception_injected = 0;
++    env->exception_has_payload = false;
++    rflags_to_lflags(env);
++    decode_instruction_stream(env, &decode, &stream);
++    exec_instruction(env, &decode);
++    lflags_to_rflags(env);
++    state->exit.changes |= DESKTOP_SET_REGISTERS;
++
++    if (env->exception_injected) {
++        env->exception_injected = 0;
++        if (env->exception_nr == EXCP0E_PAGE) {
++            if (env->exception_has_payload) {
++                env->cr[2] = env->exception_payload;
++                env->exception_has_payload = false;
++            }
++            state->system_changed = true;
++        }
++        desktop_raise(cpu, env->exception_nr, env->error_code);
++        env->exception_nr = -1;
++    }
++}
++
++static void desktop_handle_io(CPUState *cpu, uint16_t port, void *data, int direction, int size,
++                              int count)
++{
++    uint8_t *bytes = data;
++
++    for (int i = 0; i < count; i++, bytes += size) {
++        address_space_rw(&address_space_io, port, MEMTXATTRS_UNSPECIFIED, bytes, size, direction);
++    }
++}
++
++static void desktop_handle_port(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    struct desktop_exit *exit = &cpu->accel->exit;
++    bool write = exit->access & DESKTOP_ACCESS_WRITE;
++    uint32_t value = env->regs[R_EAX];
++
++    if (exit->access & DESKTOP_ACCESS_STRING) {
++        desktop_emulate(cpu);
++        return;
++    }
++    desktop_handle_io(cpu, exit->port, &value, write, exit->size, 1);
++    if (!write) {
++        env->regs[R_EAX] = exit->size == 4
++                               ? value
++                               : deposit64(env->regs[R_EAX], 0, exit->size * 8, value);
++    }
++    desktop_finish_instruction(cpu);
++}
++
++static bool desktop_handle_memory(CPUState *cpu)
++{
++    struct desktop_exit *exit = &cpu->accel->exit;
++    bool write = exit->access & DESKTOP_ACCESS_WRITE;
++
++    if (desktop_memory_fault(exit->address, write) == DESKTOP_FAULT_RETRY) {
++        if (exit->error == DESKTOP_ERROR_FAULT || exit->error == DESKTOP_ERROR_ACCESS_DENIED) {
++            return true;
++        }
++        error_report("desktop: there was no page for the guest's memory at %#" PRIx64 ": error %" PRId64,
++                     exit->address, exit->error);
++        return false;
++    }
++    if (exit->access & (DESKTOP_ACCESS_FETCH | DESKTOP_ACCESS_PAGE_TABLE)) {
++        error_report("desktop: the guest %s %#" PRIx64 ", which is not memory, at %#" PRIx64,
++                     (exit->access & DESKTOP_ACCESS_FETCH) ? "runs code at"
++                                                           : "has page tables at",
++                     exit->address, exit->registers.rip);
++        return false;
++    }
++    desktop_emulate(cpu);
++    return true;
++}
++
++static void desktop_handle_cpuid(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++    uint32_t leaf = env->regs[R_EAX], eax, ebx, ecx, edx;
++
++    /* The answers that depend on what the guest has turned on. */
++    if (leaf == 1 || leaf == 7 || leaf == 0xd) {
++        desktop_get_system(cpu);
++    }
++    if (leaf == 0x40000000) {
++        /*
++         * KVM's signature, under which Linux uses x2APIC mode without an IOMMU. Of its features
++         * the guest has the clock, and that port 0x80 is no use as a delay.
++         */
++        eax = 0x40000010;
++        memcpy(&ebx, "KVMK", 4);
++        memcpy(&ecx, "VMKV", 4);
++        memcpy(&edx, "M\0\0\0", 4);
++    } else if (leaf == 0x40000001) {
++        eax = 1u << KVM_FEATURE_NOP_IO_DELAY;
++        if (desktop_tsc_khz) {
++            eax |= 1u << KVM_FEATURE_CLOCKSOURCE2 | 1u << KVM_FEATURE_CLOCKSOURCE_STABLE_BIT;
++        }
++        ebx = ecx = edx = 0;
++    } else if (leaf == 0x40000010) {
++        /* The rates of the time stamp counter and of the APIC's timer, in kHz. */
++        eax = desktop_tsc_khz;
++        ebx = NANOSECONDS_PER_SECOND / 1000;
++        ecx = edx = 0;
++    } else {
++        cpu_x86_cpuid(env, leaf, env->regs[R_ECX], &eax, &ebx, &ecx, &edx);
++    }
++    env->regs[R_EAX] = eax;
++    env->regs[R_EBX] = ebx;
++    env->regs[R_ECX] = ecx;
++    env->regs[R_EDX] = edx;
++    desktop_finish_instruction(cpu);
++}
++
++/*
++ * Where a memory type register's value is kept. The guest reads back what it wrote: its memory is
++ * all write-back.
++ */
++static uint64_t *desktop_memory_type(CPUX86State *env, uint32_t msr)
++{
++    switch (msr) {
++    case MSR_MTRRphysBase(0) ... MSR_MTRRphysMask(MSR_MTRRcap_VCNT - 1):
++        return (msr & 1) ? &env->mtrr_var[MSR_MTRRphysIndex(msr)].mask
++                         : &env->mtrr_var[MSR_MTRRphysIndex(msr)].base;
++    case MSR_MTRRfix64K_00000:
++        return &env->mtrr_fixed[0];
++    case MSR_MTRRfix16K_80000:
++    case MSR_MTRRfix16K_A0000:
++        return &env->mtrr_fixed[msr - MSR_MTRRfix16K_80000 + 1];
++    case MSR_MTRRfix4K_C0000 ... MSR_MTRRfix4K_F8000:
++        return &env->mtrr_fixed[msr - MSR_MTRRfix4K_C0000 + 3];
++    case MSR_MTRRdefType:
++        return &env->mtrr_deftype;
++    default:
++        return NULL;
++    }
++}
++
++/*
++ * Registers systems read and write without asking whether they are there, which read as zero and
++ * keep nothing: machine checks, performance counters, last branch records, bus frequencies and
++ * what a hypervisor's guest finds in AMD's configuration registers.
++ */
++static bool desktop_ignored_msr(uint32_t msr)
++{
++    switch (msr) {
++    case 0x17:                                    /* platform ID */
++    case 0x2a:                                    /* power-on configuration */
++    case MSR_IA32_FEATURE_CONTROL:
++    case MSR_IA32_UCODE_REV:
++    case 0x79:                                    /* microcode update */
++    case 0xcd:                                    /* bus frequency */
++    case 0xce:                                    /* platform information */
++    case MSR_P6_PERFCTR0 ... MSR_P6_PERFCTR0 + 1:
++    case 0x140:                                   /* miscellaneous features */
++    case MSR_MCG_CAP ... MSR_MCG_CTL:
++    case MSR_P6_EVNTSEL0 ... MSR_P6_EVNTSEL0 + 1:
++    case MSR_IA32_PERF_STATUS:
++    case 0x199:                                   /* performance control */
++    case 0x1d9 ... 0x1de:                         /* debug control and last branches */
++    case MSR_MC0_CTL ... MSR_MC0_CTL + 0x7f:
++    case MSR_RAPL_POWER_UNIT:
++    case MSR_PKG_ENERGY_STATUS:
++    case MSR_K7_EVNTSEL0 ... MSR_K7_PERFCTR0 + 3:
++    case 0xc0010010:                              /* system configuration */
++    case MSR_K7_HWCR:
++    case 0xc001001a:                              /* top of memory */
++    case 0xc001001d:
++    case 0xc001001f:                              /* northbridge configuration */
++    case 0xc0010020:                              /* microcode update */
++    case 0xc0010055:                              /* interrupt pending */
++    case 0xc0010058:                              /* configuration space base */
++    case 0xc0010112 ... 0xc0010113:               /* system management memory */
++    case 0xc0011020 ... 0xc0011023:               /* load, instruction and data caches */
++    case 0xc0011029 ... 0xc001102d:               /* decode and combined unit */
++        return true;
++    default:
++        return false;
++    }
++}
++
++/* KVM's clock */
++
++struct desktop_kvm_time {
++    uint32_t version;
++    uint32_t reserved;
++    uint64_t tsc_timestamp;
++    uint64_t system_time;
++    uint32_t tsc_to_system_mul;
++    int8_t tsc_shift;
++    uint8_t flags;
++    uint8_t reserved_end[2];
++};
++
++struct desktop_kvm_wall_clock {
++    uint32_t version;
++    uint32_t seconds;
++    uint32_t nanoseconds;
++};
++
++/* The guest's time in nanoseconds is its time stamp counter << *shift, * the multiplier, >> 32. */
++static uint32_t desktop_tsc_scale(int8_t *shift)
++{
++    uint64_t numerator = NANOSECONDS_PER_SECOND, denominator = desktop_tsc_khz * 1000ull;
++
++    *shift = 0;
++    while (numerator >= denominator) {
++        denominator <<= 1;
++        ++*shift;
++    }
++    while (numerator << 1 < denominator) {
++        numerator <<= 1;
++        --*shift;
++    }
++    return ((unsigned __int128)numerator << 32) / denominator;
++}
++
++/*
++ * Tells a processor how to turn its time stamp counter into the time since the guest's was zero.
++ * It holds for as long as the guest runs, and is the same for each processor.
++ */
++static void desktop_write_time(CPUState *cpu, uint64_t address)
++{
++    struct desktop_kvm_time time = { .version = 2, .flags = 1 /* the same on every processor */ };
++
++    time.tsc_to_system_mul = desktop_tsc_scale(&time.tsc_shift);
++    physical_memory_write(address, &time, sizeof(time));
++}
++
++/* The time of day when the guest's time stamp counter was zero. */
++static void desktop_write_wall_clock(CPUState *cpu, uint64_t address)
++{
++    int8_t shift;
++    uint32_t scale = desktop_tsc_scale(&shift);
++    uint64_t tsc = cpu_get_host_ticks() - cpu->accel->tsc_zero;
++    uint64_t since = (unsigned __int128)(shift < 0 ? tsc >> -shift : tsc << shift) * scale >> 32;
++    uint64_t zero = qemu_clock_get_ns(QEMU_CLOCK_HOST) - since;
++    struct desktop_kvm_wall_clock clock = {
++        .version = 2,
++        .seconds = zero / NANOSECONDS_PER_SECOND,
++        .nanoseconds = zero % NANOSECONDS_PER_SECOND,
++    };
++
++    physical_memory_write(address, &clock, sizeof(clock));
++}
++
++static void desktop_handle_msr(CPUState *cpu, bool write)
++{
++    X86CPU *x86_cpu = X86_CPU(cpu);
++    CPUX86State *env = &x86_cpu->env;
++    uint32_t msr = env->regs[R_ECX];
++    uint64_t value = write ? (env->regs[R_EDX] << 32) | (uint32_t)env->regs[R_EAX] : 0;
++    uint64_t *kept = desktop_memory_type(env, msr);
++    bool known = true;
++
++    if (kept) {
++        if (write) {
++            *kept = value;
++        }
++        value = *kept;
++    } else if (msr == MSR_IA32_APICBASE) {
++        BQL_LOCK_GUARD();
++        if (write) {
++            known = !cpu_set_apic_base(x86_cpu->apic_state, value);
++        } else {
++            value = cpu_get_apic_base(x86_cpu->apic_state);
++        }
++    } else if (msr >= MSR_APIC_START && msr <= MSR_APIC_END) {
++        BQL_LOCK_GUARD();
++        known = !(write ? apic_msr_write(x86_cpu->apic_state, msr - MSR_APIC_START, value)
++                        : apic_msr_read(x86_cpu->apic_state, msr - MSR_APIC_START, &value));
++    } else if (msr == MSR_MTRRcap && !write) {
++        value = MSR_MTRRcap_VCNT | MSR_MTRRcap_FIXRANGE_SUPPORT | MSR_MTRRcap_WC_SUPPORTED;
++    } else if (msr == MSR_IA32_MISC_ENABLE) {
++        if (write) {
++            env->msr_ia32_misc_enable = value;
++        }
++        value = env->msr_ia32_misc_enable;
++    } else if (msr == MSR_KVM_SYSTEM_TIME_NEW && desktop_tsc_khz) {
++        if (write) {
++            env->system_time_msr = value;
++            if (value & 1) {
++                desktop_write_time(cpu, value & ~1ull);
++            }
++        }
++        value = env->system_time_msr;
++    } else if (msr == MSR_KVM_WALL_CLOCK_NEW && desktop_tsc_khz) {
++        if (write) {
++            env->wall_clock_msr = value;
++            desktop_write_wall_clock(cpu, value);
++        }
++        value = env->wall_clock_msr;
++    } else {
++        known = desktop_ignored_msr(msr);
++        if (!known) {
++            qemu_log_mask(LOG_UNIMP, "desktop: the guest %s model-specific register %#x at %#"
++                          PRIx64 "\n", write ? "wrote" : "read", msr, env->eip);
++        } else if (msr == MSR_IA32_FEATURE_CONTROL) {
++            value = 1;
++        } else if (msr == MSR_IA32_UCODE_REV) {
++            value = X86_CPU(cpu)->ucode_rev;
++        }
++    }
++
++    if (!known) {
++        desktop_raise(cpu, EXCP0D_GPF, 0);
++        return;
++    }
++    if (!write) {
++        env->regs[R_EAX] = (uint32_t)value;
++        env->regs[R_EDX] = value >> 32;
++    }
++    desktop_finish_instruction(cpu);
++}
++
++/* Whether the processor stays halted. */
++static bool desktop_handle_halt(CPUState *cpu)
++{
++    BQL_LOCK_GUARD();
++
++    if ((cpu_test_interrupt(cpu, CPU_INTERRUPT_HARD) && (cpu_env(cpu)->eflags & IF_MASK)) ||
++        cpu_test_interrupt(cpu, CPU_INTERRUPT_NMI)) {
++        return false;
++    }
++    cpu->exception_index = EXCP_HLT;
++    cpu->halted = true;
++    return true;
++}
++
++/* Running it */
++
++/* Chooses what the guest is given as it next runs, and what to come back for. */
++static void desktop_prepare(CPUState *cpu)
++{
++    X86CPU *x86_cpu = X86_CPU(cpu);
++    CPUX86State *env = &x86_cpu->env;
++    AccelCPUState *state = cpu->accel;
++    struct desktop_exit *exit = &state->exit;
++    bool event = exit->changes & DESKTOP_RAISE_EXCEPTION;
++    uint8_t tpr;
++    int waiting;
++
++    BQL_LOCK_GUARD();
++
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_INIT | CPU_INTERRUPT_SIPI | CPU_INTERRUPT_TPR)) {
++        qatomic_set(&cpu->exit_request, true);
++    }
++    /* There is no system management mode. */
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_SMI)) {
++        cpu_reset_interrupt(cpu, CPU_INTERRUPT_SMI);
++    }
++
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_NMI)) {
++        if (!event && (exit->accepts & DESKTOP_ACCEPTS_NMI)) {
++            cpu_reset_interrupt(cpu, CPU_INTERRUPT_NMI);
++            exit->changes |= DESKTOP_NMI;
++            event = true;
++        } else {
++            exit->changes |= DESKTOP_NMI_WINDOW;
++        }
++    }
++
++    if (!event && (exit->accepts & DESKTOP_ACCEPTS_INTERRUPT)) {
++        if (state->interrupt < 0 && cpu_test_interrupt(cpu, CPU_INTERRUPT_HARD)) {
++            cpu_reset_interrupt(cpu, CPU_INTERRUPT_HARD);
++            state->interrupt = cpu_get_pic_interrupt(env);
++        }
++        if (state->interrupt >= 0) {
++            exit->interrupt = state->interrupt;
++            exit->changes |= DESKTOP_INTERRUPT;
++        }
++    }
++
++    tpr = cpu_get_apic_tpr(x86_cpu->apic_state);
++    if (tpr != state->tpr) {
++        state->tpr = tpr;
++        exit->task_priority = tpr;
++        exit->changes |= DESKTOP_SET_TASK_PRIORITY;
++    }
++
++    /*
++     * Another interrupt that waits is delivered once the guest would take it. One that only the
++     * task priority holds back has not been asserted, and is once the guest lowers that.
++     */
++    waiting = apic_get_highest_priority_irr(x86_cpu->apic_state);
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_HARD) ||
++        (state->interrupt >= 0 && !(exit->changes & DESKTOP_INTERRUPT))) {
++        exit->changes |= DESKTOP_INTERRUPT_WINDOW;
++        exit->window_priority = 0;
++    } else if (waiting >= 0 && waiting >> 4 <= tpr) {
++        exit->changes |= DESKTOP_INTERRUPT_WINDOW;
++        exit->window_priority = waiting >> 4;
++    }
++}
++
++/* Runs the guest until it does something for QEMU. */
++static void desktop_run(CPUState *cpu)
++{
++    X86CPU *x86_cpu = X86_CPU(cpu);
++    CPUX86State *env = &x86_cpu->env;
++    AccelCPUState *state = cpu->accel;
++    struct desktop_exit *exit = &state->exit;
++    int error;
++
++    if (cpu->vcpu_dirty) {
++        desktop_put_all(cpu);
++    }
++    if (state->system_changed) {
++        desktop_put_system(cpu);
++        state->system_changed = false;
++    }
++    if (exit->changes & DESKTOP_SET_REGISTERS) {
++        desktop_put_general(env, &exit->registers);
++    }
++
++    error = desktop_vcpu_run(state->vcpu, exit);
++    if (error == DESKTOP_ERROR_INVALID && (exit->changes & (DESKTOP_INTERRUPT | DESKTOP_NMI))) {
++        /* The guest would not take it, whatever was known of it: it is given once it would. */
++        if (exit->changes & DESKTOP_NMI) {
++            cpu_set_interrupt(cpu, CPU_INTERRUPT_NMI);
++        }
++        exit->changes &= ~(DESKTOP_INTERRUPT | DESKTOP_NMI);
++        exit->accepts = 0;
++        exit->reason = DESKTOP_EXIT_WINDOW;
++        return;
++    }
++    desktop_check(error, "run a processor");
++    if (state->interrupt >= 0 && exit->reason != DESKTOP_EXIT_INVALID_STATE) {
++        state->interrupt = -1;
++    }
++
++    state->system_read = false;
++    desktop_get_general(env, &exit->registers);
++    if (exit->task_priority != state->tpr) {
++        BQL_LOCK_GUARD();
++        state->tpr = exit->task_priority;
++        cpu_set_apic_tpr(x86_cpu->apic_state, state->tpr);
++    }
++}
++
++/* Runs a processor until the main loop or a halt wants it. Called and returns with the lock. */
++static void desktop_vcpu_loop(CPUState *cpu)
++{
++    X86CPU *x86_cpu = X86_CPU(cpu);
++    CPUX86State *env = &x86_cpu->env;
++    AccelCPUState *state = cpu->accel;
++    struct desktop_exit *exit = &state->exit;
++    bool stop = false;
++
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_INIT)) {
++        desktop_do_synchronize_state(cpu, RUN_ON_CPU_NULL);
++        do_cpu_init(x86_cpu);
++        desktop_do_synchronize_reset(cpu, RUN_ON_CPU_NULL);
++    }
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_POLL)) {
++        cpu_reset_interrupt(cpu, CPU_INTERRUPT_POLL);
++        apic_poll_irq(x86_cpu->apic_state);
++    }
++    if ((cpu_test_interrupt(cpu, CPU_INTERRUPT_HARD) && (env->eflags & IF_MASK)) ||
++        cpu_test_interrupt(cpu, CPU_INTERRUPT_NMI)) {
++        cpu->halted = false;
++    }
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_SIPI)) {
++        cpu_reset_interrupt(cpu, CPU_INTERRUPT_SIPI);
++        desktop_do_synchronize_state(cpu, RUN_ON_CPU_NULL);
++        do_cpu_sipi(x86_cpu);
++    }
++    if (cpu_test_interrupt(cpu, CPU_INTERRUPT_TPR)) {
++        cpu_reset_interrupt(cpu, CPU_INTERRUPT_TPR);
++        desktop_do_synchronize_state(cpu, RUN_ON_CPU_NULL);
++        apic_handle_tpr_access_report(x86_cpu->apic_state, env->eip, env->tpr_access_type);
++    }
++    if (cpu->halted) {
++        cpu->exception_index = EXCP_HLT;
++        return;
++    }
++
++    bql_unlock();
++    cpu_exec_start(cpu);
++
++    while (!stop) {
++        desktop_prepare(cpu);
++        /* Pairs with the release in cpu_exit. A kick after this ends the run that follows. */
++        if (qatomic_load_acquire(&cpu->exit_request)) {
++            exit->changes &= ~(DESKTOP_INTERRUPT_WINDOW | DESKTOP_NMI_WINDOW);
++            if (exit->changes & (DESKTOP_INTERRUPT | DESKTOP_NMI | DESKTOP_RAISE_EXCEPTION)) {
++                /* What the guest was to be given goes in first. */
++                desktop_vcpu_kick(state->vcpu);
++            } else {
++                cpu->exception_index = EXCP_INTERRUPT;
++                break;
++            }
++        }
++
++        desktop_run(cpu);
++        switch (exit->reason) {
++        case DESKTOP_EXIT_KICKED:
++            cpu->exception_index = EXCP_INTERRUPT;
++            stop = true;
++            break;
++        case DESKTOP_EXIT_WINDOW:
++            break;
++        case DESKTOP_EXIT_MEMORY:
++            if (!desktop_handle_memory(cpu)) {
++                bql_lock();
++                qemu_system_guest_panicked(cpu_get_crash_info(cpu));
++                bql_unlock();
++                cpu->exception_index = EXCP_INTERRUPT;
++                stop = true;
++            }
++            break;
++        case DESKTOP_EXIT_PORT:
++            desktop_handle_port(cpu);
++            break;
++        case DESKTOP_EXIT_CPUID:
++            desktop_handle_cpuid(cpu);
++            break;
++        case DESKTOP_EXIT_RDMSR:
++        case DESKTOP_EXIT_WRMSR:
++            desktop_handle_msr(cpu, exit->reason == DESKTOP_EXIT_WRMSR);
++            break;
++        case DESKTOP_EXIT_HALTED:
++            stop = desktop_handle_halt(cpu);
++            break;
++        case DESKTOP_EXIT_INVALID_STATE:
++            error_report("desktop: the processor refused the guest's registers");
++            /* fall through */
++        case DESKTOP_EXIT_SHUTDOWN:
++            qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
++            cpu->exception_index = EXCP_INTERRUPT;
++            stop = true;
++            break;
++        default:
++            error_report("desktop: the guest stopped for reason %u, which is not known",
++                         exit->reason);
++            abort();
++        }
++    }
++
++    cpu_exec_end(cpu);
++    bql_lock();
++}
++
++int desktop_vcpu_exec(CPUState *cpu)
++{
++    int reason;
++
++    while (cpu->exception_index < EXCP_INTERRUPT) {
++        desktop_vcpu_loop(cpu);
++    }
++    reason = cpu->exception_index;
++    cpu->exception_index = -1;
++    return reason;
++}
++
++int desktop_vcpu_init(CPUState *cpu)
++{
++    AccelCPUState *state = g_new0(AccelCPUState, 1);
++    int error = desktop_vcpu_create(cpu->cpu_index, &state->vcpu);
++
++    if (error) {
++        error_report("desktop: could not create processor %d: error %d", cpu->cpu_index, error);
++        g_free(state);
++        return -1;
++    }
++    state->tsc_zero = desktop_tsc_zero;
++    cpu_env(cpu)->emu_mmio_buf = g_malloc(4096);
++    cpu_env(cpu)->tsc_khz = desktop_tsc_khz;
++    state->interrupt = -1;
++    state->system_read = true;
++    cpu->accel = state;
++    cpu->vcpu_dirty = true;
++    return 0;
++}
++
++void desktop_vcpu_finish(CPUState *cpu)
++{
++    desktop_vcpu_destroy(cpu->accel->vcpu);
++    g_clear_pointer(&cpu_env(cpu)->emu_mmio_buf, g_free);
++    g_clear_pointer(&cpu->accel, g_free);
++}
++
++/* Has a processor's thread leave the guest, or not enter it. */
++void desktop_vcpu_stop(CPUState *cpu)
++{
++    if (cpu->accel) {
++        desktop_vcpu_kick(cpu->accel->vcpu);
++    }
++}
++
++/* The instruction emulator's view of a processor, whose registers are all in CPUX86State */
++
++static void desktop_read_segment(CPUState *cpu, struct x86_segment_descriptor *descriptor,
++                                 enum X86Seg which)
++{
++    CPUX86State *env = cpu_env(cpu);
++    const SegmentCache *cache = which == R_LDTR ? &env->ldt
++                                : which == R_TR ? &env->tr
++                                                : &env->segs[which];
++    uint32_t limit = cache->limit;
++    bool pages = limit > 0xfffff;
++
++    memset(descriptor, 0, sizeof(*descriptor));
++    x86_set_segment_base(descriptor, cache->base);
++    x86_set_segment_limit(descriptor, pages ? limit >> 12 : limit);
++    descriptor->g = pages;
++    descriptor->type = cache->flags >> DESC_TYPE_SHIFT & 0xf;
++    descriptor->s = !!(cache->flags & DESC_S_MASK);
++    descriptor->dpl = cache->flags >> DESC_DPL_SHIFT & 3;
++    descriptor->p = !!(cache->flags & DESC_P_MASK);
++    descriptor->avl = !!(cache->flags & DESC_AVL_MASK);
++    descriptor->l = !!(cache->flags & DESC_L_MASK);
++    descriptor->db = !!(cache->flags & DESC_B_MASK);
++}
++
++static bool desktop_is_user_mode(CPUState *cpu)
++{
++    CPUX86State *env = cpu_env(cpu);
++
++    return (env->segs[R_SS].flags >> DESC_DPL_SHIFT & 3) == 3;
++}
++
++static const struct x86_emul_ops desktop_emul_ops = {
++    .read_segment_descriptor = desktop_read_segment,
++    .handle_io = desktop_handle_io,
++    .is_user_mode = desktop_is_user_mode,
++};
++
++/* The accelerator */
++
++static int desktop_accel_init(AccelState *as, MachineState *ms)
++{
++    static Error *blocker;
++    char why[128];
++
++    if (!desktop_guest_create(why, sizeof(why))) {
++        error_report("desktop: could not create a virtual machine: %s", why);
++        return -ENODEV;
++    }
++    error_setg(&blocker, "The desktop accelerator cannot save or move a machine");
++    if (migrate_add_blocker(&blocker, &error_fatal) < 0) {
++        return -EINVAL;
++    }
++
++    desktop_tsc_zero = cpu_get_host_ticks();
++    desktop_tsc_khz = desktop_tsc_rate();
++    init_decoder();
++    init_emu(&desktop_emul_ops);
++    desktop_memory_init();
++    return 0;
++}
++
++static void desktop_accel_class_init(ObjectClass *oc, const void *data)
++{
++    AccelClass *ac = ACCEL_CLASS(oc);
++
++    ac->name = "DesktopOS";
++    ac->init_machine = desktop_accel_init;
++    ac->allowed = &desktop_allowed;
++}
++
++static const TypeInfo desktop_accel_type = {
++    .name = ACCEL_CLASS_NAME("desktop"),
++    .parent = TYPE_ACCEL,
++    .class_init = desktop_accel_class_init,
++};
++
++static void desktop_accel_register(void)
++{
++    type_register_static(&desktop_accel_type);
++}
++type_init(desktop_accel_register);
+diff --git a/target/i386/desktop/desktop-cpu.c b/target/i386/desktop/desktop-cpu.c
+new file mode 100644
+index 0000000000..001a16df27
+--- /dev/null
++++ b/target/i386/desktop/desktop-cpu.c
+@@ -0,0 +1,176 @@
++/*
++ * DesktopOS accelerator: the processors a guest may have
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "cpu.h"
++#include "host-cpu.h"
++#include "accel/accel-cpu-target.h"
++#include "system/desktop.h"
++
++/*
++ * What a guest may be told the computer's processor has: what the kernel keeps for each processor
++ * and nothing a guest would need it to switch or answer for. Machine checks, monitor and mwait,
++ * performance counters, virtualization, protection keys, AVX-512 and the speculation controls are
++ * left out.
++ */
++#define LEAF1_ECX                                                                                 \
++    (CPUID_EXT_SSE3 | CPUID_EXT_PCLMULQDQ | CPUID_EXT_SSSE3 | CPUID_EXT_FMA | CPUID_EXT_CX16 |    \
++     CPUID_EXT_PCID | CPUID_EXT_SSE41 | CPUID_EXT_SSE42 | CPUID_EXT_MOVBE | CPUID_EXT_POPCNT |    \
++     CPUID_EXT_AES | CPUID_EXT_XSAVE | CPUID_EXT_AVX | CPUID_EXT_F16C | CPUID_EXT_RDRAND)
++#define LEAF1_EDX                                                                                 \
++    (CPUID_FP87 | CPUID_VME | CPUID_DE | CPUID_PSE | CPUID_TSC | CPUID_MSR | CPUID_PAE |          \
++     CPUID_CX8 | CPUID_APIC | CPUID_SEP | CPUID_MTRR | CPUID_PGE | CPUID_CMOV | CPUID_PAT |       \
++     CPUID_PSE36 | CPUID_CLFLUSH | CPUID_MMX | CPUID_FXSR | CPUID_SSE | CPUID_SSE2)
++#define LEAF7_EBX                                                                                 \
++    (CPUID_7_0_EBX_FSGSBASE | CPUID_7_0_EBX_BMI1 | CPUID_7_0_EBX_AVX2 | CPUID_7_0_EBX_SMEP |      \
++     CPUID_7_0_EBX_BMI2 | CPUID_7_0_EBX_ERMS | CPUID_7_0_EBX_INVPCID | CPUID_7_0_EBX_RDSEED |     \
++     CPUID_7_0_EBX_ADX | CPUID_7_0_EBX_SMAP | CPUID_7_0_EBX_CLFLUSHOPT | CPUID_7_0_EBX_CLWB |     \
++     CPUID_7_0_EBX_SHA_NI)
++#define LEAF7_ECX                                                                                 \
++    (CPUID_7_0_ECX_GFNI | CPUID_7_0_ECX_VAES | CPUID_7_0_ECX_VPCLMULQDQ | CPUID_7_0_ECX_RDPID)
++#define LEAF7_EDX CPUID_7_0_EDX_FSRM
++/* SHA512, SM3, SM4, AVX-VNNI, the fast short string instructions and AVX-IFMA. */
++#define LEAF7_1_EAX                                                                               \
++    ((1u << 0) | (1u << 1) | (1u << 2) | (1u << 4) | (1u << 10) | (1u << 11) | (1u << 12) |       \
++     (1u << 23))
++/* AVX-VNNI-INT8, AVX-NE-CONVERT and AVX-VNNI-INT16. */
++#define LEAF7_1_EDX ((1u << 4) | (1u << 5) | (1u << 10))
++#define EXTENDED1_ECX                                                                             \
++    (CPUID_EXT3_LAHF_LM | CPUID_EXT3_ABM | CPUID_EXT3_SSE4A | CPUID_EXT3_MISALIGNSSE |            \
++     CPUID_EXT3_3DNOWPREFETCH | CPUID_EXT3_XOP | CPUID_EXT3_FMA4 | CPUID_EXT3_TBM)
++#define EXTENDED1_EDX                                                                             \
++    ((LEAF1_EDX & CPUID_EXT2_AMD_ALIASES) | CPUID_EXT2_SYSCALL | CPUID_EXT2_NX |                  \
++     CPUID_EXT2_MMXEXT | CPUID_EXT2_PDPE1GB | CPUID_EXT2_RDTSCP | CPUID_EXT2_LM)
++
++/* The extended state the kernel keeps: x87, SSE and AVX. */
++#define DESKTOP_XSTATE (XSTATE_FP_MASK | XSTATE_SSE_MASK | XSTATE_YMM_MASK)
++
++uint32_t desktop_get_supported_cpuid(uint32_t leaf, uint32_t subleaf, int reg)
++{
++    uint32_t value[8] = { 0 };
++
++    host_cpuid(leaf, subleaf, &value[R_EAX], &value[R_EBX], &value[R_ECX], &value[R_EDX]);
++    switch (leaf) {
++    case 0:
++        value[R_EAX] = MIN(value[R_EAX], 0xd);
++        break;
++    case 1:
++        /* QEMU's own interrupt controller has x2APIC mode, and no deadline timer. */
++        value[R_ECX] = (value[R_ECX] & LEAF1_ECX) | CPUID_EXT_X2APIC | CPUID_EXT_HYPERVISOR;
++        /* QEMU tells a guest of several processors in a package so. */
++        value[R_EDX] = (value[R_EDX] & LEAF1_EDX) | CPUID_APIC | CPUID_MTRR | CPUID_HT;
++        break;
++    case 6:
++        value[R_EAX] = CPUID_6_EAX_ARAT;
++        value[R_EBX] = value[R_ECX] = value[R_EDX] = 0;
++        break;
++    case 7:
++        if (subleaf == 0) {
++            value[R_EAX] = MIN(value[R_EAX], 1);
++            value[R_EBX] &= LEAF7_EBX;
++            value[R_ECX] &= LEAF7_ECX;
++            value[R_EDX] &= LEAF7_EDX;
++        } else if (subleaf == 1) {
++            value[R_EAX] &= LEAF7_1_EAX;
++            value[R_EDX] &= LEAF7_1_EDX;
++            value[R_EBX] = value[R_ECX] = 0;
++        } else {
++            return 0;
++        }
++        break;
++    case 0xd:
++        if (subleaf == 0) {
++            value[R_EAX] &= DESKTOP_XSTATE;
++            value[R_EDX] = 0;
++        } else if (subleaf == 1) {
++            value[R_EAX] &= CPUID_XSAVE_XSAVEOPT | CPUID_XSAVE_XSAVEC | CPUID_XSAVE_XGETBV1;
++            value[R_EBX] = value[R_ECX] = value[R_EDX] = 0;
++        } else if (!(DESKTOP_XSTATE >> subleaf & 1)) {
++            return 0;
++        }
++        break;
++    case 0x80000000:
++        value[R_EAX] = MIN(value[R_EAX], 0x80000008);
++        break;
++    case 0x80000001:
++        value[R_ECX] &= EXTENDED1_ECX;
++        value[R_EDX] &= EXTENDED1_EDX;
++        break;
++    case 0x80000007:
++        value[R_EAX] = value[R_EBX] = value[R_ECX] = 0;
++        value[R_EDX] &= CPUID_APM_INVTSC;
++        break;
++    case 0x80000008:
++        value[R_EBX] &= CPUID_8000_0008_EBX_CLZERO | CPUID_8000_0008_EBX_XSAVEERPTR;
++        value[R_ECX] = value[R_EDX] = 0;
++        break;
++    default:
++        return 0;
++    }
++    return value[reg];
++}
++
++/* Where each state is in the area xsave writes, which the guest is told. */
++static void desktop_xsave_init(void)
++{
++    static bool done;
++
++    if (done) {
++        return;
++    }
++    done = true;
++    x86_ext_save_areas[XSTATE_FP_BIT].offset = 0;
++    x86_ext_save_areas[XSTATE_SSE_BIT].offset = 0;
++    x86_ext_save_areas[XSTATE_YMM_BIT].offset =
++        desktop_get_supported_cpuid(0xd, XSTATE_YMM_BIT, R_EBX);
++}
++
++/* What differs here from what QEMU's own models have by default. */
++static PropValue desktop_default_props[] = {
++    { "mca", "off" },
++    { "mce", "off" },
++    { "monitor", "off" },
++    { "svm", "off" },
++    { "x2apic", "on" },
++    { NULL, NULL },
++};
++
++static void desktop_cpu_instance_init(CPUState *cs)
++{
++    X86CPU *cpu = X86_CPU(cs);
++    X86CPUClass *xcc = X86_CPU_GET_CLASS(cpu);
++
++    host_cpu_instance_init(cpu);
++    if (xcc->model) {
++        x86_cpu_apply_props(cpu, desktop_default_props);
++    }
++    if (xcc->max_features) {
++        cpu->env.cpuid_min_level = desktop_get_supported_cpuid(0, 0, R_EAX);
++        cpu->env.cpuid_min_xlevel = desktop_get_supported_cpuid(0x80000000, 0, R_EAX);
++    }
++    desktop_xsave_init();
++}
++
++static void desktop_cpu_accel_class_init(ObjectClass *oc, const void *data)
++{
++    AccelCPUClass *acc = ACCEL_CPU_CLASS(oc);
++
++    acc->cpu_target_realize = host_cpu_realizefn;
++    acc->cpu_instance_init = desktop_cpu_instance_init;
++}
++
++static const TypeInfo desktop_cpu_accel_type = {
++    .name = ACCEL_CPU_NAME("desktop"),
++    .parent = TYPE_ACCEL_CPU,
++    .class_init = desktop_cpu_accel_class_init,
++    .abstract = true,
++};
++
++static void desktop_cpu_accel_register(void)
++{
++    type_register_static(&desktop_cpu_accel_type);
++}
++type_init(desktop_cpu_accel_register);
+diff --git a/target/i386/desktop/desktop-i386.h b/target/i386/desktop/desktop-i386.h
+new file mode 100644
+index 0000000000..2a150ed99b
+--- /dev/null
++++ b/target/i386/desktop/desktop-i386.h
+@@ -0,0 +1,34 @@
++/*
++ * DesktopOS accelerator: what its files share
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#ifndef TARGET_I386_DESKTOP_I386_H
++#define TARGET_I386_DESKTOP_I386_H
++
++#include "accel/accel-ops.h"
++#include <desktop_guest.h>
++
++/* What an access to guest memory that did not reach it comes to. */
++typedef enum DesktopFault {
++    /* The memory is there now, for the access to be made again. */
++    DESKTOP_FAULT_RETRY,
++    /* It is a device's, or is not to be written: the access is for QEMU to make. */
++    DESKTOP_FAULT_EMULATE,
++} DesktopFault;
++
++void desktop_memory_init(void);
++DesktopFault desktop_memory_fault(hwaddr address, bool write);
++
++int desktop_vcpu_init(CPUState *cpu);
++int desktop_vcpu_exec(CPUState *cpu);
++void desktop_vcpu_finish(CPUState *cpu);
++void desktop_vcpu_stop(CPUState *cpu);
++
++void desktop_cpu_synchronize_state(CPUState *cpu);
++void desktop_cpu_synchronize_post_reset(CPUState *cpu);
++void desktop_cpu_synchronize_post_init(CPUState *cpu);
++void desktop_cpu_synchronize_pre_loadvm(CPUState *cpu);
++
++#endif
+diff --git a/target/i386/desktop/desktop-memory.c b/target/i386/desktop/desktop-memory.c
+new file mode 100644
+index 0000000000..aff0810d12
+--- /dev/null
++++ b/target/i386/desktop/desktop-memory.c
+@@ -0,0 +1,208 @@
++/*
++ * DesktopOS accelerator: the guest's memory
++ *
++ * The guest's physical address space is a reservation that QEMU's memory is mapped into. While the
++ * display follows what a guest draws, the memory drawn to cannot be written: the first write to a
++ * part of it comes here, which notes the part as drawn to and lets the rest go through until the
++ * display has looked.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "cpu.h"
++#include "qemu/error-report.h"
++#include "qemu/lockable.h"
++#include "qemu/thread.h"
++#include "qemu/units.h"
++#include "system/address-spaces.h"
++#include "system/memory.h"
++#include "system/ramblock.h"
++#include "desktop-i386.h"
++
++/* How much one write to followed memory lets through: a few rows of a display. */
++#define DESKTOP_FOLLOWED_CHUNK (64 * KiB)
++
++typedef struct DesktopSlot {
++    hwaddr start;
++    hwaddr size;
++    MemoryRegion *mr;
++    hwaddr offset;
++    bool writable;
++    bool followed;
++} DesktopSlot;
++
++/* Every mapping, in no order. Processors look here while the main loop changes it. */
++static GArray *slots;
++static QemuMutex slots_lock;
++
++static DesktopSlot *desktop_slot(hwaddr address)
++{
++    for (guint i = 0; i < slots->len; i++) {
++        DesktopSlot *slot = &g_array_index(slots, DesktopSlot, i);
++
++        if (address >= slot->start && address - slot->start < slot->size) {
++            return slot;
++        }
++    }
++    return NULL;
++}
++
++static void desktop_protect(hwaddr start, hwaddr size, bool writable)
++{
++    int error = desktop_guest_protect(start, size, writable);
++
++    if (error) {
++        error_report("desktop: could not protect %#" HWADDR_PRIx " bytes at %#" HWADDR_PRIx
++                     ": error %d", size, start, error);
++        abort();
++    }
++}
++
++DesktopFault desktop_memory_fault(hwaddr address, bool write)
++{
++    QEMU_LOCK_GUARD(&slots_lock);
++    DesktopSlot *slot = desktop_slot(address);
++
++    if (!slot || (write && !slot->writable)) {
++        return DESKTOP_FAULT_EMULATE;
++    }
++
++    /*
++     * Writable first, then noted: a display that looks in between protects the part again after
++     * it clears the note, so a write is either seen by it or comes here.
++     */
++    if (write && slot->followed) {
++        hwaddr start = QEMU_ALIGN_DOWN(address, DESKTOP_FOLLOWED_CHUNK);
++        hwaddr end = MIN(start + DESKTOP_FOLLOWED_CHUNK, slot->start + slot->size);
++
++        start = MAX(start, slot->start);
++        desktop_protect(start, end - start, true);
++        memory_region_set_dirty(slot->mr, slot->offset + (start - slot->start), end - start);
++    }
++    return DESKTOP_FAULT_RETRY;
++}
++
++/* Whether a section is memory the guest reaches by itself, and where: whole pages of it. */
++static bool desktop_section(MemoryRegionSection *section, DesktopSlot *slot)
++{
++    MemoryRegion *mr = section->mr;
++    hwaddr start = section->offset_within_address_space;
++    hwaddr end = start + int128_get64(section->size);
++    hwaddr first = ROUND_UP(start, qemu_real_host_page_size());
++    hwaddr last = QEMU_ALIGN_DOWN(end, qemu_real_host_page_size());
++
++    if (!memory_region_is_ram(mr) && !memory_region_is_romd(mr)) {
++        return false;
++    }
++    if (first >= last || (first - start + section->offset_within_region) & ~TARGET_PAGE_MASK) {
++        return false;
++    }
++
++    *slot = (DesktopSlot) {
++        .start = first,
++        .size = last - first,
++        .mr = mr,
++        .offset = section->offset_within_region + (first - start),
++        .writable = !mr->readonly && !mr->rom_device,
++    };
++    return true;
++}
++
++static void desktop_region_add(MemoryListener *listener, MemoryRegionSection *section)
++{
++    DesktopSlot slot;
++    int error;
++
++    memory_region_ref(section->mr);
++    if (!desktop_section(section, &slot)) {
++        return;
++    }
++
++    error = desktop_guest_map(slot.start, memory_region_get_ram_ptr(slot.mr) + slot.offset,
++                              slot.size, slot.writable);
++    if (error) {
++        error_report("desktop: could not map %s, %#" HWADDR_PRIx " bytes at %#" HWADDR_PRIx
++                     ": error %d", memory_region_name(slot.mr), slot.size, slot.start, error);
++        abort();
++    }
++    QEMU_LOCK_GUARD(&slots_lock);
++    g_array_append_val(slots, slot);
++}
++
++static void desktop_region_del(MemoryListener *listener, MemoryRegionSection *section)
++{
++    DesktopSlot found;
++
++    if (desktop_section(section, &found)) {
++        QEMU_LOCK_GUARD(&slots_lock);
++        DesktopSlot *slot = desktop_slot(found.start);
++
++        if (slot) {
++            desktop_guest_unmap(slot->start, slot->size);
++            g_array_remove_index_fast(slots, slot - &g_array_index(slots, DesktopSlot, 0));
++        }
++    }
++    memory_region_unref(section->mr);
++}
++
++/*
++ * Starts or stops following what is written to the slot a section is in, over all that a display's
++ * look at the section clears: it takes the notes of whole blocks of 64 pages, however little of
++ * one the section covers.
++ */
++static void desktop_follow(MemoryRegionSection *section, bool follow)
++{
++    const hwaddr block = (hwaddr)BITS_PER_LONG << TARGET_PAGE_BITS;
++    hwaddr start = section->offset_within_region;
++    hwaddr end = start + int128_get64(section->size);
++
++    QEMU_LOCK_GUARD(&slots_lock);
++    DesktopSlot *slot = desktop_slot(section->offset_within_address_space);
++
++    if (!slot || !slot->writable) {
++        return;
++    }
++    start = MAX(QEMU_ALIGN_DOWN(start, block), slot->offset);
++    end = MIN(ROUND_UP(end, block), slot->offset + slot->size);
++    slot->followed = follow;
++    desktop_protect(slot->start + (start - slot->offset), end - start, !follow);
++}
++
++static void desktop_log_start(MemoryListener *listener, MemoryRegionSection *section, int old,
++                              int new)
++{
++    if (!old) {
++        desktop_follow(section, true);
++    }
++}
++
++static void desktop_log_stop(MemoryListener *listener, MemoryRegionSection *section, int old,
++                             int new)
++{
++    if (!new) {
++        desktop_follow(section, false);
++    }
++}
++
++static void desktop_log_clear(MemoryListener *listener, MemoryRegionSection *section)
++{
++    desktop_follow(section, true);
++}
++
++static MemoryListener desktop_memory_listener = {
++    .name = "desktop",
++    .priority = MEMORY_LISTENER_PRIORITY_ACCEL,
++    .region_add = desktop_region_add,
++    .region_del = desktop_region_del,
++    .log_start = desktop_log_start,
++    .log_stop = desktop_log_stop,
++    .log_clear = desktop_log_clear,
++};
++
++void desktop_memory_init(void)
++{
++    qemu_mutex_init(&slots_lock);
++    slots = g_array_new(false, false, sizeof(DesktopSlot));
++    memory_listener_register(&desktop_memory_listener, &address_space_memory);
++}
+diff --git a/target/i386/desktop/meson.build b/target/i386/desktop/meson.build
+new file mode 100644
+index 0000000000..c5fd032998
+--- /dev/null
++++ b/target/i386/desktop/meson.build
+@@ -0,0 +1,9 @@
++i386_system_ss.add(when: 'CONFIG_DESKTOP', if_true: [
++  files(
++    'desktop-accel-ops.c',
++    'desktop-all.c',
++    'desktop-cpu.c',
++    'desktop-memory.c',
++  ),
++  desktop_guest,
++])
+diff --git a/target/i386/emulate/meson.build b/target/i386/emulate/meson.build
+index 1fa1a8e8ec..303ec40a4c 100644
+--- a/target/i386/emulate/meson.build
++++ b/target/i386/emulate/meson.build
+@@ -12,6 +12,8 @@ emulator_helper_files = files(
+ i386_system_ss.add(when: [hvf, 'CONFIG_HVF'], if_true: emulator_files)
+ i386_system_ss.add(when: 'CONFIG_MSHV', if_true: emulator_files)
+ i386_system_ss.add(when: 'CONFIG_WHPX', if_true: emulator_files)
++i386_system_ss.add(when: 'CONFIG_DESKTOP', if_true: emulator_files)
+ 
+ i386_system_ss.add(when: 'CONFIG_MSHV', if_true: emulator_helper_files)
+ i386_system_ss.add(when: 'CONFIG_WHPX', if_true: emulator_helper_files)
++i386_system_ss.add(when: 'CONFIG_DESKTOP', if_true: emulator_helper_files)
+diff --git a/target/i386/helper.c b/target/i386/helper.c
+index cb25018ecb..e147a50c90 100644
+--- a/target/i386/helper.c
++++ b/target/i386/helper.c
+@@ -585,7 +585,8 @@ void cpu_report_tpr_access(CPUX86State *env, TPRAccess access)
+     X86CPU *cpu = env_archcpu(env);
+     CPUState *cs = env_cpu(env);
+ 
+-    if (kvm_enabled() || whpx_enabled() || nvmm_enabled() || hvf_enabled()) {
++    if (kvm_enabled() || whpx_enabled() || nvmm_enabled() || hvf_enabled() ||
++        desktop_enabled()) {
+         env->tpr_access_type = access;
+ 
+         cpu_interrupt(cs, CPU_INTERRUPT_TPR);
+diff --git a/target/i386/meson.build b/target/i386/meson.build
+index b4fbf8a537..d75138c67f 100644
+--- a/target/i386/meson.build
++++ b/target/i386/meson.build
+@@ -12,6 +12,7 @@ i386_ss.add(when: 'CONFIG_KVM', if_true: files('xsave_helper.c', 'host-cpu.c'))
+ i386_ss.add(when: 'CONFIG_HVF', if_true: files('xsave_helper.c', 'host-cpu.c'))
+ i386_ss.add(when: 'CONFIG_WHPX', if_true: files('xsave_helper.c', 'host-cpu.c'))
+ i386_ss.add(when: 'CONFIG_NVMM', if_true: files('host-cpu.c'))
++i386_ss.add(when: 'CONFIG_DESKTOP', if_true: files('host-cpu.c'))
+ i386_ss.add(when: 'CONFIG_MSHV', if_true: files('xsave_helper.c', 'host-cpu.c'))
+ 
+ i386_system_ss = ss.source_set()
+@@ -34,6 +35,7 @@ i386_user_ss = ss.source_set()
+ subdir('kvm')
+ subdir('whpx')
+ subdir('nvmm')
++subdir('desktop')
+ subdir('hvf')
+ subdir('tcg')
+ subdir('emulate')

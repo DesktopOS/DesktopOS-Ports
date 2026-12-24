@@ -1,0 +1,234 @@
+Subject: util: Add coroutines for DesktopOS
+
+Its C library has neither makecontext() nor signals that run on an alternate stack.
+---
+ meson.build                   |   2 +
+ meson_options.txt             |   2 +-
+ scripts/meson-buildoptions.sh |   2 +-
+ util/coroutine-desktop.c      | 178 ++++++++++++++++++++++++++++++++++
+ 4 files changed, 182 insertions(+), 2 deletions(-)
+ create mode 100644 util/coroutine-desktop.c
+
+diff --git a/meson.build b/meson.build
+index 8e53ce7b18..4781f23a12 100644
+--- a/meson.build
++++ b/meson.build
+@@ -507,6 +507,8 @@ if host_os == 'windows'
+   supported_backends += ['windows']
+ elif host_os == 'emscripten'
+   supported_backends += ['wasm']
++elif host_os == 'desktopos'
++  supported_backends += ['desktop']
+ else
+   if host_os != 'darwin' and cc.links(ucontext_probe)
+     supported_backends += ['ucontext']
+diff --git a/meson_options.txt b/meson_options.txt
+index ada233473e..3da0288dc9 100644
+--- a/meson_options.txt
++++ b/meson_options.txt
+@@ -34,7 +34,7 @@ option('fuzzing_engine', type : 'string', value : '',
+ option('trace_file', type: 'string', value: 'trace',
+        description: 'Trace file prefix for simple backend')
+ option('coroutine_backend', type: 'combo',
+-       choices: ['ucontext', 'sigaltstack', 'windows', 'wasm', 'auto'],
++       choices: ['ucontext', 'sigaltstack', 'windows', 'wasm', 'desktop', 'auto'],
+        value: 'auto', description: 'coroutine backend to use')
+ option('gdb', type: 'string',
+        description: 'Path to GDB')
+diff --git a/scripts/meson-buildoptions.sh b/scripts/meson-buildoptions.sh
+index 0f8b56bd7f..68af38ebd5 100644
+--- a/scripts/meson-buildoptions.sh
++++ b/scripts/meson-buildoptions.sh
+@@ -86,7 +86,7 @@ meson_options_help() {
+   printf "%s\n" '  --tls-priority=VALUE     Default TLS protocol/cipher priority string'
+   printf "%s\n" '                           [NORMAL]'
+   printf "%s\n" '  --with-coroutine=CHOICE  coroutine backend to use (choices:'
+-  printf "%s\n" '                           auto/sigaltstack/ucontext/wasm/windows)'
++  printf "%s\n" '                           auto/desktop/sigaltstack/ucontext/wasm/windows)'
+   printf "%s\n" '  --with-pkgversion=VALUE  use specified string as sub-version of the'
+   printf "%s\n" '                           package'
+   printf "%s\n" '  --with-suffix=VALUE      Suffix for QEMU data/modules/config directories'
+diff --git a/util/coroutine-desktop.c b/util/coroutine-desktop.c
+new file mode 100644
+index 0000000000..170f8dd622
+--- /dev/null
++++ b/util/coroutine-desktop.c
+@@ -0,0 +1,178 @@
++/*
++ * Coroutines for DesktopOS, whose C library has neither makecontext() nor signals that run on an
++ * alternate stack: a switch saves the registers a call preserves on the stack it leaves and takes
++ * the other stack's.
++ *
++ * SPDX-License-Identifier: GPL-2.0-or-later
++ */
++
++#include "qemu/osdep.h"
++#include "qemu/coroutine_int.h"
++#include "qemu/coroutine-tls.h"
++
++typedef struct {
++    Coroutine base;
++    void *stack;
++    size_t stack_size;
++
++    /* What desktop_switch_stack() saved, while the coroutine is not running. */
++    void *saved;
++    CoroutineAction action;
++} CoroutineDesktop;
++
++QEMU_DEFINE_STATIC_CO_TLS(Coroutine *, current);
++QEMU_DEFINE_STATIC_CO_TLS(CoroutineDesktop, leader);
++
++/* Saves this stack's registers on it and where they are in *saved, and returns on the stack `to`. */
++void desktop_switch_stack(void **saved, void *to);
++
++#if defined(__x86_64__)
++asm(".text\n"
++    ".hidden desktop_switch_stack\n"
++    ".globl desktop_switch_stack\n"
++    ".type desktop_switch_stack, @function\n"
++    "desktop_switch_stack:\n"
++    "    pushq %rbp\n"
++    "    pushq %rbx\n"
++    "    pushq %r12\n"
++    "    pushq %r13\n"
++    "    pushq %r14\n"
++    "    pushq %r15\n"
++    "    subq $8, %rsp\n"
++    "    stmxcsr (%rsp)\n"
++    "    fnstcw 4(%rsp)\n"
++    "    movq %rsp, (%rdi)\n"
++    "    movq %rsi, %rsp\n"
++    "    ldmxcsr (%rsp)\n"
++    "    fldcw 4(%rsp)\n"
++    "    addq $8, %rsp\n"
++    "    popq %r15\n"
++    "    popq %r14\n"
++    "    popq %r13\n"
++    "    popq %r12\n"
++    "    popq %rbx\n"
++    "    popq %rbp\n"
++    "    ret\n"
++    ".size desktop_switch_stack, . - desktop_switch_stack\n");
++
++/* A new stack, as a switch from it would have left it: the caller's address is zero, which ends a walk of it. */
++static void *new_stack(void *top, void (*start)(void))
++{
++    uint64_t *words = (uint64_t *)top - 9;
++
++    memset(words, 0, 9 * sizeof(*words));
++    words[0] = 0x1f80 | (0x037fULL << 32);
++    words[7] = (uintptr_t)start;
++    return words;
++}
++#elif defined(__aarch64__)
++asm(".text\n"
++    ".hidden desktop_switch_stack\n"
++    ".globl desktop_switch_stack\n"
++    ".type desktop_switch_stack, %function\n"
++    "desktop_switch_stack:\n"
++    "    sub sp, sp, #176\n"
++    "    stp x19, x20, [sp, #0]\n"
++    "    stp x21, x22, [sp, #16]\n"
++    "    stp x23, x24, [sp, #32]\n"
++    "    stp x25, x26, [sp, #48]\n"
++    "    stp x27, x28, [sp, #64]\n"
++    "    stp x29, x30, [sp, #80]\n"
++    "    stp d8, d9, [sp, #96]\n"
++    "    stp d10, d11, [sp, #112]\n"
++    "    stp d12, d13, [sp, #128]\n"
++    "    stp d14, d15, [sp, #144]\n"
++    "    mrs x9, fpcr\n"
++    "    str x9, [sp, #160]\n"
++    "    mov x9, sp\n"
++    "    str x9, [x0]\n"
++    "    mov sp, x1\n"
++    "    ldp x19, x20, [sp, #0]\n"
++    "    ldp x21, x22, [sp, #16]\n"
++    "    ldp x23, x24, [sp, #32]\n"
++    "    ldp x25, x26, [sp, #48]\n"
++    "    ldp x27, x28, [sp, #64]\n"
++    "    ldp x29, x30, [sp, #80]\n"
++    "    ldp d8, d9, [sp, #96]\n"
++    "    ldp d10, d11, [sp, #112]\n"
++    "    ldp d12, d13, [sp, #128]\n"
++    "    ldp d14, d15, [sp, #144]\n"
++    "    ldr x9, [sp, #160]\n"
++    "    msr fpcr, x9\n"
++    "    add sp, sp, #176\n"
++    "    ret\n"
++    ".size desktop_switch_stack, . - desktop_switch_stack\n");
++
++/* A new stack, as a switch from it would have left it: the caller's frame is zero, which ends a walk of it. */
++static void *new_stack(void *top, void (*start)(void))
++{
++    uint64_t *words = (uint64_t *)top - 22;
++
++    memset(words, 0, 22 * sizeof(*words));
++    words[11] = (uintptr_t)start;
++    return words;
++}
++#else
++#error "There is no stack switch for this processor"
++#endif
++
++static void coroutine_start(void)
++{
++    Coroutine *co = get_current();
++
++    while (true) {
++        co->entry(co->entry_arg);
++        qemu_coroutine_switch(co, co->caller, COROUTINE_TERMINATE);
++    }
++}
++
++Coroutine *qemu_coroutine_new(void)
++{
++    CoroutineDesktop *co = g_malloc0(sizeof(*co));
++    uintptr_t top;
++
++    co->stack_size = COROUTINE_STACK_SIZE;
++    co->stack = qemu_alloc_stack(&co->stack_size);
++    top = QEMU_ALIGN_DOWN((uintptr_t)co->stack + co->stack_size, 16);
++    co->saved = new_stack((void *)top, coroutine_start);
++    return &co->base;
++}
++
++void qemu_coroutine_delete(Coroutine *co_)
++{
++    CoroutineDesktop *co = DO_UPCAST(CoroutineDesktop, base, co_);
++
++    qemu_free_stack(co->stack, co->stack_size);
++    g_free(co);
++}
++
++/* Not inlined, since a coroutine may come back from the switch on another thread. */
++CoroutineAction __attribute__((noinline))
++qemu_coroutine_switch(Coroutine *from_, Coroutine *to_, CoroutineAction action)
++{
++    CoroutineDesktop *from = DO_UPCAST(CoroutineDesktop, base, from_);
++    CoroutineDesktop *to = DO_UPCAST(CoroutineDesktop, base, to_);
++
++    set_current(to_);
++    to->action = action;
++    desktop_switch_stack(&from->saved, to->saved);
++    return from->action;
++}
++
++Coroutine *qemu_coroutine_self(void)
++{
++    Coroutine *self = get_current();
++
++    if (!self) {
++        self = &get_ptr_leader()->base;
++        set_current(self);
++    }
++    return self;
++}
++
++bool qemu_in_coroutine(void)
++{
++    Coroutine *self = get_current();
++
++    return self && self->caller;
++}
