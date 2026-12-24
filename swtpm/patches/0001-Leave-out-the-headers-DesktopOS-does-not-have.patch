@@ -1,0 +1,36 @@
+Subject: Leave out the headers DesktopOS does not have
+
+features.h is Linux's C library's, and mount.h is wanted for the size of a block device.
+---
+ include/sys_dependencies.h            | 2 +-
+ src/swtpm/swtpm_nvstore_linear_file.c | 4 +++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/include/sys_dependencies.h b/include/sys_dependencies.h
+index 7871c08b2b..a4d3db366e 100644
+--- a/include/sys_dependencies.h
++++ b/include/sys_dependencies.h
+@@ -39,7 +39,7 @@
+ #define SWTPM_SYS_DEPENDENCIES_H
+ 
+ #if !defined __OpenBSD__ && !defined __FreeBSD__ && !defined __NetBSD__ \
+- && !defined __APPLE__ && !defined __DragonFly__
++ && !defined __APPLE__ && !defined __DragonFly__ && !defined __desktopos__
+  #define _GNU_SOURCE
+  #include <features.h>
+ #endif
+diff --git a/src/swtpm/swtpm_nvstore_linear_file.c b/src/swtpm/swtpm_nvstore_linear_file.c
+index cb03e03f10..e59f0838e4 100644
+--- a/src/swtpm/swtpm_nvstore_linear_file.c
++++ b/src/swtpm/swtpm_nvstore_linear_file.c
+@@ -7,7 +7,9 @@
+ #include <sys/stat.h>
+ #include <sys/mman.h>
+ #include <sys/ioctl.h>
+-#include <sys/mount.h>
++#ifndef __desktopos__
++# include <sys/mount.h>
++#endif
+ #include <fcntl.h>
+ 
+ #include <libtpms/tpm_types.h>

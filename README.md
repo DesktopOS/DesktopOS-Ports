@@ -30,6 +30,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [linux-windows](linux-windows/README.md) | `LinuxWindows` | [wlroots](https://gitlab.freedesktop.org/wlroots/wlroots), a release archive, and [Debian](https://www.debian.org)'s packages, for Linux |
 | [qemu](qemu/README.md) | `qemu` | [QEMU](https://www.qemu.org), a release archive |
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
+| [swtpm](swtpm/README.md) | `swtpm` | [swtpm](external/swtpm) |
 | [tailscale](tailscale/README.md) | `tailscale` | [Tailscale](external/tailscale) |
 | [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
