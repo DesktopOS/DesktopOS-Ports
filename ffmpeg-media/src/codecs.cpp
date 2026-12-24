@@ -91,21 +91,6 @@ constexpr Pcm kPcm[] = {
 // QuickTime's name for 8-bit signed PCM, which <media/streams.h> tells from unsigned by it.
 constexpr uint32_t kSigned8 = fourcc("twos");
 
-// <media/streams.h>'s matrices, ISO/IEC 23091-2's numbers, which FFmpeg's color spaces are too,
-// with BT.470 System B/G's taken as BT.601's, which it is.
-uint8_t matrixOf(AVColorSpace space) {
-  switch (space) {
-  case AVCOL_SPC_BT709:
-  case AVCOL_SPC_SMPTE170M:
-  case AVCOL_SPC_BT2020_NCL:
-    return static_cast<uint8_t>(space);
-  case AVCOL_SPC_BT470BG:
-    return 6;
-  default:
-    return 2;
-  }
-}
-
 std::vector<uint8_t> bytesOf(const AVCodecParameters &parameters) {
   if (!parameters.extradata || parameters.extradata_size <= 0) {
     return {};
@@ -162,6 +147,35 @@ Codec codecOf(const AVCodecParameters &parameters) {
   return Codec::kUnknown;
 }
 
+// FFmpeg numbers these as ISO/IEC 23091-2 does, as <media/streams.h> has them, with more of its own
+// past it. BT.470 System B/G's matrix is taken as BT.601's, which it is, and any the system has none
+// for as unsaid.
+Color colorOf(AVColorPrimaries primaries, AVColorTransferCharacteristic transfer,
+              AVColorSpace matrix, bool fullRange, const AVContentLightMetadata *light,
+              const AVMasteringDisplayMetadata *mastering) {
+  auto numbered = [](int value) {
+    return value > 0 && value < 256 ? static_cast<uint8_t>(value) : Color::kUnsaid;
+  };
+  Color color{numbered(primaries), numbered(transfer)};
+  switch (matrix) {
+  case AVCOL_SPC_BT709:
+  case AVCOL_SPC_SMPTE170M:
+  case AVCOL_SPC_BT2020_NCL:
+    color.matrix = static_cast<uint8_t>(matrix);
+    break;
+  case AVCOL_SPC_BT470BG:
+    color.matrix = 6;
+    break;
+  default:
+    break;
+  }
+  color.fullRange = fullRange;
+  color.peak = Color::peakOf(
+      light ? light->MaxCLL : 0,
+      mastering && mastering->has_luminance ? av_q2d(mastering->max_luminance) : 0);
+  return color;
+}
+
 void describe(const AVStream &stream, Track &track) {
   const auto &parameters = *stream.codecpar;
   track.video = parameters.codec_type == AVMEDIA_TYPE_VIDEO;
@@ -173,8 +187,17 @@ void describe(const AVStream &stream, Track &track) {
   if (track.video) {
     track.width = static_cast<uint32_t>(std::max(parameters.width, 0));
     track.height = static_cast<uint32_t>(std::max(parameters.height, 0));
-    track.matrix = matrixOf(parameters.color_space);
-    track.fullRange = parameters.color_range == AVCOL_RANGE_JPEG;
+    auto said = [&parameters](AVPacketSideDataType type) -> const void * {
+      const auto *found = av_packet_side_data_get(parameters.coded_side_data,
+                                                  parameters.nb_coded_side_data, type);
+      return found ? found->data : nullptr;
+    };
+    track.color = colorOf(
+        parameters.color_primaries, parameters.color_trc, parameters.color_space,
+        parameters.color_range == AVCOL_RANGE_JPEG,
+        static_cast<const AVContentLightMetadata *>(said(AV_PKT_DATA_CONTENT_LIGHT_LEVEL)),
+        static_cast<const AVMasteringDisplayMetadata *>(
+            said(AV_PKT_DATA_MASTERING_DISPLAY_METADATA)));
   } else {
     track.rate = static_cast<uint32_t>(std::max(parameters.sample_rate, 0));
     track.channels = static_cast<uint32_t>(std::max(parameters.ch_layout.nb_channels, 0));

@@ -57,18 +57,24 @@ bool openContext(Context &made, const Track &track, int threads) {
   return avcodec_open2(made.context, decoder, nullptr) >= 0;
 }
 
-// The system's matrix for a frame, as describe() names a stream's, or the track's.
-uint8_t matrixOf(const AVFrame &frame, uint8_t track) {
-  switch (frame.colorspace) {
-  case AVCOL_SPC_BT709:
-  case AVCOL_SPC_SMPTE170M:
-  case AVCOL_SPC_BT2020_NCL:
-    return static_cast<uint8_t>(frame.colorspace);
-  case AVCOL_SPC_BT470BG:
-    return 6;
-  default:
-    return track;
-  }
+// What a frame's samples are, or where it does not say, the track's.
+Color colorOfFrame(const AVFrame &frame, const Color &track) {
+  auto said = [&frame](AVFrameSideDataType type) -> const void * {
+    const auto *found = av_frame_get_side_data(&frame, type);
+    return found ? found->data : nullptr;
+  };
+  auto format = static_cast<AVPixelFormat>(frame.format);
+  auto fullRange = frame.color_range == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P ||
+                   format == AV_PIX_FMT_YUVJ422P || format == AV_PIX_FMT_YUVJ444P;
+  auto color =
+      colorOf(frame.color_primaries, frame.color_trc, frame.colorspace, fullRange,
+              static_cast<const AVContentLightMetadata *>(said(AV_FRAME_DATA_CONTENT_LIGHT_LEVEL)),
+              static_cast<const AVMasteringDisplayMetadata *>(
+                  said(AV_FRAME_DATA_MASTERING_DISPLAY_METADATA)))
+          .over(track);
+  // The decoder's own say of its range stands with any matrix.
+  color.fullRange = fullRange;
+  return color;
 }
 
 class FfVideo : public VideoDecoder {
@@ -141,9 +147,7 @@ private:
                                                                : 0;
     picture.width = static_cast<uint32_t>(frame.width);
     picture.height = static_cast<uint32_t>(frame.height);
-    picture.matrix = matrixOf(frame, track_.matrix);
-    picture.fullRange = frame.color_range == AVCOL_RANGE_JPEG || format == AV_PIX_FMT_YUVJ420P ||
-                        format == AV_PIX_FMT_YUVJ422P || format == AV_PIX_FMT_YUVJ444P;
+    picture.color = colorOfFrame(frame, track_.color);
     const AVFrame *shown = &frame;
     if (!direct(*layout, frame)) {
       shown = converted(frame, *layout);
@@ -153,8 +157,8 @@ private:
       layout = av_pix_fmt_desc_get(static_cast<AVPixelFormat>(shown->format));
       // libswscale makes BT.601's limited range from RGB.
       if (layout->log2_chroma_w == 0 && (av_pix_fmt_desc_get(format)->flags & AV_PIX_FMT_FLAG_RGB)) {
-        picture.matrix = 6;
-        picture.fullRange = false;
+        picture.color.matrix = 6;
+        picture.color.fullRange = false;
       }
     }
     picture.depth = static_cast<uint8_t>(layout->comp[0].depth);
