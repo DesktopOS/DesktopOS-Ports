@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- A speech balloon with a prompt in it: an orange face outlined dark, so it holds on a light face or a dark
+       one. -->
+  <path d="M1 1.5 H15 V11.5 H8.5 L4.5 15 V11.5 H1 Z" fill="#502010"/>
+  <path d="M2 2.5 H14 V10.5 H8 L5.5 12.75 V10.5 H2 Z" fill="#d07040"/>
+  <path d="M4 4.5 L6.25 6.5 L4 8.5" fill="none" stroke="#ffffff" stroke-width="1.3"/>
+  <rect x="7.5" y="7.75" width="4" height="1.3" fill="#ffffff"/>
+</svg>

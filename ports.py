@@ -163,6 +163,8 @@ def recipe(name: str) -> ModuleType:
 def upstream(name: str, module: ModuleType) -> Path:
     if hasattr(module, "ARCHIVE"):
         return unpacked_upstream(name, module)
+    if hasattr(module, "LINUX"):
+        fail(f"{name} is a Linux tool, which has no upstream here")
     path = ROOT / module.UPSTREAM
     if not path.is_dir() or not any(path.iterdir()):
         fail(f"{module.UPSTREAM} is empty; run `git submodule update --init {module.UPSTREAM}`")
@@ -848,6 +850,10 @@ class Port:
             # ports sharing a checkout build with arguments of their own.
             self.source = gclient_checkout(*checkout)
             self.build = self.source / "out" / f"{name}-{self.architecture}"
+        elif hasattr(module, "LINUX"):
+            # A Linux tool's upstream is an image, which the OS fetches as it is first opened.
+            self.source = self.directory
+            self.build = build_root(module) / self.architecture / name
         else:
             self.source = patched(name, module)
             self.build = build_root(module) / self.architecture / name
@@ -1510,12 +1516,13 @@ class Port:
         links: dict[str, str] | None = None,
     ) -> None:
         """Writes the bundle: `program`, a file in the build directory, named after the bundle, or none for a bundle
-        that only holds files another program reads, each of
+        that only holds files another program reads or is a Linux tool (LINUX), whose program is the line that has
+        the OS run its command, each of
         `libraries` in its Libraries directory under its soname, a Manifest.json declaring the recipe's
         USES, the services the program opens beyond the OS's baseline, whether it compiles code (JIT),
         FILES, what it sees beyond its own data when the desktop opens it, its APPLICATION, its
-        launcher entries, MEDIA, what it reads and decodes as a media extension, and TUNNEL, what it is
-        started with as a tunnel provider, and Icons.icons compiled from the port's icons.json. A library
+        launcher entries, MEDIA, what it reads and decodes as a media extension, TUNNEL, what it is
+        started with as a tunnel provider, and LINUX, and Icons.icons compiled from the port's icons.json. A library
         whose soname the SDK exports would replace the system's copy in this bundle, so it is refused
         unless `shadows` names it. `files` are copied in with their modes, and `links` are symbolic links,
         each naming a target relative to the link that stays inside the bundle."""
@@ -1529,6 +1536,13 @@ class Port:
             # Without one the program may open only the baseline and is not in the launcher, the same as
             # declaring nothing.
             manifest["program"] = self.bundle.name
+        if tool := dict(getattr(self.recipe, "LINUX", {})):
+            if program or not {"image", "command"} <= set(tool) <= {"image", "command", "desktop"}:
+                fail(f"{self.name}: LINUX is an 'image' and a 'command', and may say 'desktop', in place of a program")
+            (staged / self.bundle.name).write_text("#!/Desktop/Tools/linux --tool\n")
+            (staged / self.bundle.name).chmod(0o755)
+            manifest["program"] = self.bundle.name
+            manifest["linux"] = tool
         if uses := list(getattr(self.recipe, "USES", [])):
             manifest["uses"] = uses
         if getattr(self.recipe, "JIT", False):
@@ -1545,7 +1559,7 @@ class Port:
             if "network:tunnel" not in manifest.get("uses", []):
                 fail(f"{self.name}: TUNNEL needs 'network:tunnel' in USES")
             manifest["tunnel"] = {"arguments": list(tunnel)}
-        if program and len(manifest) > 1:
+        if "program" in manifest and len(manifest) > 1:
             (staged / "Manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
         if (self.directory / "icons.json").is_file():
             self.icons(staged / "Icons.icons")

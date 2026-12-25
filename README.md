@@ -14,6 +14,7 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [angle](angle/README.md) | `angle_end2end_tests` | [ANGLE](https://chromium.googlesource.com/angle/angle), from chromium's checkout |
 | [base_unittests](base_unittests/README.md) | `base_unittests` | [Chromium](https://chromium.googlesource.com/chromium/src.git), from chromium's checkout |
 | [chromium](chromium/README.md) | `Chromium` | [Chromium](https://chromium.googlesource.com/chromium/src.git), a [gclient checkout](#gclient-ports) |
+| [claude](claude/README.md) | `Claude` | None, [Claude Code](https://code.claude.com/docs) as a [Linux tool](#linux-tools) |
 | [dawn](dawn/README.md) | `dawn_end2end_tests` | [Dawn](https://dawn.googlesource.com/dawn), from chromium's checkout |
 | [docker](docker/README.md) | `docker` | [Docker CLI](external/docker-cli) |
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
@@ -234,7 +235,7 @@ port:
 
 | Name | Required | Meaning |
 |---|---|---|
-| `UPSTREAM` | Yes, unless the port is a [gclient port](#gclient-ports) or names an `ARCHIVE` | The upstream's submodule path |
+| `UPSTREAM` | Yes, unless the port is a [gclient port](#gclient-ports) or a [Linux tool](#linux-tools), or names an `ARCHIVE` | The upstream's submodule path |
 | `ARCHIVE` | No | An upstream that is a release archive rather than a submodule: its `url` and `sha256`. It is downloaded once to `build/downloads` and unpacked; `edit` makes its work tree a repository of the archive's files |
 | `CASE_SENSITIVE` | No | True for an upstream with files whose names differ only in case. On a Mac its source, build and work tree are then on a case-sensitive disk image, `build/case-sensitive.sparseimage`, which `ports.py` makes and attaches at `/Volumes/DesktopOS-Ports` |
 | `GCLIENT`, `CHECKOUT` | For a gclient port | The gclient solution, or the port whose checkout this one builds from |
@@ -247,6 +248,7 @@ port:
 | `FILES` | No | The folders the program sees when the desktop opens it, beyond its own data directory, each `"read"` or `"write"`. See [opened programs](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#opened-programs) |
 | `MEDIA` | No | For a [media extension](https://github.com/desktopos/DesktopOS/blob/master/library/media/extensions.md), the `reads` and `decodes` lists of its manifest's `media` section |
 | `TUNNEL` | No | For a [tunnel provider](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#providers), the arguments the system starts it with, a list that may be empty. `USES` then has `network:tunnel` |
+| `LINUX` | For a [Linux tool](#linux-tools) | Its manifest's `linux` section |
 | `ARCHITECTURES` | No | The architectures the port is built for. The default is all of them, and `--arch all` and `--all` skip a port on the others |
 | `RELEASE` | No | False for a port no [release](#releases) holds, such as a test program |
 | `ROOM` | No | Bytes `install` leaves free on the data volume, for what the program writes there |
@@ -303,12 +305,13 @@ The `port` passed to `build` provides:
 - `port.stage(program, libraries=[...], shadows=[...], files={...}, links={...})` writes the
   bundle:
   - `program`, a path in the build directory, is copied in under the bundle's name. It is `None`
-    for a bundle of files another program reads, which has no manifest.
+    for a bundle of files another program reads, which has no manifest, and for a
+    [Linux tool](#linux-tools).
   - Each library goes in `Libraries` under its soname. A library whose soname the SDK exports
     would replace the system's copy for the whole process, so staging refuses it unless `shadows`
     names it.
   - `Manifest.json` is written when the recipe gives any of `USES`, `JIT`, `FILES`, `APPLICATION`,
-    `MEDIA` and `TUNNEL`, and `Icons.icons` when the port has an `icons.json`.
+    `MEDIA`, `TUNNEL` and `LINUX`, and `Icons.icons` when the port has an `icons.json`.
   - `files` maps bundle-relative paths to source files, for data, license notices or other
     programs. They are copied with their modes.
   - `links` maps bundle-relative paths to symbolic link targets, each relative to the link and
@@ -490,6 +493,16 @@ build directory inside the tree its paths are relative to.
   source ([Rust](chromium/README.md#rust)). bindgen and libclang come from
   `tools/toolchain.py bindgen` in the OS checkout
   ([toolchain](https://github.com/desktopos/DesktopOS/blob/master/toolchain/README.md#bindgen)).
+
+## Linux tools
+
+A port with `LINUX` builds nothing. Its bundle is a
+[Linux tool](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#linux-tools): a manifest
+with a `linux` section, which has the OS run a command from an image in a virtual machine of the
+bundle's own. `LINUX` is that section, with the `image`, the `command` and perhaps the `desktop`
+profile. `USES` and `FILES` say what the virtual machine reaches, out of what a Linux tool may declare.
+The recipe stages it with `port.stage(None)`, and `edit` and `save` have nothing to work on. It runs only with the
+[linux](linux/README.md) port installed.
 
 ## Launcher entries
 
