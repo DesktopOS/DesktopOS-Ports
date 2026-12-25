@@ -112,6 +112,7 @@ func serve(connection *os.File) {
 	directory := body.text()
 	named := body.text()
 	window := body.text()
+	allowed := body.u32()
 	if body.failed {
 		logf("a malformed start")
 		return
@@ -140,6 +141,8 @@ func serve(connection *os.File) {
 	}
 	if s.terminal && window != "" {
 		if c := takeKept(window, named, arguments); c != nil {
+			allowances.set(c.number, allowed)
+			defer allowances.end(c.number)
 			s.reconnect(c)
 			return
 		}
@@ -160,7 +163,10 @@ func serve(connection *os.File) {
 		s.exit(0)
 		return
 	}
-	s.run(inside, user, arguments, given, directory, &command{terminal: window, environment: named, arguments: arguments})
+	number := allowances.add(allowed)
+	defer allowances.end(number)
+	s.run(inside, user, arguments, append(given, allowanceVariable(number)), directory,
+		&command{terminal: window, environment: named, arguments: arguments, number: number})
 }
 
 // lookPath finds a program as a shell does, on the command's PATH, in a root.

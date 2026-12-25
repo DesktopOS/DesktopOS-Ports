@@ -79,6 +79,9 @@ type command struct {
 	terminal, environment string
 	arguments             []string
 
+	// What its programs' commands of the host's are known by (desktop.go).
+	number uint32
+
 	// What was read from its terminal and could not be sent, and what it has made of the terminal.
 	unsent []byte
 	modes  terminalModes

@@ -152,6 +152,9 @@ a copy of those sources for each release that holds the bundle until then.
   it runs the program with the environment's `sudo`
   ([pkexec.go](agent/pkexec.go),
   [environments](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#environments)).
+  Run as `desktop`, which it is at `/usr/local/bin/desktop` in each environment that has nothing there,
+  it runs a command on the host ([desktop.go](agent/desktop.go),
+  [desktop commands in Linux](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#desktop-commands-in-linux)).
   It serves the Linux user's home to the host on four threads that hold the user's rights
   ([files.go](agent/files.go),
   [Linux files on the host](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#linux-files-on-the-host)).

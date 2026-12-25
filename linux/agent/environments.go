@@ -372,6 +372,7 @@ func (e *environment) prepare(user account) error {
 		e.graphics = e.mountGraphics()
 		linkOpener(root)
 		linkElevator(root)
+		linkDesktop(root)
 		e.takeZone()
 		e.giveFonts()
 		if err := e.makeUser(user); err != nil {

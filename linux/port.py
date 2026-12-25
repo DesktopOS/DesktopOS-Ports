@@ -87,6 +87,7 @@ HOST_FOLDERS = ("Desktop", "User", "Volumes")
 HOST_LINKS = {
     "Home": "User/Home",
     "usr/local/bin/xdg-open": "/run/desktop/links/xdg-open",
+    "usr/local/bin/desktop": "/run/desktop/programs/desktop",
     "etc/localtime": "/run/desktop/localtime",
 }
 

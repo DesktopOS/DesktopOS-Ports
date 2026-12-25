@@ -13,7 +13,8 @@ const (
 	// The host port the agent tells the worker it is ready on, the guest port it takes commands on, the host port it
 	// relays each connection elsewhere to, the guest port the worker passes each connection to a server in Linux
 	// to, the guest port it serves the user's files to the host on, the guest port the worker passes each
-	// connection to Docker's socket to, and the guest port it gives each game controller on.
+	// connection to Docker's socket to, the guest port it gives each game controller on, and the host port the agent
+	// connects to for each command of the host's a program in Linux runs.
 	controlPort    = 1024
 	commandPort    = 1024
 	relayPort      = 1025
@@ -21,8 +22,9 @@ const (
 	filesPort      = 1026
 	dockerPort     = 1027
 	controllerPort = 1028
+	desktopPort    = 1026
 
-	protocolVersion = 18
+	protocolVersion = 19
 
 	// The most bytes a message carries: a message with its header fits in 64 KB.
 	mostPayload = 64<<10 - 8
@@ -88,6 +90,15 @@ const (
 	messageGetReport       = 56
 	messageSetReport       = 57
 	messageReport          = 58
+	messageDesktop         = 59
+	messageDesktopAnswer   = 60
+)
+
+// DesktopAnswer's statuses.
+const (
+	desktopReady   = 0
+	desktopRefused = 1
+	desktopBusy    = 2
 )
 
 // Resolved's and ResolvedAddress's statuses.

@@ -296,6 +296,8 @@ func main() {
 			os.Exit(openLink(os.Args[1:]))
 		case elevatorName:
 			os.Exit(elevate(os.Args[1:]))
+		case desktopName:
+			os.Exit(runOnDesktop(os.Args[1:]))
 		}
 		if len(os.Args) > 2 && os.Args[1] == activateCommand {
 			activate(os.Args[2:])
@@ -310,6 +312,7 @@ func main() {
 	serveSession()
 	serveLinks()
 	serveElevator()
+	serveDesktop()
 
 	listener, err := vsockListen(commandPort)
 	if err != nil {
