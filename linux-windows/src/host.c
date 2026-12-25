@@ -146,6 +146,7 @@ static size_t least(uint32_t type) {
 	case DESKTOP_BRIDGE_DATA: return sizeof(struct desktop_bridge_data);
 	case DESKTOP_BRIDGE_APPEARANCE: return sizeof(struct desktop_bridge_appearance);
 	case DESKTOP_BRIDGE_CHOSEN: return sizeof(struct desktop_bridge_chosen);
+	case DESKTOP_BRIDGE_ANSWERED: return sizeof(struct desktop_bridge_answered);
 	default: return SIZE_MAX;
 	}
 }
@@ -154,6 +155,7 @@ static void host_greet(void) {
 	screen_set(host.welcome.width, host.welcome.height, host.welcome.scale);
 	portal_appearance(true);
 	windows_welcomed();
+	notices_welcomed();
 }
 
 // Takes a font APPEARANCE names, `length` bytes of its family at `family`, and says whether it changed. A family too
@@ -187,6 +189,7 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 		struct desktop_bridge_data data;
 		struct desktop_bridge_appearance appearance;
 		struct desktop_bridge_chosen chosen;
+		struct desktop_bridge_answered answered;
 	} message;
 	memcpy(&message, payload, size);
 	const void *rest = payload + size;
@@ -263,6 +266,9 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 	}
 	case DESKTOP_BRIDGE_CHOSEN:
 		portal_handle_chosen(&message.chosen, rest, more);
+		break;
+	case DESKTOP_BRIDGE_ANSWERED:
+		notices_handle_answered(&message.answered, rest, more);
 		break;
 	}
 }

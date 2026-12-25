@@ -44,6 +44,11 @@ static struct wlr_surface *x11_surface(struct window *window) {
 	return of->mapped ? of->x->surface : NULL;
 }
 
+static pid_t x11_process(const struct window *window) {
+	const struct x11_window *of = window->owner;
+	return of->x->pid;
+}
+
 // Whether the program has drawn at the size the host gave.
 static bool is_drawn(const struct window *window) {
 	const struct x11_window *of = window->owner;
@@ -128,6 +133,7 @@ static const struct window_kind toplevel_kind = {
 	.activate = toplevel_activate,
 	.pointed = raise_window,
 	.surface = x11_surface,
+	.process = x11_process,
 };
 
 static void popup_configured(struct window *window) {

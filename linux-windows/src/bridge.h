@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include <vms/bridge.h>
 #include <wayland-server-core.h>
 #include <wlr/backend/interface.h>
@@ -44,6 +45,8 @@ struct window_kind {
 	void (*pointed)(struct window *window);
 	// The surface that takes the keyboard.
 	struct wlr_surface *(*surface)(struct window *window);
+	// The process of the program it is of, or 0 where that is not known.
+	pid_t (*process)(const struct window *window);
 };
 
 // GPU memory attached to a host window.
@@ -103,6 +106,9 @@ struct window {
 	struct pending_frame *pending;
 
 	bool captures_pointer, captures_keyboard;
+
+	// When a person last used it, a dialog or a popup of it, or it was opened: the greater is the later.
+	uint64_t used;
 };
 
 // A font of the host's: its family, and its size in logical units.
@@ -133,6 +139,8 @@ struct bridge {
 	struct font ui_font, monospace_font;
 	// Whether the host has been asked to keep the screen on.
 	bool holding;
+	// The connection to the message bus, or null while there is none.
+	struct sd_bus *bus;
 };
 extern struct bridge bridge;
 
@@ -186,6 +194,8 @@ struct window *window_find(uint32_t id);
 struct window *window_of(struct wlr_surface *surface);
 struct window *window_root(struct window *window);
 bool window_is_open(const struct window *window);
+// A person is using the window.
+void window_use(struct window *window);
 // What has the host open a popup at `box`, beside `rectangle`, both of the parent's content.
 void window_anchor(const struct wlr_box *box, const struct wlr_box *rectangle, struct desktop_bridge_anchor *anchor);
 // For host.c: a worker answered, and what it says of windows.
@@ -197,6 +207,9 @@ void window_handle_closed(uint32_t id);
 // xdg.c, x11.c: programs' windows.
 void xdg_start(void);
 void x11_start(int display, int abstract, int named);
+// The token every program has in its environment (linux/agent/windows.go), which stays good as it is used: whether a
+// window comes forward is for the host to decide.
+#define STANDING_TOKEN "desktop"
 // The one pixel, as ARGB8888, of the cursor X has where no program gave one, which stands for the host's arrow.
 #define X11_ARROW 0x01000001u
 
@@ -222,8 +235,35 @@ void transfer_handle_data(const struct desktop_bridge_data *data, const void *by
 bool transfer_handle_input(struct window *window, const struct desktop_bridge_input *input);
 void transfer_window_gone(struct window *window);
 
+// bus.c: the connection to the message bus, for portal.c and notices.c.
+void bus_start(void);
+// Writes what has been queued outside of what the bus called, and waits for what comes next.
+void bus_watch(void);
+
+// program.c: which window is a program's that asks for something on the bus.
+struct sd_bus_message;
+// The process that sent a message, or 0 where the bus does not know.
+pid_t program_process(struct sd_bus_message *message);
+// The window a program used last, or null: by its process, then by the nearest that started that one, as a program that
+// runs notify-send does, or a terminal of Linux's, then by one it started, and last by the names the program gives, its
+// desktop entry's and its own.
+struct window *program_window(pid_t process, const char *entry, const char *application);
+
+// notices.c: the notifications programs send, which are the status of their windows.
+void notices_start(void);
+// Answers programs on the bus. Less than 0 where it cannot, as sd-bus has it.
+int notices_offer(void);
+void notices_disconnected(void);
+// The window has closed. Its notifications are its program's other window's, or end.
+void notices_window_gone(struct window *window);
+// A worker answered, which knows of no window's status.
+void notices_welcomed(void);
+void notices_handle_answered(const struct desktop_bridge_answered *answered, const char *name, size_t length);
+
 // portal.c: what programs ask of the desktop over D-Bus.
 void portal_start(void);
+int portal_offer(void);
+void portal_disconnected(void);
 // Whether a program waits for a dialog's answer.
 bool portal_busy(void);
 // Tells programs how the host's programs look, as it changes, with its fonts where `fonts` says they changed.

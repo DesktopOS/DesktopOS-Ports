@@ -38,11 +38,14 @@ endforeach
 executable(
   'desktop-windows',
   [
+    'bus.c',
     'host.c',
     'input.c',
     'main.c',
+    'notices.c',
     'output.c',
     'portal.c',
+    'program.c',
     'transfer.c',
     'window.c',
     'x11.c',

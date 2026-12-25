@@ -8,19 +8,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <systemd/sd-bus.h>
-#include <time.h>
 #include <unistd.h>
 
 #define PORTAL_NAME "org.freedesktop.portal.Desktop"
 #define PORTAL_PATH "/org/freedesktop/portal/desktop"
 #define APPEARANCE "org.freedesktop.appearance"
 #define GNOME_INTERFACE "org.gnome.desktop.interface"
-
-// How long after the bus is lost it is looked for again.
-#define RETRY_MILLISECONDS 2000
-
-// How long the bus has to start and give the portal its name.
-#define NAMED_MILLISECONDS 2000
 
 // A dialog a program waits for.
 struct request {
@@ -36,13 +29,9 @@ struct request {
 };
 
 static struct {
-	sd_bus *bus;
-	struct wl_event_source *source, *timer;
 	struct wl_list requests;
 	uint32_t next;
 } portal;
-
-static void portal_watch(void);
 
 static void request_end(struct request *request) {
 	wl_list_remove(&request->link);
@@ -111,9 +100,9 @@ static struct request *request_create(sd_bus_message *message, const char *token
 	request->sender = strdup(sd_bus_message_get_sender(message));
 	request->path = request_path(request->sender, token);
 	if (!request->sender || !request->path ||
-			sd_bus_add_object_vtable(portal.bus, &request->slot, request->path, "org.freedesktop.portal.Request",
+			sd_bus_add_object_vtable(bridge.bus, &request->slot, request->path, "org.freedesktop.portal.Request",
 				request_methods, request) < 0 ||
-			sd_bus_track_new(portal.bus, &request->track, request_left, request) < 0 ||
+			sd_bus_track_new(bridge.bus, &request->track, request_left, request) < 0 ||
 			sd_bus_track_add_sender(request->track, message) < 0) {
 		request_end(request);
 		return NULL;
@@ -157,7 +146,7 @@ static int append_uri(sd_bus_message *message, const char *folder, const char *n
 static void respond(struct request *request, const char *paths, size_t length) {
 	sd_bus_message *signal = NULL;
 	bool chosen = length && paths[length - 1] == 0;
-	int result = sd_bus_message_new_signal(portal.bus, &signal, request->path, "org.freedesktop.portal.Request",
+	int result = sd_bus_message_new_signal(bridge.bus, &signal, request->path, "org.freedesktop.portal.Request",
 		"Response");
 	if (result >= 0 && (result = sd_bus_message_set_destination(signal, request->sender)) >= 0 &&
 			(result = sd_bus_message_append(signal, "u", chosen ? 0 : 1)) >= 0 &&
@@ -180,14 +169,14 @@ static void respond(struct request *request, const char *paths, size_t length) {
 		sd_bus_message_close_container(signal);
 		sd_bus_message_close_container(signal);
 		sd_bus_message_close_container(signal);
-		result = sd_bus_send(portal.bus, signal, NULL);
+		result = sd_bus_send(bridge.bus, signal, NULL);
 	}
 	if (result < 0) {
 		LOG("answering a file dialog's program: %s", strerror(-result));
 	}
 	sd_bus_message_unref(signal);
 	request_end(request);
-	portal_watch();
+	bus_watch();
 }
 
 void portal_handle_chosen(const struct desktop_bridge_chosen *chosen, const char *paths, size_t length) {
@@ -460,7 +449,7 @@ static int told(sd_bus_message *message, struct options *options, uint32_t respo
 	int result = sd_bus_reply_method_return(message, "o", request->path);
 	if (result >= 0) {
 		// To the program alone: GTK has not asked the bus for the signal.
-		result = sd_bus_emit_signal_to(portal.bus, request->sender, request->path, "org.freedesktop.portal.Request",
+		result = sd_bus_emit_signal_to(bridge.bus, request->sender, request->path, "org.freedesktop.portal.Request",
 			"Response", "ua{sv}", response, 0);
 	}
 	request_end(request);
@@ -632,7 +621,7 @@ static int read_setting(sd_bus_message *message, bool twice, sd_bus_error *error
 			(!twice || (result = sd_bus_message_open_container(reply, 'v', "v")) >= 0) &&
 			(result = append_setting(reply, space, key)) >= 0 &&
 			(!twice || (result = sd_bus_message_close_container(reply)) >= 0)) {
-		result = sd_bus_send(portal.bus, reply, NULL);
+		result = sd_bus_send(bridge.bus, reply, NULL);
 	} else if (result == -ENOENT) {
 		result =
 			sd_bus_error_set_const(error, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
@@ -677,7 +666,7 @@ static int read_all(sd_bus_message *message, void *data, sd_bus_error *error) {
 	result = result < 0 ? result
 	                    : append_space(reply, GNOME_INTERFACE, gnome_keys, sizeof(gnome_keys) / sizeof(gnome_keys[0]));
 	result = result < 0 ? result : sd_bus_message_close_container(reply);
-	result = result < 0 ? result : sd_bus_send(portal.bus, reply, NULL);
+	result = result < 0 ? result : sd_bus_send(bridge.bus, reply, NULL);
 	sd_bus_message_unref(reply);
 	return result;
 }
@@ -693,25 +682,25 @@ static const sd_bus_vtable settings_methods[] = {
 };
 
 void portal_appearance(bool fonts) {
-	if (portal.bus) {
-		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+	if (bridge.bus) {
+		sd_bus_emit_signal(bridge.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 			APPEARANCE, "color-scheme", "u", color_scheme());
-		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+		sd_bus_emit_signal(bridge.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 			GNOME_INTERFACE, "color-scheme", "s", gnome_scheme());
-		sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+		sd_bus_emit_signal(bridge.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 			GNOME_INTERFACE, "gtk-theme", "s", gnome_theme());
 		char font[sizeof(bridge.ui_font.family) + 16];
 		if (fonts && bridge.ui_font.family[0]) {
 			gnome_font(font, sizeof(font), &bridge.ui_font);
-			sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+			sd_bus_emit_signal(bridge.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 				GNOME_INTERFACE, "font-name", "s", font);
 		}
 		if (fonts && bridge.monospace_font.family[0]) {
 			gnome_font(font, sizeof(font), &bridge.monospace_font);
-			sd_bus_emit_signal(portal.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
+			sd_bus_emit_signal(bridge.bus, PORTAL_PATH, "org.freedesktop.portal.Settings", "SettingChanged", "ssv",
 				GNOME_INTERFACE, "monospace-font-name", "s", font);
 		}
-		portal_watch();
+		bus_watch();
 	}
 }
 
@@ -719,81 +708,28 @@ bool portal_busy(void) {
 	return !wl_list_empty(&portal.requests);
 }
 
-static void portal_disconnect(void) {
+// Every request ends with the bus, which has forgotten what listens for its answer.
+void portal_disconnected(void) {
 	struct request *request, *next;
 	wl_list_for_each_safe(request, next, &portal.requests, link) {
 		request_end(request);
 	}
-	if (portal.source) {
-		wl_event_source_remove(portal.source);
-		portal.source = NULL;
-	}
-	portal.bus = sd_bus_close_unref(portal.bus);
-	wl_event_source_timer_update(portal.timer, RETRY_MILLISECONDS);
 }
 
-static int portal_event(int fd, uint32_t mask, void *data) {
+int portal_offer(void) {
 	int result;
-	while ((result = sd_bus_process(portal.bus, NULL)) > 0) {
-	}
-	if (result < 0) {
-		LOG("the message bus ended: %s", strerror(-result));
-		portal_disconnect();
-		return 0;
-	}
-	portal_watch();
-	return 0;
-}
-
-// Waits for what the bus has to write or is yet to read.
-static void portal_watch(void) {
-	if (!portal.source) {
-		return;
-	}
-	int events = sd_bus_get_events(portal.bus);
-	uint32_t mask = (events & 1 /* POLLIN */ ? WL_EVENT_READABLE : 0) | (events & 4 /* POLLOUT */ ? WL_EVENT_WRITABLE : 0);
-	wl_event_source_fd_update(portal.source, mask);
-	uint64_t until;
-	if (sd_bus_get_timeout(portal.bus, &until) >= 0 && until != UINT64_MAX) {
-		struct timespec now;
-		clock_gettime(CLOCK_MONOTONIC, &now);
-		uint64_t microseconds = (uint64_t)now.tv_sec * 1000000 + now.tv_nsec / 1000;
-		wl_event_source_timer_update(portal.timer, until > microseconds ? (until - microseconds) / 1000 + 1 : 1);
-	}
-}
-
-static int portal_connect(void *data) {
-	if (portal.bus) {
-		return portal_event(-1, 0, NULL);
-	}
-	int result = sd_bus_open_user(&portal.bus);
-	if (result < 0) {
-		portal.bus = NULL;
-		wl_event_source_timer_update(portal.timer, RETRY_MILLISECONDS);
-		return 0;
-	}
-	if ((result = sd_bus_add_object_vtable(portal.bus, NULL, PORTAL_PATH, "org.freedesktop.portal.FileChooser",
+	if ((result = sd_bus_add_object_vtable(bridge.bus, NULL, PORTAL_PATH, "org.freedesktop.portal.FileChooser",
 			 chooser_methods, (void *)4)) < 0 ||
-			(result = sd_bus_add_object_vtable(portal.bus, NULL, PORTAL_PATH, "org.freedesktop.portal.OpenURI",
+			(result = sd_bus_add_object_vtable(bridge.bus, NULL, PORTAL_PATH, "org.freedesktop.portal.OpenURI",
 				 open_methods, (void *)3)) < 0 ||
-			(result = sd_bus_add_object_vtable(portal.bus, NULL, PORTAL_PATH, "org.freedesktop.portal.Settings",
-				 settings_methods, (void *)2)) < 0 ||
-			(result = sd_bus_set_method_call_timeout(portal.bus, NAMED_MILLISECONDS * 1000)) < 0 ||
-			// Waited for, so that the first program to start finds it.
-			(result = sd_bus_request_name(portal.bus, PORTAL_NAME, 0)) < 0) {
-		LOG("offering the portal: %s", strerror(-result));
-		portal_disconnect();
-		return 0;
+			(result = sd_bus_add_object_vtable(bridge.bus, NULL, PORTAL_PATH, "org.freedesktop.portal.Settings",
+				 settings_methods, (void *)2)) < 0) {
+		return result;
 	}
-	portal.source = wl_event_loop_add_fd(bridge.loop, sd_bus_get_fd(portal.bus), WL_EVENT_READABLE, portal_event, NULL);
-	portal_event(-1, 0, NULL);
-	return 0;
+	// Waited for, so that the first program to start finds it.
+	return sd_bus_request_name(bridge.bus, PORTAL_NAME, 0);
 }
 
 void portal_start(void) {
 	wl_list_init(&portal.requests);
-	portal.timer = wl_event_loop_add_timer(bridge.loop, portal_connect, NULL);
-	if (getenv("DBUS_SESSION_BUS_ADDRESS")) {
-		portal_connect(NULL);
-	}
 }

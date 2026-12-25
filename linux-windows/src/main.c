@@ -47,8 +47,8 @@ static int look_idle(void *data) {
 	return 0;
 }
 
-// Has the agent start the bridge, by connecting to it, for a program that asks for the portal before it opens a window:
-// the message bus runs this, and waits for the portal's name to be taken.
+// Has the agent start the bridge, by connecting to it, for a program that asks for one of the bridge's names on the
+// message bus before it opens a window: the bus runs this, and waits for the name to be taken.
 static int wake(void) {
 	struct sockaddr_un address = {.sun_family = AF_UNIX};
 	snprintf(address.sun_path, sizeof(address.sun_path), "%s/wayland-0", getenv("XDG_RUNTIME_DIR"));
@@ -124,6 +124,8 @@ int main(int count, char **arguments) {
 	transfer_start();
 	xdg_start();
 	portal_start();
+	notices_start();
+	bus_start();
 	if (named >= 0 && abstract >= 0) {
 		x11_start(0, abstract, named);
 	}

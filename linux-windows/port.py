@@ -146,6 +146,7 @@ ADDED = {
     # X lets in whoever has the name of the user it runs as.
     "passwd": "etc/passwd",
     "group": "etc/group",
+    "notifications.service": "usr/share/dbus-1/services/org.freedesktop.Notifications.service",
     "portal.service": "usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service",
 }
 # Which package each of the sysroot's files is from.

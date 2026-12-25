@@ -417,6 +417,7 @@ void input_handle(const struct desktop_bridge_input *input) {
 	case DESKTOP_BRIDGE_FOCUS:
 		if (input->on) {
 			focused = window;
+			window_use(window);
 			set_caps_lock(input->flags & DESKTOP_BRIDGE_CAPS_LOCK);
 		} else if (focused == window) {
 			focused = NULL;

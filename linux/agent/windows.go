@@ -99,6 +99,8 @@ var windowVariables = []string{
 	"GTK_USE_PORTAL=1",
 	"GDK_DEBUG=portals",
 	"QT_QPA_PLATFORMTHEME=xdgdesktopportal",
+	// GTK sends notifications to the bridge itself rather than through the portal, which has none.
+	"GNOTIFICATION_BACKEND=freedesktop",
 	// Wayland, where it is the program's to choose.
 	"ELECTRON_OZONE_PLATFORM_HINT=auto",
 	// GTK 3's dark theme, after what programs look in without it.

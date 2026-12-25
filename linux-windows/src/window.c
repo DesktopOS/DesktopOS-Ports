@@ -57,6 +57,14 @@ bool window_is_open(const struct window *window) {
 	return window->id != 0;
 }
 
+void window_use(struct window *window) {
+	static uint64_t uses;
+	++uses;
+	for (; window; window = window->parent) {
+		window->used = uses;
+	}
+}
+
 struct window *window_find(uint32_t id) {
 	struct window *window;
 	wl_list_for_each(window, &bridge.windows, link) {
@@ -142,6 +150,7 @@ void window_open(struct window *window) {
 		return;
 	}
 	window->id = next_window++;
+	window_use(window);
 	// Without a worker, windows_welcomed asks.
 	window_ask(window);
 }
@@ -160,6 +169,7 @@ void window_close(struct window *window) {
 	window->shown = true;
 	wl_event_source_timer_update(window->late, 0);
 	output_put_out(window);
+	notices_window_gone(window);
 }
 
 void window_retitle(struct window *window, const char *title) {

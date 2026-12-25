@@ -55,6 +55,13 @@ static struct wlr_surface *xdg_surface(struct window *window) {
 	return xdg->surface->surface->mapped ? xdg->surface->surface : NULL;
 }
 
+static pid_t xdg_process(const struct window *window) {
+	const struct xdg_window *xdg = window->owner;
+	pid_t process = 0;
+	wl_client_get_credentials(wl_resource_get_client(xdg->surface->resource), &process, NULL, NULL);
+	return process;
+}
+
 static void await_commit(struct xdg_window *xdg, uint32_t serial) {
 	xdg->serial = serial;
 	xdg->awaited = true;
@@ -103,6 +110,7 @@ static const struct window_kind toplevel_kind = {
 	.activate = toplevel_activate,
 	.shown = toplevel_shown,
 	.surface = xdg_surface,
+	.process = xdg_process,
 };
 
 static void popup_configured(struct window *window) {
@@ -431,10 +439,6 @@ static void new_decoration(struct wl_listener *listener, void *data) {
 	listen(&decoration->destroy, &made->events.destroy, decoration_destroy);
 	decorate(made);
 }
-
-// The token every program has in its environment (linux/agent/windows.go), which stays good as it is used: whether a
-// window comes forward is for the host to decide.
-#define STANDING_TOKEN "desktop"
 
 static void request_activate(struct wl_listener *listener, void *data) {
 	struct wlr_xdg_activation_v1_request_activate_event *event = data;
