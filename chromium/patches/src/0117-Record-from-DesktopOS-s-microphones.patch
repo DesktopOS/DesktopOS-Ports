@@ -1,0 +1,927 @@
+Subject: Record from DesktopOS's microphones
+
+Pages asking for a microphone were told there was none, and capture was
+silence. The audio manager now lists the microphones of DesktopOS's
+microphone service, the default being the one the person chose in the OS, and
+AudioInputStreamDesktopOS records from one over a connection and a thread of
+its own. The microphone records only between the stream's Start and Stop, so
+the OS's bar names Chromium only while something hears it. Frames the service
+says were lost are given as glitches, and the person muting the microphones in
+the OS mutes the stream.
+
+The browser follows microphones coming and going as it does cameras, with
+DeviceMonitorDesktopOS, which now watches either service. An audio service in
+a process of its own may use the microphone where the browser may.
+---
+ .../media/media_devices_manager.cc            |  13 +-
+ .../media/media_devices_manager.h             |   6 +-
+ media/audio/BUILD.gn                          |   7 +-
+ .../desktopos/audio_input_stream_desktopos.cc | 345 ++++++++++++++++++
+ .../desktopos/audio_input_stream_desktopos.h  | 126 +++++++
+ .../desktopos/audio_manager_desktopos.cc      |  76 +++-
+ .../audio/desktopos/audio_manager_desktopos.h |  10 +-
+ media/device_monitors/BUILD.gn                |   5 +-
+ .../device_monitor_desktopos.cc               |  50 ++-
+ .../device_monitor_desktopos.h                |  13 +-
+ .../desktopos/sandbox_policy_desktopos.cc     |   3 +-
+ 11 files changed, 617 insertions(+), 37 deletions(-)
+ create mode 100644 media/audio/desktopos/audio_input_stream_desktopos.cc
+ create mode 100644 media/audio/desktopos/audio_input_stream_desktopos.h
+
+diff --git a/content/browser/renderer_host/media/media_devices_manager.cc b/content/browser/renderer_host/media/media_devices_manager.cc
+index e5d0bc0502..9fff76a04d 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.cc
++++ b/content/browser/renderer_host/media/media_devices_manager.cc
+@@ -930,7 +930,8 @@ void MediaDevicesManager::StartMonitoringAndPopulateCache(
+ 
+   if (start_video_device_monitoring_mode && !monitoring_started_for_video_) {
+ #if BUILDFLAG(IS_DESKTOPOS)
+-    camera_monitor_ = std::make_unique<media::DeviceMonitorDesktopOS>();
++    camera_monitor_ = std::make_unique<media::DeviceMonitorDesktopOS>(
++        media::DeviceMonitorDesktopOS::Kind::kCameras);
+ #endif
+ #if BUILDFLAG(IS_MAC)
+     RegisterVideoCaptureDevicesChangedObserver();
+@@ -947,6 +948,13 @@ void MediaDevicesManager::StartMonitoringAndPopulateCache(
+ #endif
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  if (start_audio_device_monitoring && !monitoring_started_for_audio_) {
++    microphone_monitor_ = std::make_unique<media::DeviceMonitorDesktopOS>(
++        media::DeviceMonitorDesktopOS::Kind::kMicrophones);
++  }
++#endif
++
+   monitoring_started_for_video_ |= start_video_device_monitoring_mode;
+   monitoring_started_for_audio_ |= start_audio_device_monitoring;
+ }
+@@ -974,6 +982,9 @@ void MediaDevicesManager::StopMonitoring(
+ 
+   if (stop_audio_device_monitoring && monitoring_started_for_audio_) {
+     audio_service_device_listener_.reset();
++#if BUILDFLAG(IS_DESKTOPOS)
++    microphone_monitor_.reset();
++#endif
+     monitoring_started_for_audio_ = false;
+     SetCachePolicy(MediaDeviceType::kMediaAudioInput, CachePolicy::NO_CACHE);
+     SetCachePolicy(MediaDeviceType::kMediaAudioOutput, CachePolicy::NO_CACHE);
+diff --git a/content/browser/renderer_host/media/media_devices_manager.h b/content/browser/renderer_host/media/media_devices_manager.h
+index 1e53555d7c..ee72794063 100644
+--- a/content/browser/renderer_host/media/media_devices_manager.h
++++ b/content/browser/renderer_host/media/media_devices_manager.h
+@@ -540,9 +540,11 @@ class CONTENT_EXPORT MediaDevicesManager
+   std::unique_ptr<VideoCaptureDevicesChangedObserver>
+       video_capture_service_device_changed_observer_;
+ #if BUILDFLAG(IS_DESKTOPOS)
+-  // Follows the cameras while they are monitored. In the browser rather than
+-  // the video capture service, whose process would then never end.
++  // Follow the cameras and the microphones while they are monitored. The first
++  // is in the browser rather than the video capture service, whose process
++  // would then never end.
+   std::unique_ptr<media::DeviceMonitorDesktopOS> camera_monitor_;
++  std::unique_ptr<media::DeviceMonitorDesktopOS> microphone_monitor_;
+ #endif
+ 
+   std::map<uint32_t, EnumerationState> enumeration_states_;
+diff --git a/media/audio/BUILD.gn b/media/audio/BUILD.gn
+index 0ae77706c0..bf213a13c2 100644
+--- a/media/audio/BUILD.gn
++++ b/media/audio/BUILD.gn
+@@ -296,15 +296,18 @@ source_set("audio") {
+ 
+   if (is_desktopos) {
+     sources += [
++      "desktopos/audio_input_stream_desktopos.cc",
++      "desktopos/audio_input_stream_desktopos.h",
+       "desktopos/audio_manager_desktopos.cc",
+       "desktopos/audio_manager_desktopos.h",
+       "desktopos/audio_output_stream_desktopos.cc",
+       "desktopos/audio_output_stream_desktopos.h",
+     ]
+ 
+-    # The audio service's protocol, and the OS libraries under it, from the
+-    # SDK.
++    # The audio and microphone services' protocols, and the OS libraries under
++    # them, from the SDK.
+     libs += [
++      "capnp-microphones",
+       "capnp-playback",
+       "base-cpp",
+     ]
+diff --git a/media/audio/desktopos/audio_input_stream_desktopos.cc b/media/audio/desktopos/audio_input_stream_desktopos.cc
+new file mode 100644
+index 0000000000..779654aa36
+--- /dev/null
++++ b/media/audio/desktopos/audio_input_stream_desktopos.cc
+@@ -0,0 +1,345 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "media/audio/desktopos/audio_input_stream_desktopos.h"
++
++#include <base/registry.h>
++#include <base/system/object.h>
++#include <base/system/vmar.h>
++
++#include <utility>
++
++#include "base/compiler_specific.h"
++#include "base/containers/span.h"
++#include "base/logging.h"
++#include "base/time/time.h"
++#include "media/audio/audio_manager_base.h"
++#include "media/base/audio_bus.h"
++#include "media/base/audio_glitch_info.h"
++#include "media/base/audio_sample_types.h"
++#include "media/base/audio_timestamp_helper.h"
++
++namespace media {
++
++namespace {
++
++// The service's samples are signed 16-bit, interleaved.
++constexpr size_t kBytesPerSample = sizeof(int16_t);
++
++}  // namespace
++
++AudioInputStreamDesktopOS::AudioInputStreamDesktopOS(
++    AudioManagerBase* manager,
++    const AudioParameters& params,
++    std::string microphone)
++    : manager_(manager),
++      params_(params),
++      microphone_(std::move(microphone)),
++      connected_(base::WaitableEvent::ResetPolicy::MANUAL,
++                 base::WaitableEvent::InitialState::NOT_SIGNALED) {}
++
++AudioInputStreamDesktopOS::~AudioInputStreamDesktopOS() {
++  DCHECK(thread_.is_null());
++}
++
++AudioInputStream::OpenOutcome AudioInputStreamDesktopOS::Open() {
++  if (!thread_.is_null()) {
++    return OpenOutcome::kAlreadyOpen;
++  }
++  if (params_.channels() < 1 || params_.channels() > 2) {
++    LOG(ERROR) << "DesktopOS's microphones cannot record "
++               << params_.AsHumanReadableString();
++    return OpenOutcome::kFailed;
++  }
++
++  executor_ = std::make_unique<desktop::base::Executor>();
++  if (!executor_->valid()) {
++    LOG(ERROR) << "Cannot make an executor for a DesktopOS microphone.";
++    executor_.reset();
++    return OpenOutcome::kFailed;
++  }
++  recording_ = std::make_unique<desktop::base::AsyncMutex>(*executor_);
++  if (!base::PlatformThread::CreateWithType(0, this, &thread_,
++                                            base::ThreadType::kRealtimeAudio)) {
++    LOG(ERROR) << "Cannot start a DesktopOS microphone's thread.";
++    recording_.reset();
++    executor_.reset();
++    return OpenOutcome::kFailed;
++  }
++  connected_.Wait();
++  return outcome_;
++}
++
++void AudioInputStreamDesktopOS::Start(AudioInputCallback* callback) {
++  DCHECK(callback);
++  if (outcome_ != OpenOutcome::kSuccess) {
++    callback->OnError(AudioInputCallback::Error::kStartupFailed);
++    return;
++  }
++  {
++    base::AutoLock lock(lock_);
++    callback_ = callback;
++  }
++  executor_->post([this] { executor_->spawn(Record(++run_)); });
++}
++
++void AudioInputStreamDesktopOS::Stop() {
++  {
++    base::AutoLock lock(lock_);
++    if (!callback_) {
++      return;
++    }
++    callback_ = nullptr;
++  }
++  executor_->post([this] {
++    ++run_;
++    if (active_) {
++      executor_->spawn(SendStop());
++    }
++  });
++}
++
++void AudioInputStreamDesktopOS::Close() {
++  Stop();
++  if (!thread_.is_null()) {
++    executor_->post([this] {
++      active_ = false;
++      executor_->stop();
++    });
++    base::PlatformThread::Join(thread_);
++    thread_ = base::PlatformThreadHandle();
++  }
++  recording_.reset();
++  executor_.reset();
++  // Deletes this.
++  manager_->ReleaseInputStream(this);
++}
++
++// The microphones' level is the person's, and applies to every program.
++double AudioInputStreamDesktopOS::GetMaxVolume() {
++  return 0.0;
++}
++
++void AudioInputStreamDesktopOS::SetVolume(double volume) {}
++
++double AudioInputStreamDesktopOS::GetVolume() {
++  return 0.0;
++}
++
++bool AudioInputStreamDesktopOS::SetAutomaticGainControl(bool enabled) {
++  return false;
++}
++
++bool AudioInputStreamDesktopOS::GetAutomaticGainControl() {
++  return false;
++}
++
++bool AudioInputStreamDesktopOS::IsMuted() {
++  return muted_;
++}
++
++// Echo is canceled by Chromium, from what it plays itself.
++void AudioInputStreamDesktopOS::SetOutputDeviceForAec(
++    const std::string& output_device_id) {}
++
++void AudioInputStreamDesktopOS::ThreadMain() {
++  base::PlatformThread::SetName("DesktopOSMicrophone");
++  executor_->spawn(Run());
++  executor_->run();
++  // Closing the connection stops the recording. Fail every call still
++  // outstanding, then let the coroutines waiting for them finish while what
++  // they use still exists.
++  ++run_;
++  active_ = false;
++  if (transport_) {
++    transport_->close();
++  }
++  executor_->drain();
++  microphones_.reset();
++  transport_.reset();
++  samples_ = nullptr;
++  mapping_ = {};
++}
++
++desktop::base::Task AudioInputStreamDesktopOS::Run() {
++  outcome_ = co_await Connect();
++  active_ = outcome_ == OpenOutcome::kSuccess;
++  connected_.Signal();
++}
++
++desktop::base::Async<AudioInputStream::OpenOutcome>
++AudioInputStreamDesktopOS::Connect() {
++  auto opened = co_await desktop::base::openService(*executor_, "microphone");
++  if (!opened.ok()) {
++    LOG(ERROR) << "DesktopOS's microphone service would not open (error "
++               << static_cast<int>(opened.status()) << ").";
++    co_return opened.status() == desktop::SystemCallError::kAccessDenied
++        ? OpenOutcome::kFailedSystemPermissions
++        : OpenOutcome::kFailed;
++  }
++  transport_ = std::make_unique<desktop::base::rpc::Client>(
++      *executor_, opened.handles.service.take(),
++      desktop::rpc::Microphones::kInterfaceId);
++  microphones_ =
++      std::make_unique<desktop::rpc::Microphones::Client>(*transport_);
++  transport_->start();
++
++  auto listed = co_await microphones_->listRequest().send();
++  if (!listed.ok()) {
++    LOG(ERROR) << "DesktopOS's microphones cannot be listed (error "
++               << static_cast<int>(listed.status()) << ").";
++    co_return OpenOutcome::kFailed;
++  }
++  // Any will do for the one the person chose.
++  bool found = false;
++  for (auto microphone : listed.results().getMicrophones()) {
++    found |=
++        microphone_.empty() || microphone_ == microphone.getIdentity().cStr();
++  }
++  co_return found ? OpenOutcome::kSuccess : OpenOutcome::kFailedDeviceRemoved;
++}
++
++desktop::base::Task AudioInputStreamDesktopOS::Record(uint64_t run) {
++  auto held = co_await recording_->lock();
++  if (!active_ || run != run_) {
++    co_return;
++  }
++  const bool begun = co_await Begin();
++  if (!active_ || run != run_) {
++    co_return;
++  }
++  if (!begun) {
++    Fail(AudioInputCallback::Error::kStartupFailed, "it would not start");
++    co_return;
++  }
++  while (true) {
++    auto next = co_await microphones_->nextRequest().send();
++    if (!active_ || run != run_) {
++      co_return;
++    }
++    if (!next.ok()) {
++      // kCanceled is the last microphone gone.
++      LOG(ERROR) << "A DesktopOS microphone gave error "
++                 << static_cast<int>(next.status());
++      Fail(AudioInputCallback::Error::kRuntimeError, "no more sound came");
++      co_return;
++    }
++    const auto period = next.results();
++    muted_ = period.getMuted();
++    if (!Deliver(period.getPlace(), period.getFrames(), period.getTime(),
++                 period.getPosition())) {
++      Fail(AudioInputCallback::Error::kRuntimeError,
++           "the service sent a period that is not in its pages");
++      co_return;
++    }
++  }
++}
++
++desktop::base::Async<bool> AudioInputStreamDesktopOS::Begin() {
++  auto start = microphones_->startRequest();
++  start.setIdentity(microphone_.c_str());
++  start.setSampleRate(static_cast<uint32_t>(params_.sample_rate()));
++  start.setChannels(static_cast<uint32_t>(params_.channels()));
++  start.setPeriodFrames(static_cast<uint32_t>(params_.frames_per_buffer()));
++  auto started = co_await start.send();
++  if (!started.ok()) {
++    LOG(ERROR) << "DesktopOS's microphone service refused a recording of "
++               << params_.AsHumanReadableString() << " (error "
++               << static_cast<int>(started.status()) << ")";
++    co_return false;
++  }
++
++  place_size_ = started.results().getPlaceSize();
++  places_ = started.results().getPlaces();
++  const desktop::base::Pageset pages{started.handles.pages.release()};
++  desktop::ObjectInfo info{};
++  if (desktop::base::objectInfo(pages.handle(), &info) !=
++          desktop::SystemCallError::kSuccess ||
++      info.type != desktop::ObjectType::kPageset || !places_ ||
++      info.pageset.size / places_ < place_size_) {
++    LOG(ERROR) << "DesktopOS's microphone service sent no pages for its sound.";
++    co_return false;
++  }
++  samples_ = nullptr;
++  uintptr_t address = 0;
++  desktop::VmarHandle vmar;
++  if (desktop::base::vmarReserve(desktop::kCurrentAddressSpace,
++                                 info.pageset.size, 0, &address,
++                                 &vmar) != desktop::SystemCallError::kSuccess) {
++    LOG(ERROR) << "Cannot reserve addresses for a DesktopOS microphone.";
++    co_return false;
++  }
++  mapping_ = desktop::base::Vmar(desktop::base::VmarRef(
++      vmar, address, static_cast<size_t>(info.pageset.size)));
++  desktop::VmarMapRequest request{};
++  request.vmar = vmar;
++  request.requestedStart = address;
++  request.size = static_cast<size_t>(info.pageset.size);
++  request.protection = desktop::MemoryPermissions::kRead;
++  request.maximumProtection = desktop::MemoryPermissions::kRead;
++  request.cache = desktop::MemoryCache::kWriteBack;
++  request.pageset = pages.handle();
++  uintptr_t mapped = 0;
++  if (desktop::base::vmarMap(&request, &mapped) !=
++      desktop::SystemCallError::kSuccess) {
++    LOG(ERROR) << "Cannot map a DesktopOS microphone's sound.";
++    co_return false;
++  }
++  samples_ = reinterpret_cast<const uint8_t*>(mapped);
++  audio_bus_ = AudioBus::Create(params_);
++  heard_ = false;
++  co_return true;
++}
++
++desktop::base::Task AudioInputStreamDesktopOS::SendStop() {
++  // The recording waiting in `next` is told it was canceled.
++  (void)co_await microphones_->stopRequest().send();
++}
++
++bool AudioInputStreamDesktopOS::Deliver(uint32_t place,
++                                        uint32_t frames,
++                                        uint64_t time,
++                                        uint64_t position) {
++  const size_t bytes = size_t{frames} * params_.channels() * kBytesPerSample;
++  if (place >= places_ || bytes > place_size_ ||
++      frames != static_cast<uint32_t>(params_.frames_per_buffer())) {
++    return false;
++  }
++  // SAFETY: Begin checked that `places_` places of `place_size_` bytes are
++  // mapped, and the service leaves this one alone until the next call.
++  const auto samples = UNSAFE_BUFFERS(
++      base::span(samples_.get() + size_t{place} * place_size_, bytes));
++  audio_bus_->FromInterleavedBytes<SignedInt16SampleTypeTraits>(samples);
++
++  AudioGlitchInfo glitch;
++  if (heard_ && position > expected_) {
++    glitch.count = 1;
++    glitch.duration = AudioTimestampHelper::FramesToTime(
++        static_cast<int64_t>(position - expected_), params_.sample_rate());
++  }
++  heard_ = true;
++  expected_ = position + frames;
++
++  base::AutoLock lock(lock_);
++  if (callback_) {
++    // The service's clock is the monotonic one TimeTicks counts.
++    callback_->OnData(audio_bus_.get(),
++                      base::TimeTicks() + base::Microseconds(time),
++                      /*volume=*/1.0, glitch);
++  }
++  return true;
++}
++
++void AudioInputStreamDesktopOS::Fail(AudioInputCallback::Error error,
++                                     const char* message) {
++  LOG(ERROR) << "DesktopOS microphone stopped: " << message;
++  active_ = false;
++  transport_->close();
++  base::AutoLock lock(lock_);
++  if (callback_) {
++    callback_->OnError(error);
++  }
++}
++
++}  // namespace media
+diff --git a/media/audio/desktopos/audio_input_stream_desktopos.h b/media/audio/desktopos/audio_input_stream_desktopos.h
+new file mode 100644
+index 0000000000..9532bd7cfd
+--- /dev/null
++++ b/media/audio/desktopos/audio_input_stream_desktopos.h
+@@ -0,0 +1,126 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef MEDIA_AUDIO_DESKTOPOS_AUDIO_INPUT_STREAM_DESKTOPOS_H_
++#define MEDIA_AUDIO_DESKTOPOS_AUDIO_INPUT_STREAM_DESKTOPOS_H_
++
++#include <base/async.h>
++#include <base/executor.h>
++#include <base/pageset.h>
++#include <base/rpc/client.h>
++#include <base/vmar.h>
++#include <microphones.rpc.h>
++
++#include <atomic>
++#include <cstdint>
++#include <memory>
++#include <string>
++
++#include "base/memory/raw_ptr.h"
++#include "base/synchronization/lock.h"
++#include "base/synchronization/waitable_event.h"
++#include "base/thread_annotations.h"
++#include "base/threading/platform_thread.h"
++#include "media/audio/audio_io.h"
++#include "media/base/audio_parameters.h"
++
++namespace media {
++
++class AudioBus;
++class AudioManagerBase;
++
++// A recording through DesktopOS's microphone service, which shares each
++// microphone between the programs recording from it and converts its rate and
++// channels to what each asked for. Each stream is a connection of its own,
++// with a thread of its own running the connection's executor. The microphone
++// records, and the OS's bar says so, only while the stream is started.
++class AudioInputStreamDesktopOS : public AudioInputStream,
++                                  public base::PlatformThread::Delegate {
++ public:
++  // `microphone` is the identity the service gives a microphone, or empty for
++  // the one the person chose in the OS, which the stream follows. The manager
++  // must outlive the stream.
++  AudioInputStreamDesktopOS(AudioManagerBase* manager,
++                            const AudioParameters& params,
++                            std::string microphone);
++
++  AudioInputStreamDesktopOS(const AudioInputStreamDesktopOS&) = delete;
++  AudioInputStreamDesktopOS& operator=(const AudioInputStreamDesktopOS&) =
++      delete;
++
++  // AudioInputStream:
++  OpenOutcome Open() override;
++  void Start(AudioInputCallback* callback) override;
++  void Stop() override;
++  void Close() override;
++  double GetMaxVolume() override;
++  void SetVolume(double volume) override;
++  double GetVolume() override;
++  bool SetAutomaticGainControl(bool enabled) override;
++  bool GetAutomaticGainControl() override;
++  bool IsMuted() override;
++  void SetOutputDeviceForAec(const std::string& output_device_id) override;
++
++ private:
++  ~AudioInputStreamDesktopOS() override;
++
++  // base::PlatformThread::Delegate:
++  void ThreadMain() override;
++
++  // On the stream's thread.
++  desktop::base::Task Run();
++  desktop::base::Async<OpenOutcome> Connect();
++  // Records until `run` is no longer the current one, or it fails.
++  desktop::base::Task Record(uint64_t run);
++  desktop::base::Async<bool> Begin();
++  desktop::base::Task SendStop();
++  // Gives the callback one period. False if the service sent what it cannot
++  // have.
++  bool Deliver(uint32_t place,
++               uint32_t frames,
++               uint64_t time,
++               uint64_t position);
++  // Stops the stream for good and tells the callback.
++  void Fail(AudioInputCallback::Error error, const char* message);
++
++  const raw_ptr<AudioManagerBase> manager_;
++  const AudioParameters params_;
++  const std::string microphone_;
++
++  base::PlatformThreadHandle thread_;
++  // Signaled once Connect has finished, either way, on the stream's thread.
++  base::WaitableEvent connected_;
++  OpenOutcome outcome_ = OpenOutcome::kFailed;
++
++  // The callback while started. The stream's thread holds the lock while it
++  // calls it, so it is not called once Stop returns.
++  base::Lock lock_;
++  raw_ptr<AudioInputCallback> callback_ GUARDED_BY(lock_) = nullptr;
++
++  // Whether the person muted the microphones, as the last period said.
++  std::atomic<bool> muted_ = false;
++
++  // Everything below belongs to the stream's thread.
++  std::unique_ptr<desktop::base::Executor> executor_;
++  std::unique_ptr<desktop::base::rpc::Client> transport_;
++  std::unique_ptr<desktop::rpc::Microphones::Client> microphones_;
++  // Held by the recording there is, so that one started again waits for the
++  // last to end.
++  std::unique_ptr<desktop::base::AsyncMutex> recording_;
++  desktop::base::Vmar mapping_;
++  raw_ptr<const uint8_t, AllowPtrArithmetic> samples_ = nullptr;
++  uint32_t place_size_ = 0;
++  uint32_t places_ = 0;
++  std::unique_ptr<AudioBus> audio_bus_;
++  // The position the next period has if no sound was lost, once one came.
++  uint64_t expected_ = 0;
++  bool heard_ = false;
++  // Counts each Start and Stop, and whether the connection still works.
++  uint64_t run_ = 0;
++  bool active_ = false;
++};
++
++}  // namespace media
++
++#endif  // MEDIA_AUDIO_DESKTOPOS_AUDIO_INPUT_STREAM_DESKTOPOS_H_
+diff --git a/media/audio/desktopos/audio_manager_desktopos.cc b/media/audio/desktopos/audio_manager_desktopos.cc
+index 2df98fbc9f..b4baab9373 100644
+--- a/media/audio/desktopos/audio_manager_desktopos.cc
++++ b/media/audio/desktopos/audio_manager_desktopos.cc
+@@ -4,6 +4,11 @@
+ 
+ #include "media/audio/desktopos/audio_manager_desktopos.h"
+ 
++#include <base/registry.h>
++#include <base/rpc/client.h>
++#include <microphones.capnp.h>
++#include <microphones.rpc.h>
++
+ #include <algorithm>
+ #include <cstdint>
+ #include <memory>
+@@ -12,8 +17,8 @@
+ #include "base/logging.h"
+ #include "base/time/time.h"
+ #include "media/audio/audio_device_description.h"
++#include "media/audio/desktopos/audio_input_stream_desktopos.h"
+ #include "media/audio/desktopos/audio_output_stream_desktopos.h"
+-#include "media/audio/fake_audio_input_stream.h"
+ #include "media/base/audio_parameters.h"
+ #include "media/base/audio_timestamp_helper.h"
+ #include "media/base/channel_layout.h"
+@@ -38,6 +43,39 @@ int FramesFor(base::TimeDelta period, int sample_rate) {
+                         AudioTimestampHelper::TimeToFrames(period, sample_rate)));
+ }
+ 
++struct Microphones {
++  // By name and identity, and the identity of the one the person chose.
++  AudioDeviceNames names;
++  std::string chosen;
++};
++
++// The microphones there are now, asked over a connection of its own. None
++// where the person has not let the browser use the microphone.
++Microphones ListMicrophones() {
++  Microphones microphones;
++  auto opened = desktop::base::openService("microphone");
++  if (!opened.ok()) {
++    LOG(WARNING) << "DesktopOS's microphone service would not open (error "
++                 << static_cast<int>(opened.status()) << ").";
++    return microphones;
++  }
++  desktop::base::rpc::Client transport(opened.handles.service.take(),
++                                       desktop::rpc::Microphones::kInterfaceId);
++  desktop::rpc::Microphones::Client client(transport);
++  auto listed = client.listRequest().send().wait();
++  if (!listed.ok()) {
++    LOG(ERROR) << "DesktopOS's microphones cannot be listed (error "
++               << static_cast<int>(listed.status()) << ").";
++    return microphones;
++  }
++  for (auto microphone : listed.results().getMicrophones()) {
++    microphones.names.emplace_back(microphone.getName().cStr(),
++                                   microphone.getIdentity().cStr());
++  }
++  microphones.chosen = listed.results().getChosen().cStr();
++  return microphones;
++}
++
+ }  // namespace
+ 
+ AudioManagerDesktopOS::AudioManagerDesktopOS(
+@@ -55,7 +93,22 @@ bool AudioManagerDesktopOS::HasAudioOutputDevices() {
+ }
+ 
+ bool AudioManagerDesktopOS::HasAudioInputDevices() {
+-  return false;
++  return !ListMicrophones().names.empty();
++}
++
++// The default is the microphone the person chose in the OS, whichever that is
++// as it changes.
++bool AudioManagerDesktopOS::GetAudioInputDeviceNames(
++    AudioDeviceNames* device_names) {
++  *device_names = ListMicrophones().names;
++  if (!device_names->empty()) {
++    device_names->push_front(AudioDeviceName::CreateDefault());
++  }
++  return true;
++}
++
++std::string AudioManagerDesktopOS::GetDefaultInputDeviceID() {
++  return ListMicrophones().chosen;
+ }
+ 
+ bool AudioManagerDesktopOS::GetAudioOutputDeviceNames(
+@@ -99,14 +152,29 @@ AudioInputStream* AudioManagerDesktopOS::MakeLinearInputStream(
+     const AudioParameters& params,
+     const std::string& device_id,
+     const LogCallback& log_callback) {
+-  return FakeAudioInputStream::MakeFakeStream(this, params);
++  DCHECK_EQ(AudioParameters::AUDIO_PCM_LINEAR, params.format());
++  return MakeInputStream(params, device_id);
+ }
+ 
+ AudioInputStream* AudioManagerDesktopOS::MakeLowLatencyInputStream(
+     const AudioParameters& params,
+     const std::string& device_id,
+     const LogCallback& log_callback) {
+-  return FakeAudioInputStream::MakeFakeStream(this, params);
++  DCHECK_EQ(AudioParameters::AUDIO_PCM_LOW_LATENCY, params.format());
++  return MakeInputStream(params, device_id);
++}
++
++AudioInputStream* AudioManagerDesktopOS::MakeInputStream(
++    const AudioParameters& params,
++    const std::string& device_id) {
++  if (AudioDeviceDescription::IsLoopbackDevice(device_id)) {
++    LOG(ERROR) << "DesktopOS records no sound that programs play.";
++    return nullptr;
++  }
++  return new AudioInputStreamDesktopOS(
++      this, params,
++      AudioDeviceDescription::IsDefaultDevice(device_id) ? std::string()
++                                                         : device_id);
+ }
+ 
+ // The service plays one or two channels at any rate it takes, so a source's
+diff --git a/media/audio/desktopos/audio_manager_desktopos.h b/media/audio/desktopos/audio_manager_desktopos.h
+index a5182bda73..60d60e855a 100644
+--- a/media/audio/desktopos/audio_manager_desktopos.h
++++ b/media/audio/desktopos/audio_manager_desktopos.h
+@@ -13,8 +13,8 @@
+ 
+ namespace media {
+ 
+-// Output through the DesktopOS audio service, which plays to its one device.
+-// The OS records no sound, so input is silence, as with no microphone.
++// Output through the DesktopOS audio service, which plays to its one device,
++// and input from the microphones of its microphone service.
+ class AudioManagerDesktopOS : public AudioManagerBase {
+  public:
+   AudioManagerDesktopOS(std::unique_ptr<AudioThread> audio_thread,
+@@ -28,7 +28,9 @@ class AudioManagerDesktopOS : public AudioManagerBase {
+   // AudioManager:
+   bool HasAudioOutputDevices() override;
+   bool HasAudioInputDevices() override;
++  bool GetAudioInputDeviceNames(AudioDeviceNames* device_names) override;
+   bool GetAudioOutputDeviceNames(AudioDeviceNames* device_names) override;
++  std::string GetDefaultInputDeviceID() override;
+   AudioParameters GetInputStreamParameters(
+       const std::string& device_id) override;
+   const std::string_view GetName() override;
+@@ -54,6 +56,10 @@ class AudioManagerDesktopOS : public AudioManagerBase {
+   AudioParameters GetPreferredOutputStreamParameters(
+       const std::string& output_device_id,
+       const AudioParameters& input_params) override;
++
++ private:
++  AudioInputStream* MakeInputStream(const AudioParameters& params,
++                                    const std::string& device_id);
+ };
+ 
+ }  // namespace media
+diff --git a/media/device_monitors/BUILD.gn b/media/device_monitors/BUILD.gn
+index c3b0d6594d..76d5c73438 100644
+--- a/media/device_monitors/BUILD.gn
++++ b/media/device_monitors/BUILD.gn
+@@ -43,9 +43,10 @@ source_set("device_monitors") {
+       "device_monitor_desktopos.h",
+     ]
+ 
+-    # The camera service's protocol, and the OS libraries under it, from the
+-    # SDK.
++    # The camera and microphone services' protocols, and the OS libraries under
++    # them, from the SDK.
+     libs = [
++      "capnp-microphones",
+       "capnp-cameras",
+       "capnp-camera",
+       "base-cpp",
+diff --git a/media/device_monitors/device_monitor_desktopos.cc b/media/device_monitors/device_monitor_desktopos.cc
+index 879bf8efb5..086bfb89c7 100644
+--- a/media/device_monitors/device_monitor_desktopos.cc
++++ b/media/device_monitors/device_monitor_desktopos.cc
+@@ -10,6 +10,8 @@
+ #include <base/rpc/client.h>
+ #include <cameras.capnp.h>
+ #include <cameras.rpc.h>
++#include <microphones.capnp.h>
++#include <microphones.rpc.h>
+ 
+ #include <cstdint>
+ #include <utility>
+@@ -34,7 +36,7 @@ class MonitorThread : public base::PlatformThread::Delegate {
+   desktop::base::Executor& executor() { return executor_; }
+ 
+   void ThreadMain() override {
+-    base::PlatformThread::SetName("DesktopOSCameraMonitor");
++    base::PlatformThread::SetName("DesktopOSDeviceMonitor");
+     executor_.run();
+   }
+ 
+@@ -52,9 +54,18 @@ desktop::base::Executor& MonitorExecutor() {
+ // Used only on the executor's thread.
+ class DeviceMonitorDesktopOS::Watcher {
+  public:
++  explicit Watcher(Kind kind) : kind_(kind) {}
++
+   static desktop::base::Task Run(std::shared_ptr<Watcher> watcher) {
+-    // A service that ended is opened again, and lists the cameras anew.
+-    while (co_await watcher->Watch()) {
++    // A service that ended is opened again, and lists the devices anew.
++    if (watcher->kind_ == Kind::kCameras) {
++      while (co_await watcher->Watch<desktop::rpc::Cameras>(
++          "camera", base::SystemMonitor::DEVTYPE_VIDEO_CAPTURE)) {
++      }
++    } else {
++      while (co_await watcher->Watch<desktop::rpc::Microphones>(
++          "microphone", base::SystemMonitor::DEVTYPE_AUDIO)) {
++      }
+     }
+   }
+ 
+@@ -66,33 +77,36 @@ class DeviceMonitorDesktopOS::Watcher {
+   }
+ 
+  private:
+-  // Follows the cameras over one connection. Whether it ended after listing
+-  // them, and so is worth opening again.
+-  desktop::base::Async<bool> Watch() {
++  // Follows a service's list over one connection. Whether it ended after
++  // giving one, and so is worth opening again.
++  template <typename Interface>
++  desktop::base::Async<bool> Watch(const char* service,
++                                   base::SystemMonitor::DeviceType type) {
+     auto opened =
+-        co_await desktop::base::openService(MonitorExecutor(), "camera");
++        co_await desktop::base::openService(MonitorExecutor(), service);
+     if (stopped_) {
+       co_return false;
+     }
+     if (!opened.ok()) {
+-      LOG(WARNING) << "DesktopOS's camera service would not open (error "
++      LOG(WARNING) << "DesktopOS's " << service
++                   << " service would not open (error "
+                    << static_cast<int>(opened.status())
+-                   << "), so cameras are not followed.";
++                   << "), so its devices are not followed.";
+       co_return false;
+     }
+     auto transport = std::make_shared<desktop::base::rpc::Client>(
+         MonitorExecutor(), opened.handles.service.take(),
+-        desktop::rpc::Cameras::kInterfaceId);
++        Interface::kInterfaceId);
+     transport_ = transport;
+-    desktop::rpc::Cameras::Client cameras(*transport);
++    typename Interface::Client client(*transport);
+     transport->start();
+ 
+-    // Zero is answered at once, and each generation after it once a camera
+-    // comes or goes.
++    // Zero is answered at once, and each generation after it once the list
++    // changes.
+     uint32_t generation = 0;
+     bool listed_any = false;
+     while (true) {
+-      auto request = cameras.listRequest();
++      auto request = client.listRequest();
+       request.setSince(generation);
+       auto listed = co_await request.send();
+       if (stopped_) {
+@@ -105,8 +119,7 @@ class DeviceMonitorDesktopOS::Watcher {
+       // The first list ever is what whoever made this reads next.
+       if (listed_before_) {
+         if (auto* monitor = base::SystemMonitor::Get()) {
+-          monitor->ProcessDevicesChanged(
+-              base::SystemMonitor::DEVTYPE_VIDEO_CAPTURE);
++          monitor->ProcessDevicesChanged(type);
+         }
+       }
+       listed_before_ = true;
+@@ -114,13 +127,14 @@ class DeviceMonitorDesktopOS::Watcher {
+     }
+   }
+ 
++  const Kind kind_;
+   std::shared_ptr<desktop::base::rpc::Client> transport_;
+   bool listed_before_ = false;
+   bool stopped_ = false;
+ };
+ 
+-DeviceMonitorDesktopOS::DeviceMonitorDesktopOS()
+-    : watcher_(std::make_shared<Watcher>()) {
++DeviceMonitorDesktopOS::DeviceMonitorDesktopOS(Kind kind)
++    : watcher_(std::make_shared<Watcher>(kind)) {
+   MonitorExecutor().post(
+       [watcher = watcher_] { MonitorExecutor().spawn(Watcher::Run(watcher)); });
+ }
+diff --git a/media/device_monitors/device_monitor_desktopos.h b/media/device_monitors/device_monitor_desktopos.h
+index a36773a681..88920d6135 100644
+--- a/media/device_monitors/device_monitor_desktopos.h
++++ b/media/device_monitors/device_monitor_desktopos.h
+@@ -11,13 +11,16 @@
+ 
+ namespace media {
+ 
+-// Tells base::SystemMonitor when a camera comes or goes, as DesktopOS's camera
+-// service does, for as long as this exists. The service is watched on a thread
+-// of its own, which runs the OS's executor. A browser the person has not let
+-// use the camera hears of none.
++// Tells base::SystemMonitor when a camera or a microphone comes or goes, or the
++// person chooses another microphone, as DesktopOS's services for them do, for
++// as long as this exists. The service is watched on a thread of its own, which
++// runs the OS's executor. A browser the person has not let use the camera or
++// the microphone hears of none.
+ class MEDIA_EXPORT DeviceMonitorDesktopOS {
+  public:
+-  DeviceMonitorDesktopOS();
++  enum class Kind { kCameras, kMicrophones };
++
++  explicit DeviceMonitorDesktopOS(Kind kind);
+   DeviceMonitorDesktopOS(const DeviceMonitorDesktopOS&) = delete;
+   DeviceMonitorDesktopOS& operator=(const DeviceMonitorDesktopOS&) = delete;
+   ~DeviceMonitorDesktopOS();
+diff --git a/sandbox/policy/desktopos/sandbox_policy_desktopos.cc b/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+index 4f97ccc1cf..08b8d2ba0e 100644
+--- a/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
++++ b/sandbox/policy/desktopos/sandbox_policy_desktopos.cc
+@@ -71,7 +71,8 @@ constexpr SandboxConfig kNetworkConfig = {kNetworkUses, kNetworkOptional,
+                                           false};
+ 
+ constexpr const char* kAudioUses[] = {"audio"};
+-constexpr SandboxConfig kAudioConfig = {kAudioUses, {}, false};
++constexpr const char* kAudioOptional[] = {"microphone"};
++constexpr SandboxConfig kAudioConfig = {kAudioUses, kAudioOptional, false};
+ 
+ // The camera service, which has the cameras.
+ constexpr const char* kVideoCaptureOptional[] = {"camera"};

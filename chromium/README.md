@@ -45,7 +45,7 @@ Chromium/headless_command_resources.pak  what --headless's commands show
 Chromium/locales/en-US.pak               American English, the only locale staged
 Chromium/icudtl.dat                      ICU's data
 Chromium/snapshot_blob.bin               V8's snapshot
-Chromium/Manifest.json                   windows, local and internet networks, audio, the camera, stats, open, launcher entries, the GPU, HID devices, phones' passkey advertisements, its secret, jit, Downloads
+Chromium/Manifest.json                   windows, local and internet networks, audio, the camera, the microphone, stats, open, launcher entries, the GPU, HID devices, phones' passkey advertisements, its secret, jit, Downloads
 Chromium/Icons.icons                     its icon, for the launcher and the window's caption
 Chromium/Licenses/Chromium.txt           Chromium's LICENSE
 ```
@@ -82,8 +82,8 @@ aarch64, the build tested under QEMU, links without ThinLTO, which is quicker to
 With the machine stopped, `./ports.py install chromium --arch <arch>` puts the bundle in the
 production build's data volume as `/User/Apps/Chromium`. The launcher lists it as Chromium, and
 the first time it is opened the OS asks, on its review sheet, whether to allow what the manifest
-declares that a person is asked about: the internet, the local network, the camera, HID devices and
-writing its downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
+declares that a person is asked about: the internet, the local network, the camera, the microphone,
+HID devices and writing its downloads folder. From a Terminal it is `/User/Apps/Chromium/Chromium`, which takes Chromium's switches
 and a URL; Chromium's logging goes to standard error with `--enable-logging=stderr`. The browser
 keeps its profiles in `/User/State/Chromium`.
 
@@ -587,15 +587,15 @@ Linux where it is a Unix:
   | Renderer | `/User/Fonts` and `/Desktop/Fonts`, to read | Yes |
   | Network | `network:local`, `network:internet` and `stats`, and the directories it keeps cookies and caches in, to write | No |
   | GPU, and encoding video through VA-API | `loader`, `devices:gpu`, and `/Desktop` to read | No |
-  | Audio, if run in a process of its own | `audio` | No |
+  | Audio, if run in a process of its own | `audio` and `microphone` | No |
   | Video capture | `camera` | No |
   | Service with JIT (the proxy resolver) | Nothing | Yes |
   | Every other utility | Nothing | No |
 
-  `network:local`, `network:internet`, `devices:gpu` and `camera` are asked for as `optional`, since
+  `network:local`, `network:internet`, `devices:gpu`, `camera` and `microphone` are asked for as `optional`, since
   a person may decline them on the [review sheet](https://github.com/desktopos/DesktopOS/blob/master/services/policy.md#the-review-sheet): the
   network service then goes without that reach, the GPU process draws in software and pages find no
-  camera. A directory the browser does not see is left out of a child's view. A child of a type with
+  camera or microphone. A directory the browser does not see is left out of a child's view. A child of a type with
   no sandbox, and every child under `--no-sandbox`, has the browser's authority. Random bytes come
   from `getentropy` rather than `/dev/urandom`, which no view holds. Only the browser makes the
   profile directory.
@@ -663,8 +663,18 @@ Linux where it is a Unix:
   ([latency](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md#latency)), through
   Bluetooth headphones too. A stream that cannot open, as on a machine with no sound device, plays
   to nothing instead. The browser process holds the streams, since Chromium's audio service runs
-  inside it as on Fuchsia, and the manifest declares `audio`. There is one output, the service's,
-  and no input: capture is silence.
+  inside it as on Fuchsia, and the manifest declares `audio`. There is one output, the service's.
+- **Microphones.** `getUserMedia` records from the microphones of the OS's
+  [microphone service](https://github.com/desktopos/DesktopOS/blob/master/services/microphones.md), which the
+  manifest's `microphone` reaches and the review sheet asks about; the browser asks again for each
+  site. The default one is the microphone the person chose in the OS, which a recording follows as
+  that changes, and pages can choose another by name. `AudioInputStreamDesktopOS` (`0117`) records
+  each stream over a connection and a thread of its own, in 10 ms periods at 48 kHz, which the
+  service converts from the device's, and only between a stream's start and stop, so the OS's bar
+  names Chromium only while a page hears something. Muting the microphones in the OS gives pages
+  silence and a muted track. The level is the OS's and Chromium does not change it; its own
+  processing, echo cancellation included, runs on what it records. `DeviceMonitorDesktopOS` follows
+  microphones coming and going as it does cameras. Pages cannot record what other programs play.
 - **Media keys.** A keyboard's play/pause, next, previous and stop keys reach what plays in the
   browser as they reach any program's: while the browser has the focus and something to play, or
   when it started playing last
@@ -940,10 +950,9 @@ than the SDK's release has.
   into, NV12 and P010, both import. Below 360 lines Chromium chooses software unless given
   `--disable-features=ResolutionBasedDecoderPriority`, and it downloads MPEG-2 in a transport stream
   rather than playing it. `chrome://media-internals` names the decoder a stream uses.
-- **Sound** has one output, the OS's, and no input: capture is silence, since DesktopOS records
-  no sound. The delay the browser reports for synchronizing sound with video is an estimate
-  ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is already queued with
-  the audio service, which plays out.
+- **Sound** has one output, the OS's. The delay the browser reports for synchronizing sound with
+  video is an estimate ([sound](#how-it-is-ported)). Flushing a stream cannot take back what is
+  already queued with the audio service, which plays out.
 - **Opening files and links.** Showing a download in its folder opens the folder without selecting
   it, and only for a folder the browser sees: the downloads folder, not the folder of a file saved
   elsewhere, which fails with a line in the log. A link whose scheme nothing installed opens does
