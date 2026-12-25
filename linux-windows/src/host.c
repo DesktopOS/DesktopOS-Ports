@@ -8,6 +8,7 @@
 #include <linux/vm_sockets.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -33,6 +34,9 @@ static struct {
 
 	uint8_t *input;
 	size_t received;
+
+	// This run of the bridge, to each worker it connects to.
+	uint64_t instance;
 } host = {.socket = -1};
 
 bool host_ready(void) {
@@ -156,6 +160,7 @@ static void host_greet(void) {
 	screen_set(host.welcome.width, host.welcome.height, host.welcome.scale);
 	portal_appearance(true);
 	windows_welcomed();
+	host_send(DESKTOP_BRIDGE_ASKED, NULL, 0, NULL, 0);
 	tray_welcomed();
 	notices_welcomed();
 }
@@ -330,7 +335,7 @@ static int host_event(int fd, uint32_t mask, void *data) {
 			return 0;
 		}
 		host.connecting = false;
-		struct desktop_bridge_hello hello = {.version = DESKTOP_BRIDGE_VERSION};
+		struct desktop_bridge_hello hello = {.version = DESKTOP_BRIDGE_VERSION, .instance = host.instance};
 		host_send(DESKTOP_BRIDGE_HELLO, &hello, sizeof(hello), NULL, 0);
 	}
 	if (mask & WL_EVENT_WRITABLE) {
@@ -372,6 +377,10 @@ void host_start(void) {
 	host.retry = wl_event_loop_add_timer(bridge.loop, host_connect, NULL);
 	if (!host.input || !host.retry) {
 		abort();
+	}
+	// Zero, if the kernel has none to give, has no window come back to its place.
+	if (getrandom(&host.instance, sizeof(host.instance), 0) != sizeof(host.instance)) {
+		host.instance = 0;
 	}
 	host_connect(NULL);
 	uint32_t start = now_milliseconds();

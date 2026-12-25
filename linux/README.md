@@ -110,7 +110,11 @@ a copy of those sources for each release that holds the bundle until then.
   from their registries with Go's HTTP client and Alpine's certificates ([registry.go](agent/registry.go)),
   unpacks their layers on the disk ([unpack.go](agent/unpack.go)), sets them up
   ([environments.go](agent/environments.go)), and runs commands in a mount namespace of each, whose
-  root it is ([namespaces.go](agent/namespaces.go)). It sets the limits programs have
+  root it is ([namespaces.go](agent/namespaces.go)). A command on a terminal whose connection ends as
+  the guest is saved keeps the terminal until the same Terminal asks for it again
+  ([terminals.go](agent/terminals.go),
+  [as the computer stops](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#as-the-computer-stops)).
+  It sets the limits programs have
   ([limits.go](agent/limits.go)), gives Linux and each environment the host's time zone
   ([zone.go](agent/zone.go)), and has each environment's fontconfig find the desktop's fonts and
   take its families ([fonts.go](agent/fonts.go),

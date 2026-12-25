@@ -22,7 +22,7 @@ const (
 	dockerPort     = 1027
 	controllerPort = 1028
 
-	protocolVersion = 17
+	protocolVersion = 18
 
 	// The most bytes a message carries: a message with its header fits in 64 KB.
 	mostPayload = 64<<10 - 8
@@ -118,6 +118,12 @@ const (
 	startApplication = 4
 	// The environment is readied and nothing is run, the person asked as for a command.
 	startPrepare = 8
+)
+
+// Save's flags.
+const (
+	// A command on a terminal keeps it, for the Terminal it ran in to come back to (terminals.go).
+	saveTerminals = 1
 )
 
 // SetReport's kinds of report.

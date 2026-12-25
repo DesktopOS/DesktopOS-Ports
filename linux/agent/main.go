@@ -246,6 +246,9 @@ func serveControl(connection *os.File, replays *replayer, reclaims chan<- uint64
 				}
 			}
 		case messageSave:
+			if flags := body.u32(); !body.failed && flags&saveTerminals != 0 {
+				savingTold()
+			}
 			dropCaches()
 			if err := send(messageSaving, nil); err != nil {
 				return err

@@ -73,6 +73,11 @@ GLX to draw with OpenGL, which each then does with its own library.
 | [tray.c](src/tray.c) | Their [tray icons](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#tray-icons) and the menus of those |
 | [program.c](src/program.c) | Which window belongs to a program on the bus |
 
+Windows' numbers are never used twice in a run of the bridge, which tells each worker it connects to a
+number of its own drawn at random, so the host knows a window again after the guest has been saved and
+resumed ([windows that come
+back](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#windows-that-come-back)).
+
 The agent runs it with the sockets programs connect to, `LISTEN_FDNAMES` saying which is which. It
 ends when no program has been connected to it, nor had a tray icon, for half a minute. Started with `--wake`, it connects to
 its own socket and ends, which has the agent start it: the message bus does so for a program that

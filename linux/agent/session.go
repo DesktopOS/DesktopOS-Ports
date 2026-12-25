@@ -111,6 +111,7 @@ func serve(connection *os.File) {
 	given := body.texts()
 	directory := body.text()
 	named := body.text()
+	window := body.text()
 	if body.failed {
 		logf("a malformed start")
 		return
@@ -137,6 +138,12 @@ func serve(connection *os.File) {
 		s.openApplication(user, arguments[0], arguments[1:])
 		return
 	}
+	if s.terminal && window != "" {
+		if c := takeKept(window, named, arguments); c != nil {
+			s.reconnect(c)
+			return
+		}
+	}
 	var inside *environment
 	if named != systemEnvironment {
 		found, shown, err := findEnvironment(named)
@@ -153,7 +160,7 @@ func serve(connection *os.File) {
 		s.exit(0)
 		return
 	}
-	s.run(inside, user, arguments, given, directory)
+	s.run(inside, user, arguments, given, directory, &command{terminal: window, environment: named, arguments: arguments})
 }
 
 // lookPath finds a program as a shell does, on the command's PATH, in a root.
@@ -271,8 +278,9 @@ func startIn(root, directory string, user account) string {
 	return directory
 }
 
-// run runs a command in an environment, or in the image's own userland without one.
-func (s *session) run(inside *environment, user account, arguments, given []string, directory string) {
+// run runs a command in an environment, or in the image's own userland without one. `c` is what it is known by, on a
+// terminal.
+func (s *session) run(inside *environment, user account, arguments, given []string, directory string, c *command) {
 	root, shell, environment := surroundings(inside, user, given)
 	var program string
 	var err error
@@ -332,15 +340,21 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 		return
 	}
 
+	if terminal {
+		c.pid, c.ended, c.controller = pid, ended, controller
+		s.attend(c)
+		return
+	}
+
 	// Output, until every writer has closed its end or, after the process ends, long enough has passed.
 	var reading sync.WaitGroup
 	for index, output := range outputs {
-		reading.Go(func() { s.relay(output, uint32(index+1)) })
+		reading.Go(func() { s.relay(output, uint32(index+1), nil) })
 	}
 
-	// Input and resizes from the worker. The command is hung up on if the connection ends first.
+	// Input from the worker. The command is hung up on if the connection ends first.
 	go func() {
-		s.take(input, controller)
+		s.take(input, nil)
 		children.signal(pid, syscall.SIGHUP)
 	}()
 
@@ -352,10 +366,12 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 	for _, output := range outputs {
 		output.Close()
 	}
-	if !terminal {
-		input.Close()
-	}
+	input.Close()
+	s.finish(status)
+}
 
+// finish tells the worker how the command ended.
+func (s *session) finish(status syscall.WaitStatus) {
 	kind, value := uint32(exitCode), uint32(status.ExitStatus())
 	if status.Signaled() {
 		kind, value = exitSignal, uint32(status.Signal())
@@ -364,11 +380,21 @@ func (s *session) run(inside *environment, user account, arguments, given []stri
 }
 
 // relay sends what is written to `output` until there is no more or its deadline, and then what is there already:
-// nothing a command wrote before it ended is lost, however slowly it is read.
-func (s *session) relay(output *os.File, stream uint32) {
+// nothing a command wrote before it ended is lost, however slowly it is read. `c` is the command whose terminal it is,
+// if one's, which keeps what could not be sent.
+func (s *session) relay(output *os.File, stream uint32, c *command) {
 	buffer := make([]byte, 16<<10)
 	pass := func(count int) bool {
-		return s.send(messageOutput, append(u32Bytes(stream), buffer[:count]...)) == nil
+		if c != nil {
+			c.modes.write(buffer[:count])
+		}
+		if s.send(messageOutput, append(u32Bytes(stream), buffer[:count]...)) == nil {
+			return true
+		}
+		if c != nil {
+			c.unsent = append(c.unsent, buffer[:count]...)
+		}
+		return false
 	}
 	for {
 		count, err := output.Read(buffer)
