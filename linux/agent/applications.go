@@ -559,7 +559,7 @@ func (s *session) openApplication(user account, id string, opened []string) {
 		return
 	}
 
-	root, _, environment := surroundings(inside, user, []string{allowanceVariable(0)})
+	root, _, environment := surroundings(inside, user, []string{allowanceVariable(allowanceApplication)})
 	arguments := entry.expand(opened)
 	program, err := lookPath(root, arguments[0], environment)
 	if err != nil {

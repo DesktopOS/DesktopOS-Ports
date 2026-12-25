@@ -94,6 +94,10 @@ const (
 	messageDesktopAnswer   = 60
 )
 
+// What Desktop has in place of a command's allowed for a program of an application, which no command started: what the
+// person allows the guest's applications.
+const desktopApplication = 0xffffffff
+
 // DesktopAnswer's statuses.
 const (
 	desktopReady   = 0

@@ -32,8 +32,10 @@ const (
 	// The variable that names the command a program runs under, by the agent's number for it, or 0 for none.
 	allowanceName = "DESKTOP_COMMAND"
 
-	// What a program without the variable sends in its place, as one that sudo started has none.
-	allowanceUnknown = 0xffffffff
+	// What a program without the variable sends in its place, as one that sudo started has none, and what the variable
+	// is for the programs of an application, which no command started.
+	allowanceUnknown     = 0xffffffff
+	allowanceApplication = 0xfffffffe
 
 	// The exit statuses for a command that does not run, as a shell's, and for a mistake in how it is asked for.
 	desktopFailed = 127
@@ -41,7 +43,8 @@ const (
 
 	desktopUsage = "usage: desktop COMMAND [ARGUMENT ...]\n" +
 		"  run COMMAND on DesktopOS, which this Linux runs in, and exit with its status\n"
-	desktopDenied = "nothing is allowed. Start this Linux command with linux --desktop PROFILE, such as Inspect."
+	desktopDenied             = "nothing is allowed. Start this Linux command with linux --desktop PROFILE, such as Inspect."
+	desktopRefusedApplication = "nothing is allowed. You can change this in Settings > Privacy on DesktopOS."
 )
 
 // What the commands that run may have the host run: by the agent's number for each, which it keeps when the Terminal
@@ -85,10 +88,13 @@ func (t *allowanceTable) end(number uint32) {
 }
 
 // find gives what the host knows the `linux` of command `number` by, or 0 for none: for allowanceUnknown, the last that
-// allowed anything.
+// allowed anything, and for allowanceApplication, what the person allows applications.
 func (t *allowanceTable) find(number uint32) uint32 {
 	t.Lock()
 	defer t.Unlock()
+	if number == allowanceApplication {
+		return desktopApplication
+	}
 	if number != allowanceUnknown {
 		return t.hosts[number].host
 	}
@@ -201,6 +207,17 @@ func (c *desktopConnection) send(kind uint32, payload []byte) error {
 	return writeMessage(c, kind, payload)
 }
 
+// commandNumber is what names the command this program runs under.
+func commandNumber() uint32 {
+	named, there := os.LookupEnv(allowanceName)
+	if !there {
+		return allowanceUnknown
+	}
+	// One that is not a number names no command.
+	number, _ := strconv.ParseUint(named, 10, 32)
+	return uint32(number)
+}
+
 // dialDesktop connects to the host through the agent, and gives DesktopAnswer's status.
 func dialDesktop() (*desktopConnection, uint32, error) {
 	dialed, err := net.Dial("unix", desktopSocket)
@@ -208,13 +225,8 @@ func dialDesktop() (*desktopConnection, uint32, error) {
 		return nil, 0, err
 	}
 	connection := &desktopConnection{Conn: dialed}
-	number := uint64(allowanceUnknown)
-	if named, there := os.LookupEnv(allowanceName); there {
-		// One that is not a number names no command.
-		number, _ = strconv.ParseUint(named, 10, 32)
-	}
 	status := uint32(desktopRefused)
-	if err = connection.send(messageDesktop, u32Bytes(uint32(number))); err == nil {
+	if err = connection.send(messageDesktop, u32Bytes(commandNumber())); err == nil {
 		var answer message
 		if answer, err = readMessage(connection); err == nil {
 			body := fields{bytes: answer.payload}
@@ -319,14 +331,18 @@ func runOnDesktop(arguments []string) int {
 	}
 
 	connection, status, err := dialDesktop()
+	denied := desktopDenied
+	if commandNumber() == allowanceApplication {
+		denied = desktopRefusedApplication
+	}
 	switch {
 	case err != nil:
 		return fail("DesktopOS did not answer.")
 	case status == desktopRefused && guide:
-		fmt.Printf("%s\nNow, %s\n", desktopUsage, desktopDenied)
+		fmt.Printf("%s\nNow, %s\n", desktopUsage, denied)
 		return 0
 	case status == desktopRefused:
-		return fail(desktopDenied)
+		return fail(denied)
 	case status != desktopReady:
 		return fail("too many commands are running.")
 	}
