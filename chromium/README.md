@@ -816,6 +816,20 @@ Linux where it is a Unix:
   on `SingletonLock` in the profile. A second browser on the same profile, which the roster cannot
   stop when it runs outside it, finds the lock held and ends with `PROFILE_IN_USE`, saying why in the
   log but showing nothing.
+- **After a restart** its windows are where they were, asleep, until one is shown
+  ([restore.md](https://github.com/desktopos/DesktopOS/blob/master/services/restore.md)). The browser gives each
+  window an id, its profile's folder and its first session ID, and what the window held is in Chromium's
+  own last session of the profile (`windows_asleep.h`), with the id as the window's workspace, so that
+  the window keeps it each time it is restored. As the computer stops, the browser ends through
+  `chrome::SessionEnding`, as when a session does on other platforms, so that every window stays in
+  that session, and no page is asked whether it may be left. A browser that starts with windows
+  asleep, whatever it was opened for, first restores all of them, web apps' windows and those of
+  every profile that was open among them, each into its own place, and leaves out windows a person
+  closed while they were asleep; a link or the launcher's row then opens as in a running browser. It
+  does so after a crash or a power cut too, without the bubble that asks. A window whose session is gone
+  comes back with a new tab. Private windows, the developer tools' and other windows that no session holds do
+  not come back, and their titles are not saved. With **Reopen windows** turned off, Chromium starts
+  as its own settings say.
 
 `//chrome` chooses desktop behavior through lists of platforms that name Windows, macOS and Linux;
 DesktopOS joins those lists where it shares the behavior, such as the browser window, the tab

@@ -1,0 +1,1208 @@
+Subject: Bring windows back after DesktopOS restarts, or the browser crashes
+
+A window on DesktopOS outlives its program: after a restart it is where it
+was, asleep, and its frame waits for the program to come back to it (the OS
+checkout's services/restore.md). The browser gives the OS an id for each
+window, its profile's folder and its first session ID, and its session holds
+the id as the window's workspace, so that a window keeps it each time it is
+restored.
+
+A browser that starts with windows asleep, whatever it was opened for, first
+restores from each profile's last session those windows, web apps' among
+them, each into its own place, and leaves out the ones a person closed
+meanwhile. What it was opened for follows as in a running browser. It asks
+nothing after a crash, since the OS starts no program again right after the
+last time. A window whose session is gone comes back with a new tab, and one
+no session holds, as a private one, is not brought back.
+
+As the computer stops, which asks every window to close at once, the browser
+ends through chrome::SessionEnding, as with a session on other platforms, so
+that the last session holds them all.
+---
+ chrome/browser/BUILD.gn                       |   1 +
+ chrome/browser/process_singleton_desktopos.cc |  98 ++++++++++--
+ chrome/browser/sessions/BUILD.gn              |  12 ++
+ chrome/browser/sessions/session_restore.cc    |  33 ++++
+ chrome/browser/sessions/session_service.cc    |  10 +-
+ chrome/browser/sessions/windows_asleep.cc     | 146 ++++++++++++++++++
+ chrome/browser/sessions/windows_asleep.h      |  81 ++++++++++
+ chrome/browser/ui/sessions/BUILD.gn           |   4 +
+ .../session_service_browser_helper.cc         |  54 ++++++-
+ chrome/browser/ui/startup/BUILD.gn            |   7 +
+ .../ui/startup/startup_browser_creator.cc     |  76 +++++++++
+ .../startup/startup_browser_creator_impl.cc   |  14 ++
+ .../desktopos/desktopos_connection.cc         |  12 +-
+ .../platform/desktopos/desktopos_connection.h |   9 +-
+ .../platform/desktopos/desktopos_window.cc    |  83 +++++++++-
+ .../platform/desktopos/desktopos_window.h     |  25 ++-
+ .../desktopos/ozone_platform_desktopos.cc     |   7 +
+ 17 files changed, 648 insertions(+), 24 deletions(-)
+ create mode 100644 chrome/browser/sessions/windows_asleep.cc
+ create mode 100644 chrome/browser/sessions/windows_asleep.h
+
+diff --git a/chrome/browser/BUILD.gn b/chrome/browser/BUILD.gn
+index 415eb30571..9998f1d3af 100644
+--- a/chrome/browser/BUILD.gn
++++ b/chrome/browser/BUILD.gn
+@@ -1748,6 +1748,7 @@ source_set("core") {
+       "shell_integration_desktopos.cc",
+     ]
+     deps += [
++      "//chrome/browser/sessions:windows_asleep",
+       "//components/os_crypt/browser:desktopos_key_provider",
+       "//components/os_crypt/browser:posix_key_provider",
+     ]
+diff --git a/chrome/browser/process_singleton_desktopos.cc b/chrome/browser/process_singleton_desktopos.cc
+index 5b0f51464a..e431826396 100644
+--- a/chrome/browser/process_singleton_desktopos.cc
++++ b/chrome/browser/process_singleton_desktopos.cc
+@@ -12,6 +12,10 @@
+ // launch does on other platforms. Each later opening reaches the browser's
+ // main thread as the command line of a second launch.
+ //
++// A browser that starts with windows asleep (windows_asleep.h) starts by
++// restoring them, whatever it was opened for, which it then does as a later
++// opening would have it do.
++//
+ // The roster cannot stop a browser that runs outside it: one not installed in
+ // /User/Apps, which is no application's instance, or one that could not reach
+ // the Open service. A browser that runs, as the instance or on its own, so
+@@ -23,6 +27,7 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <cerrno>
+ 
+ #include "chrome/browser/process_singleton.h"
+@@ -32,9 +37,11 @@
+ #include <base/process.h>
+ #include <open/instance.h>
+ 
++#include <optional>
+ #include <string>
+ #include <thread>
+ #include <utility>
++#include <vector>
+ 
+ #include "base/command_line.h"
+ #include "base/files/file_path.h"
+@@ -46,7 +53,9 @@
+ #include "base/posix/eintr_wrapper.h"
+ #include "base/task/single_thread_task_runner.h"
+ #include "base/threading/platform_thread.h"
++#include "chrome/browser/sessions/windows_asleep.h"
+ #include "chrome/common/chrome_constants.h"
++#include "chrome/common/chrome_switches.h"
+ 
+ namespace {
+ 
+@@ -83,6 +92,13 @@ desktop::open::Opening OpeningFor(const base::CommandLine& command_line) {
+ base::CommandLine CommandLineFor(const desktop::open::Opening& opening) {
+   base::CommandLine::StringVector argv = {
+       base::CommandLine::ForCurrentProcess()->GetProgram().value()};
++  // What the browser keeps for a window that it comes back to is the id alone.
++  if (!opening.restore.empty()) {
++    base::CommandLine command_line(argv);
++    command_line.AppendSwitchASCII(windows_asleep::kWindowSwitch,
++                                   opening.restore);
++    return command_line;
++  }
+   argv.insert(argv.end(), opening.arguments.begin(), opening.arguments.end());
+   if (!opening.intent.url.empty()) {
+     argv.push_back(opening.intent.url);
+@@ -93,6 +109,38 @@ base::CommandLine CommandLineFor(const desktop::open::Opening& opening) {
+   return base::CommandLine(argv);
+ }
+ 
++// Has the browser, which is starting, restore its windows that are asleep, and
++// returns what it was opened for, to be done after that.
++base::CommandLine RestoreAsleep(const desktop::open::Opening& opening,
++                                base::CommandLine& command_line) {
++  std::vector<std::string> asleep = opening.asleep;
++  if (!opening.restore.empty() &&
++      !std::ranges::contains(asleep, opening.restore)) {
++    asleep.push_back(opening.restore);
++  }
++  windows_asleep::Start(std::move(asleep));
++
++  base::CommandLine after =
++      opening.restore.empty() ? command_line : CommandLineFor(opening);
++  // What the launch entries of the browser and of web apps ask for, of which
++  // the restore is to do nothing.
++  base::CommandLine restoring(command_line.GetProgram());
++  for (const auto& [name, value] : command_line.GetSwitches()) {
++    if (name != switches::kApp && name != switches::kAppId &&
++        name != switches::kIncognito && name != switches::kOpenInNewWindow &&
++        name != switches::kProfileDirectory) {
++      restoring.AppendSwitchNative(name, value);
++    }
++  }
++  restoring.AppendSwitch(switches::kRestoreLastSession);
++  // The windows come back after a crash too. The OS has a person ask for them
++  // when the browser, or the computer, went down again right after the last
++  // time.
++  restoring.AppendSwitch(switches::kHideCrashRestoreBubble);
++  command_line = restoring;
++  return after;
++}
++
+ // Locks the profile directory against another browser for as long as this
+ // one runs, the system dropping the lock when it ends: `busy` when another
+ // holds it. Linux's links of the singleton's names, which a profile used there
+@@ -148,9 +196,17 @@ class ProcessSingleton::DesktopOSWatcher {
+ 
+   ~DesktopOSWatcher() { Stop(); }
+ 
++  // Has the browser do this once it has started, before any later opening.
++  void DoFirst(base::CommandLine command_line) {
++    first_ = std::move(command_line);
++  }
++
+   void Start(NotificationCallback callback,
+              scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+     CHECK(executor_.valid());
++    if (first_) {
++      Post(callback, *task_runner, *std::exchange(first_, std::nullopt));
++    }
+     executor_.spawn(Follow(this, std::move(callback), std::move(task_runner)));
+     thread_ = std::thread([this] {
+       base::PlatformThread::SetName("DesktopOSOpenings");
+@@ -174,6 +230,25 @@ class ProcessSingleton::DesktopOSWatcher {
+   }
+ 
+  private:
++  // Gives the main thread a second launch's command line.
++  static void Post(const NotificationCallback& callback,
++                   base::SingleThreadTaskRunner& task_runner,
++                   base::CommandLine command_line) {
++    task_runner.PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](NotificationCallback callback, base::CommandLine command_line) {
++              // False while the browser shuts down, when the opening is
++              // lost, as one is that reaches an instance as it ends.
++              if (!callback.Run(std::move(command_line),
++                                base::FilePath("/"))) {
++                LOG(WARNING) << "An opening reached the browser as it shut "
++                                "down, and was dropped.";
++              }
++            },
++            callback, std::move(command_line)));
++  }
++
+   static desktop::base::Task Follow(
+       DesktopOSWatcher* watcher,
+       NotificationCallback callback,
+@@ -182,20 +257,7 @@ class ProcessSingleton::DesktopOSWatcher {
+       auto status = SystemCallError::kSuccess;
+       while (auto opening =
+                  desktop::open::readOpening(watcher->openings_, status)) {
+-        task_runner->PostTask(
+-            FROM_HERE,
+-            base::BindOnce(
+-                [](NotificationCallback callback,
+-                   base::CommandLine command_line) {
+-                  // False while the browser shuts down, when the opening is
+-                  // lost, as one is that reaches an instance as it ends.
+-                  if (!callback.Run(std::move(command_line),
+-                                    base::FilePath("/"))) {
+-                    LOG(WARNING) << "An opening reached the browser as it "
+-                                    "shut down, and was dropped.";
+-                  }
+-                },
+-                callback, CommandLineFor(*opening)));
++        Post(callback, *task_runner, CommandLineFor(*opening));
+       }
+       if (watcher->stopped_) {
+         co_return;
+@@ -228,6 +290,7 @@ class ProcessSingleton::DesktopOSWatcher {
+ 
+   desktop::base::Executor executor_;
+   desktop::base::Channel openings_;
++  std::optional<base::CommandLine> first_;
+   bool stopped_ = false;
+   std::thread thread_;
+ };
+@@ -252,6 +315,7 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessOrCreate() {
+   desktop::base::Channel started(desktop::ChannelHandle(static_cast<uint64_t>(
+       desktop::base::takeStartupHandle(desktop::base::kIntentStartupHandle))));
+   if (started.valid()) {
++    std::optional<base::CommandLine> after;
+     auto status = SystemCallError::kSuccess;
+     if (auto opening = desktop::open::readOpening(started, status)) {
+       if (!opening->intent.url.empty()) {
+@@ -260,8 +324,14 @@ ProcessSingleton::NotifyResult ProcessSingleton::NotifyOtherProcessOrCreate() {
+       for (const auto& file : opening->intent.files) {
+         command_line->AppendArgPath(base::FilePath(file.path));
+       }
++      if (!opening->asleep.empty() || !opening->restore.empty()) {
++        after = RestoreAsleep(*opening, *command_line);
++      }
+     }
+     watcher_ = std::make_unique<DesktopOSWatcher>(std::move(started));
++    if (after) {
++      watcher_->DoFirst(std::move(*after));
++    }
+     return LockOrEnd();
+   }
+ 
+diff --git a/chrome/browser/sessions/BUILD.gn b/chrome/browser/sessions/BUILD.gn
+index 92c6ac9b37..3e6c70a51a 100644
+--- a/chrome/browser/sessions/BUILD.gn
++++ b/chrome/browser/sessions/BUILD.gn
+@@ -62,6 +62,14 @@ source_set("sessions") {
+   }
+ }
+ 
++if (is_desktopos) {
++  source_set("windows_asleep") {
++    public = [ "windows_asleep.h" ]
++    sources = [ "windows_asleep.cc" ]
++    public_deps = [ "//base" ]
++  }
++}
++
+ source_set("impl") {
+   sources = [
+     "chrome_serialized_navigation_driver.cc",
+@@ -168,6 +176,10 @@ source_set("impl") {
+       deps += [ "//ui/ozone" ]
+     }
+ 
++    if (is_desktopos) {
++      deps += [ ":windows_asleep" ]
++    }
++
+     if (is_chromeos) {
+       deps += [
+         "//ash",
+diff --git a/chrome/browser/sessions/session_restore.cc b/chrome/browser/sessions/session_restore.cc
+index e21bf8de37..85d12f2bf0 100644
+--- a/chrome/browser/sessions/session_restore.cc
++++ b/chrome/browser/sessions/session_restore.cc
+@@ -118,6 +118,10 @@
+ #include "ui/base/page_transition_types.h"
+ #include "ui/base/window_open_disposition.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/sessions/windows_asleep.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/constants/ash_features.h"
+ #include "ash/metrics/login_unlock_throughput_recorder.h"
+@@ -366,6 +370,9 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+   bool synchronous() const { return synchronous_; }
+ 
+   BrowserWindowInterface* Restore() {
++#if BUILDFLAG(IS_DESKTOPOS)
++    restored_windows_ = windows_asleep::TakeRestored(profile_->GetPath());
++#endif
+     if (restore_browser_) {
+       SessionServiceBase* service =
+           SessionServiceFactory::GetForProfileForSessionRestore(profile_);
+@@ -717,6 +724,11 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+     BrowserWindowInterface* result =
+         ProcessSessionWindows(windows, active_window_id, restored_tabs,
+                               &window_count, &tab_count, &counts);
++#if BUILDFLAG(IS_DESKTOPOS)
++    if (restored_windows_) {
++      windows_asleep::Restored(profile_->GetPath(), *restored_windows_);
++    }
++#endif
+     if (log_event_) {
+       LogSessionServiceRestoreEvent(profile_, window_count, tab_count,
+                                     read_error_);
+@@ -749,6 +761,16 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+           return provider->registrar_unsafe().IsPreventCloseEnabled(app_id);
+         });
+     windows->erase(to_remove.begin(), to_remove.end());
++#elif BUILDFLAG(IS_DESKTOPOS)
++    if (restored_windows_) {
++      std::erase_if(
++          *windows,
++          [this](const std::unique_ptr<sessions::SessionWindow>& window) {
++            return !restored_windows_->contains(
++                windows_asleep::WindowOf(profile_->GetPath(), window->workspace,
++                                         window->window_id.id()));
++          });
++    }
+ #endif  // BUIDLFLAG(IS_CHROMEOS)
+   }
+ 
+@@ -850,7 +872,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+             BrowserTypeForWindowType(window->type), window->bounds,
+             window->workspace, window->visible_on_all_workspaces, show_state,
+             window->app_name, window->user_title, window->extra_data,
++#if BUILDFLAG(IS_DESKTOPOS)
++            windows_asleep::WindowOf(profile_->GetPath(), window->workspace,
++                                     window->window_id.id()));
++#else
+             window->window_id.id());
++#endif
+ 
+ #if BUILDFLAG(IS_CHROMEOS)
+         aura::Window* browser_window = browser->GetWindow()->GetNativeWindow();
+@@ -1539,6 +1566,12 @@ class SessionRestoreImpl : public BrowserCollectionObserver {
+   // Set to true if reading the last commands encountered an error.
+   bool read_error_ = false;
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The windows to bring back, by their IDs in the last session, or nothing
++  // for all of them.
++  std::optional<std::set<int32_t>> restored_windows_;
++#endif
++
+   base::WeakPtrFactory<SessionRestoreImpl> weak_factory_{this};
+ };
+ 
+diff --git a/chrome/browser/sessions/session_service.cc b/chrome/browser/sessions/session_service.cc
+index 2293349695..c514225399 100644
+--- a/chrome/browser/sessions/session_service.cc
++++ b/chrome/browser/sessions/session_service.cc
+@@ -602,8 +602,14 @@ bool SessionService::RestoreIfNecessary(const StartupTabs& startup_tabs,
+       MoveCurrentSessionToLastSession();
+       move_on_new_browser_ = false;
+     }
+-    SessionStartupPref pref = StartupBrowserCreator::GetSessionStartupPref(
+-        *base::CommandLine::ForCurrentProcess(), profile());
++    base::CommandLine command_line = *base::CommandLine::ForCurrentProcess();
++#if BUILDFLAG(IS_DESKTOPOS)
++    // It has the browser restore its windows that are asleep as it starts
++    // (windows_asleep.h), and says nothing of a window opened later.
++    command_line.RemoveSwitch(switches::kRestoreLastSession);
++#endif
++    SessionStartupPref pref =
++        StartupBrowserCreator::GetSessionStartupPref(command_line, profile());
+     sessions::TabRestoreService* tab_restore_service =
+         TabRestoreServiceFactory::GetForProfileIfExisting(profile());
+ 
+diff --git a/chrome/browser/sessions/windows_asleep.cc b/chrome/browser/sessions/windows_asleep.cc
+new file mode 100644
+index 0000000000..edb66263ca
+--- /dev/null
++++ b/chrome/browser/sessions/windows_asleep.cc
+@@ -0,0 +1,146 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "chrome/browser/sessions/windows_asleep.h"
++
++#include <algorithm>
++#include <utility>
++
++#include "base/no_destructor.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
++#include "base/strings/string_util.h"
++
++namespace windows_asleep {
++namespace {
++
++struct State {
++  std::set<std::string> asleep;
++  std::string wanted;
++  // Whether the next restore brings back the window wanted alone.
++  bool alone = false;
++  std::multiset<std::string> open;
++  // Those a restore under way brings back.
++  std::set<std::string> coming;
++};
++
++State& Get() {
++  static base::NoDestructor<State> state;
++  return *state;
++}
++
++}  // namespace
++
++std::string PrefixOf(const base::FilePath& profile) {
++  // An id has at most 64 characters.
++  constexpr size_t kLongest = 48;
++  std::string prefix = profile.BaseName().value().substr(0, kLongest);
++  std::ranges::replace_if(
++      prefix, [](char c) { return !base::IsAsciiAlphaNumeric(c); }, '-');
++  return prefix;
++}
++
++std::string IdFor(const base::FilePath& profile, int32_t window) {
++  return base::StrCat({PrefixOf(profile), "-", base::NumberToString(window)});
++}
++
++std::optional<int32_t> WindowIn(const base::FilePath& profile,
++                                std::string_view id) {
++  std::optional<std::string_view> number =
++      base::RemovePrefix(id, base::StrCat({PrefixOf(profile), "-"}));
++  int32_t window = 0;
++  if (!number || !base::StringToInt(*number, &window) || window <= 0) {
++    return std::nullopt;
++  }
++  return window;
++}
++
++int32_t WindowOf(const base::FilePath& profile,
++                 std::string_view workspace,
++                 int32_t session_id) {
++  return WindowIn(profile, workspace).value_or(session_id);
++}
++
++void Start(std::vector<std::string> ids) {
++  Get().asleep = {ids.begin(), ids.end()};
++}
++
++bool Any() {
++  return !Get().asleep.empty();
++}
++
++bool AnyIn(const base::FilePath& profile) {
++  return std::ranges::any_of(Get().asleep, [&](const std::string& id) {
++    return WindowIn(profile, id).has_value();
++  });
++}
++
++std::optional<std::set<int32_t>> TakeRestored(const base::FilePath& profile) {
++  State& state = Get();
++  if (state.alone) {
++    if (std::optional<int32_t> window = WindowIn(profile, state.wanted)) {
++      state.alone = false;
++      state.coming.insert(state.wanted);
++      return std::set<int32_t>{*window};
++    }
++  }
++  std::set<int32_t> windows;
++  std::erase_if(state.asleep, [&](const std::string& id) {
++    std::optional<int32_t> window = WindowIn(profile, id);
++    if (window) {
++      windows.insert(*window);
++      state.coming.insert(id);
++    }
++    return window.has_value();
++  });
++  if (windows.empty()) {
++    return std::nullopt;
++  }
++  return windows;
++}
++
++void Restored(const base::FilePath& profile, const std::set<int32_t>& windows) {
++  for (int32_t window : windows) {
++    Get().coming.erase(IdFor(profile, window));
++  }
++}
++
++void Want(std::string id) {
++  State& state = Get();
++  state.asleep.erase(id);
++  state.wanted = std::move(id);
++  state.alone = true;
++}
++
++std::optional<int32_t> TakeWanted(const base::FilePath& profile) {
++  State& state = Get();
++  std::optional<int32_t> window = WindowIn(profile, state.wanted);
++  if (window) {
++    state.wanted.clear();
++    state.alone = false;
++  }
++  return window;
++}
++
++void Opened(const std::string& id) {
++  State& state = Get();
++  state.open.insert(id);
++  if (state.wanted == id) {
++    state.wanted.clear();
++    state.alone = false;
++  }
++}
++
++void Closed(const std::string& id) {
++  std::multiset<std::string>& open = Get().open;
++  if (auto found = open.find(id); found != open.end()) {
++    open.erase(found);
++  }
++}
++
++bool IsComing(const std::string& id) {
++  return Get().open.contains(id) || Get().coming.contains(id);
++}
++
++}  // namespace windows_asleep
+diff --git a/chrome/browser/sessions/windows_asleep.h b/chrome/browser/sessions/windows_asleep.h
+new file mode 100644
+index 0000000000..51f28777fb
+--- /dev/null
++++ b/chrome/browser/sessions/windows_asleep.h
+@@ -0,0 +1,81 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef CHROME_BROWSER_SESSIONS_WINDOWS_ASLEEP_H_
++#define CHROME_BROWSER_SESSIONS_WINDOWS_ASLEEP_H_
++
++#include <stdint.h>
++
++#include <optional>
++#include <set>
++#include <string>
++#include <string_view>
++#include <vector>
++
++#include "base/files/file_path.h"
++
++// On DesktopOS a window outlives the browser: after the computer restarts, or
++// the browser ends without closing it, it is where it was, asleep, and its
++// frame, title and place wait for the browser to come back to it (the OS
++// checkout's services/restore.md). The browser gives the OS nothing but an id
++// for each window, which names the window in its profile's last session, and
++// restores of that session the windows that are asleep. Used on the UI thread.
++namespace windows_asleep {
++
++// Given to a running browser as a person comes to the window it names, which
++// is asleep.
++inline constexpr char kWindowSwitch[] = "restore-window";
++
++// What the ids of a profile's windows begin with, before a "-": the name of its
++// folder, `profile`, such as "Profile 1", in the characters an id may have.
++std::string PrefixOf(const base::FilePath& profile);
++
++// The id of the profile's window `window`, and the window `id` names, if it is
++// one of the profile's. A window is known by its first session ID for as long
++// as it comes back.
++std::string IdFor(const base::FilePath& profile, int32_t window);
++std::optional<int32_t> WindowIn(const base::FilePath& profile,
++                                std::string_view id);
++
++// The window whose session ID is `session_id` in the profile's last session,
++// which holds its id as its workspace (DesktopOSWindow::GetWorkspace).
++int32_t WindowOf(const base::FilePath& profile,
++                 std::string_view workspace,
++                 int32_t session_id);
++
++// The browser started with these windows asleep.
++void Start(std::vector<std::string> ids);
++
++// Whether the browser started with windows asleep that it has not restored, any
++// or of one profile's.
++bool Any();
++bool AnyIn(const base::FilePath& profile);
++
++// Which windows of its last session (WindowOf) the profile's restore, which is
++// starting, brings back, or nothing for all of them. A profile's first brings
++// back those that were asleep as the browser started, if any were; the others a
++// person closed. The next after Want brings back that window alone.
++std::optional<std::set<int32_t>> TakeRestored(const base::FilePath& profile);
++
++// That restore has opened those of `windows` that the session held.
++void Restored(const base::FilePath& profile, const std::set<int32_t>& windows);
++
++// The person came to the window `id`, which is asleep. If its session does not
++// hold it, the next new window of its profile's takes its place.
++void Want(std::string id);
++
++// The window wanted, if it is one of the profile's, which is wanted no longer.
++std::optional<int32_t> TakeWanted(const base::FilePath& profile);
++
++// The window `id` opened or closed.
++void Opened(const std::string& id);
++void Closed(const std::string& id);
++
++// Whether the window `id` is open, or a restore that has not finished brings it
++// back.
++bool IsComing(const std::string& id);
++
++}  // namespace windows_asleep
++
++#endif  // CHROME_BROWSER_SESSIONS_WINDOWS_ASLEEP_H_
+diff --git a/chrome/browser/ui/sessions/BUILD.gn b/chrome/browser/ui/sessions/BUILD.gn
+index be1e877ccb..4db709bcf7 100644
+--- a/chrome/browser/ui/sessions/BUILD.gn
++++ b/chrome/browser/ui/sessions/BUILD.gn
+@@ -34,4 +34,8 @@ source_set("sessions") {
+   if (use_ozone) {
+     deps += [ "//ui/ozone" ]
+   }
++
++  if (is_desktopos) {
++    deps += [ "//chrome/browser/sessions:windows_asleep" ]
++  }
+ }
+diff --git a/chrome/browser/ui/sessions/session_service_browser_helper.cc b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+index 8844199eba..a21f3e3035 100644
+--- a/chrome/browser/ui/sessions/session_service_browser_helper.cc
++++ b/chrome/browser/ui/sessions/session_service_browser_helper.cc
+@@ -26,6 +26,10 @@
+ #include "components/tabs/public/tab_group.h"
+ #include "content/public/browser/web_contents.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/sessions/windows_asleep.h"
++#endif
++
+ namespace {
+ 
+ void UpdateTabGroupSessionMetadata(Profile& profile,
+@@ -44,6 +48,27 @@ void UpdateTabGroupSessionMetadata(Profile& profile,
+   session_service->SetTabGroupMetadata(session_id, group_id, visual_data);
+ }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++// Whether the last session holds a window, as SessionService's and
++// AppSessionService's ShouldTrackBrowser say of one that is made.
++bool ComesBack(BrowserWindowInterface::Type type,
++               const BrowserWindowCreateParams& params) {
++  if (params.omit_from_session_restore) {
++    return false;
++  }
++  switch (type) {
++    case BrowserWindowInterface::TYPE_NORMAL:
++    case BrowserWindowInterface::TYPE_POPUP:
++      return true;
++    case BrowserWindowInterface::TYPE_APP:
++    case BrowserWindowInterface::TYPE_APP_POPUP:
++      return params.is_trusted_source;
++    default:
++      return false;
++  }
++}
++#endif
++
+ }  // namespace
+ 
+ DEFINE_USER_DATA(SessionServiceBrowserHelper);
+@@ -71,6 +96,25 @@ SessionServiceBrowserHelper::SessionServiceBrowserHelper(
+ #if BUILDFLAG(IS_OZONE)
+   SessionServiceBase* session_service =
+       GetAppropriateSessionServiceForSessionRestore(&*profile_, browser_type_);
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The OS keeps the window's place under an id that names it in its profile
++  // (windows_asleep.h), so the profile stands for the platform's session. A
++  // window without one, as a private one or one of the developer tools, does
++  // not come back.
++  if (session_service && ComesBack(browser_type_, CHECK_DEREF(create_params))) {
++    int32_t restored = CHECK_DEREF(create_params).restore_id;
++    if (restored <= 0 && browser_type_ == BrowserWindowInterface::TYPE_NORMAL) {
++      restored = windows_asleep::TakeWanted(profile_->GetPath()).value_or(0);
++    }
++    platform_session_data_ = ui::PlatformSessionWindowData{
++        .session_id = windows_asleep::PrefixOf(profile_->GetPath()),
++        .window_id = restored > 0 ? restored : session_id_.id(),
++        .restore_id =
++            restored > 0 ? std::optional<int32_t>(restored) : std::nullopt};
++    windows_asleep::Opened(windows_asleep::IdFor(
++        profile_->GetPath(), platform_session_data_->window_id));
++  }
++#else
+   if (session_service && session_service->GetPlatformSessionId()) {
+     const int32_t restore_id = CHECK_DEREF(create_params).restore_id;
+     platform_session_data_ = ui::PlatformSessionWindowData{
+@@ -79,10 +123,18 @@ SessionServiceBrowserHelper::SessionServiceBrowserHelper(
+         .restore_id =
+             restore_id > 0 ? std::optional<int32_t>(restore_id) : std::nullopt};
+   }
++#endif  // BUILDFLAG(IS_DESKTOPOS)
+ #endif  // BUILDFLAG(IS_OZONE)
+ }
+ 
+-SessionServiceBrowserHelper::~SessionServiceBrowserHelper() = default;
++SessionServiceBrowserHelper::~SessionServiceBrowserHelper() {
++#if BUILDFLAG(IS_DESKTOPOS)
++  if (platform_session_data_) {
++    windows_asleep::Closed(windows_asleep::IdFor(
++        profile_->GetPath(), platform_session_data_->window_id));
++  }
++#endif
++}
+ 
+ void SessionServiceBrowserHelper::OnTabStripModelChanged(
+     TabStripModel* tab_strip_model,
+diff --git a/chrome/browser/ui/startup/BUILD.gn b/chrome/browser/ui/startup/BUILD.gn
+index 8f71ba32dd..a7e959d438 100644
+--- a/chrome/browser/ui/startup/BUILD.gn
++++ b/chrome/browser/ui/startup/BUILD.gn
+@@ -339,6 +339,13 @@ source_set("impl") {
+     ]
+   }
+ 
++  if (is_desktopos) {
++    deps += [
++      "//chrome/browser/sessions",
++      "//chrome/browser/sessions:windows_asleep",
++    ]
++  }
++
+   if (is_win || is_mac || is_linux || is_desktopos) {
+     sources += [
+       "first_run_service.cc",
+diff --git a/chrome/browser/ui/startup/startup_browser_creator.cc b/chrome/browser/ui/startup/startup_browser_creator.cc
+index be05049fb5..da3f912612 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator.cc
+@@ -98,6 +98,12 @@
+ #include "extensions/common/switches.h"
+ #include "printing/buildflags/buildflags.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/sessions/session_restore.h"
++#include "chrome/browser/sessions/windows_asleep.h"
++#include "chrome/browser/ui/startup/startup_tab.h"
++#endif
++
+ #if BUILDFLAG(IS_CHROMEOS)
+ #include "ash/constants/ash_switches.h"
+ #include "chrome/browser/ash/app_mode/app_launch_utils.h"
+@@ -221,6 +227,13 @@ StartupProfileMode GetStartupProfileMode(
+     return StartupProfileMode::kBrowserWindow;
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // Nor when it starts for its windows that are asleep.
++  if (windows_asleep::Any()) {
++    return StartupProfileMode::kBrowserWindow;
++  }
++#endif
++
+   // Don't show the picker if a certain profile (or an incognito window in the
+   // default profile) is explicitly requested.
+   if (profiles::IsGuestModeRequested(command_line,
+@@ -661,6 +674,51 @@ std::optional<bool> MaybeHandleValidateCrx(
+ 
+ }  // namespace
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++namespace {
++
++// A person came to the window `id`, which is asleep: restores it from its
++// profile's last session, or if that does not hold it, opens a new window in
++// its place, unless it is open or on its way already (windows_asleep.h).
++void ComeBackTo(const std::string& id) {
++  if (windows_asleep::IsComing(id)) {
++    return;
++  }
++  ProfileManager* profile_manager = g_browser_process->profile_manager();
++  for (const ProfileAttributesEntry* entry :
++       profile_manager->GetProfileAttributesStorage()
++           .GetAllProfilesAttributes()) {
++    if (!windows_asleep::WindowIn(entry->GetPath(), id)) {
++      continue;
++    }
++    if (entry->IsSigninRequired()) {
++      LOG(WARNING) << "A window's profile is locked, so it is left asleep.";
++      return;
++    }
++    profile_manager->CreateProfileAsync(
++        entry->GetPath(),
++        base::BindOnce(
++            [](const std::string& id, Profile* profile) {
++              if (!profile || windows_asleep::IsComing(id)) {
++                return;
++              }
++              windows_asleep::Want(id);
++              SessionRestore::RestoreSession(
++                  profile, nullptr,
++                  SessionRestore::RESTORE_BROWSER |
++                      SessionRestore::RESTORE_APPS |
++                      SessionRestore::ALWAYS_CREATE_TABBED_BROWSER,
++                  StartupTabs());
++            },
++            id));
++    return;
++  }
++  LOG(WARNING) << "A window's profile is gone, so it is left asleep.";
++}
++
++}  // namespace
++#endif
++
+ StartupBrowserCreator::StartupBrowserCreator() = default;
+ 
+ StartupBrowserCreator::~StartupBrowserCreator() {
+@@ -1416,6 +1474,12 @@ void StartupBrowserCreator::ProcessLastOpenedProfiles(
+                                                  switch_pair.second);
+   }
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++  // The windows it brings back stay where they were (windows_asleep.h), so
++  // that what the browser was opened for comes forward instead of one of them.
++  const bool coming_back = windows_asleep::Any();
++#endif
++
+   // Launch the profiles in the order they became active.
+   for (Profile* profile : last_opened_profiles) {
+     DCHECK(!profile->IsGuestSession());
+@@ -1469,6 +1533,11 @@ void StartupBrowserCreator::ProcessLastOpenedProfiles(
+   } else  // NOLINT
+ #endif
+   {
++#if BUILDFLAG(IS_DESKTOPOS)
++    if (coming_back) {
++      return;
++    }
++#endif
+     ProfileLaunchObserver::set_profile_to_activate(last_used_profile);
+   }
+ }
+@@ -1551,6 +1620,13 @@ void StartupBrowserCreator::ProcessCommandLineAlreadyRunning(
+     const base::CommandLine& command_line,
+     const base::FilePath& cur_dir,
+     const StartupProfilePathInfo& profile_path_info) {
++#if BUILDFLAG(IS_DESKTOPOS)
++  if (command_line.HasSwitch(windows_asleep::kWindowSwitch)) {
++    ComeBackTo(command_line.GetSwitchValueASCII(windows_asleep::kWindowSwitch));
++    return;
++  }
++#endif
++
+   if (profile_path_info.mode == StartupProfileMode::kError) {
+     return;
+   }
+diff --git a/chrome/browser/ui/startup/startup_browser_creator_impl.cc b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+index c19d4ba646..c8890d94bb 100644
+--- a/chrome/browser/ui/startup/startup_browser_creator_impl.cc
++++ b/chrome/browser/ui/startup/startup_browser_creator_impl.cc
+@@ -73,6 +73,10 @@
+ #include "ui/base/window_open_disposition.h"
+ #include "url/origin.h"
+ 
++#if BUILDFLAG(IS_DESKTOPOS)
++#include "chrome/browser/sessions/windows_asleep.h"
++#endif
++
+ #if BUILDFLAG(IS_LINUX)
+ #include "base/nix/xdg_util.h"
+ #include "ui/display/screen.h"
+@@ -116,6 +120,9 @@ bool ShouldRestoreApps(bool is_post_restart, Profile* profile) {
+ #if BUILDFLAG(IS_CHROMEOS)
+   // In ChromeOS, restore apps only when there are apps launched before reboot.
+   return full_restore::HasAppTypeBrowser(profile->GetPath());
++#elif BUILDFLAG(IS_DESKTOPOS)
++  // The windows asleep may be apps' (windows_asleep.h).
++  return is_post_restart || windows_asleep::AnyIn(profile->GetPath());
+ #else
+   return is_post_restart;
+ #endif
+@@ -576,6 +583,13 @@ void StartupBrowserCreatorImpl::DetermineURLsAndLaunch(
+         browser_defaults::kAlwaysCreateTabbedBrowserOnSessionRestore,
+         has_create_browser_switch, was_mac_login_or_resume,
+         restore_tabbed_browser);
++#if BUILDFLAG(IS_DESKTOPOS)
++    // The browser started for its windows that are asleep, and opens no other
++    // beside them (windows_asleep.h).
++    if (windows_asleep::AnyIn(profile_->GetPath())) {
++      restore_options &= ~SessionRestore::ALWAYS_CREATE_TABBED_BROWSER;
++    }
++#endif
+   }
+ 
+   BrowserWindowInterface* browser = RestoreOrCreateBrowser(
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 3c109d9215..2caa168605 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -153,6 +153,8 @@ void DesktopOSWindowConnection::Open(
+     std::string title,
+     uint32_t placement,
+     std::string entry,
++    std::string restore,
++    std::string restored,
+     scoped_refptr<base::SequencedTaskRunner> ui_runner,
+     base::WeakPtr<DesktopOSWindow> window) {
+   auto& connection = DesktopOSConnection::Get();
+@@ -162,6 +164,8 @@ void DesktopOSWindowConnection::Open(
+                                     std::move(ui_runner), window);
+   self->title_ = std::move(title);
+   self->entry_ = std::move(entry);
++  self->restore_ = std::move(restore);
++  self->restored_ = std::move(restored);
+   self->window_.setTranslucent(translucent);
+   connection.windows_[widget] = self;
+   connection.executor().spawn(self->Start());
+@@ -722,7 +726,13 @@ desktop::base::Task DesktopOSWindowConnection::Start() {
+   if (!popup_) {
+     opened = co_await window_.open(title_.c_str(), desktop::window::Role::kTiled,
+                                    desktop::window::Presentation::kNormal,
+-                                   placement_, entry_);
++                                   placement_, entry_, restored_);
++    if (opened && !stopping_) {
++      // Refused, the window only stays where the computer stops.
++      (void)co_await (restore_.empty()
++                          ? window_.forgetRestore()
++                          : window_.setRestore({.id = restore_}));
++    }
+   } else if (DesktopOSWindowConnection* owner =
+                  DesktopOSConnection::Get().Find(popup_->owner)) {
+     // The owner finishes closing only once the call has returned.
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index e1e753b0f2..6cab6d554d 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -119,7 +119,10 @@ class DesktopOSWindowConnection {
+   // drag that carried a window left it (the OS checkout's services/windows.md,
+   // Carrying a window), and one with an `entry` is for the launch entry the
+   // browser keeps by that id, as a web app's window is (Where windows go back
+-  // to). Its configuration, input and closing reach `window` on `ui_runner`.
++  // to). One with a `restored` takes the place of the browser's window asleep
++  // under that id, and it comes back itself under `restore`, or without one
++  // does not (the OS checkout's services/restore.md). Its configuration, input
++  // and closing reach `window` on `ui_runner`.
+   static void Open(gfx::AcceleratedWidget widget,
+                    uint32_t serial,
+                    std::optional<PopupRequest> popup,
+@@ -127,6 +130,8 @@ class DesktopOSWindowConnection {
+                    std::string title,
+                    uint32_t placement,
+                    std::string entry,
++                   std::string restore,
++                   std::string restored,
+                    scoped_refptr<base::SequencedTaskRunner> ui_runner,
+                    base::WeakPtr<DesktopOSWindow> window);
+ 
+@@ -289,6 +294,8 @@ class DesktopOSWindowConnection {
+   std::optional<desktop::window::Status> status_;
+   StatusTaken status_taken_;
+   std::string entry_;
++  std::string restore_;
++  std::string restored_;
+   // Where a tiled window opens, if a drag that carried a window left a place.
+   const uint32_t placement_;
+   bool open_ = false;
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index a5a104f2f3..6498a367bc 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -18,6 +18,8 @@
+ #include "base/logging.h"
+ #include "base/no_destructor.h"
+ #include "base/run_loop.h"
++#include "base/strings/strcat.h"
++#include "base/strings/string_number_conversions.h"
+ #include "base/strings/stringprintf.h"
+ #include "base/strings/utf_string_conversion_utils.h"
+ #include "base/strings/utf_string_conversions.h"
+@@ -440,6 +442,12 @@ uint32_t& PendingPlacement() {
+   return placement;
+ }
+ 
++// The id a window comes back under (the OS checkout's services/restore.md): the
++// session it is in, which the browser names, and its number in that.
++std::string RestoreId(const std::string& session, int32_t window) {
++  return base::StrCat({session, "-", base::NumberToString(window)});
++}
++
+ // Every window, by widget, on the UI thread.
+ std::map<gfx::AcceleratedWidget, DesktopOSWindow*>& Windows() {
+   static base::NoDestructor<std::map<gfx::AcceleratedWidget, DesktopOSWindow*>>
+@@ -447,8 +455,31 @@ std::map<gfx::AcceleratedWidget, DesktopOSWindow*>& Windows() {
+   return *windows;
+ }
+ 
++// What ends the browser as the computer stops, until it has been run.
++base::OnceClosure& SessionEnder() {
++  static base::NoDestructor<base::OnceClosure> ender;
++  return *ender;
++}
++
++// Ends the browser, once the input being handled has been. False if nothing
++// was given to do that, as in a program that is not the browser.
++bool EndSession() {
++  static bool ending = false;
++  if (SessionEnder()) {
++    ending = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, std::move(SessionEnder()));
++  }
++  return ending;
++}
++
+ }  // namespace
+ 
++// static
++void DesktopOSWindow::SetSessionEnder(base::OnceClosure ender) {
++  SessionEnder() = std::move(ender);
++}
++
+ // static
+ DesktopOSWindow* DesktopOSWindow::ForWidget(gfx::AcceleratedWidget widget) {
+   auto found = Windows().find(widget);
+@@ -463,6 +494,23 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+     kind_ = Kind::kTiled;
+     bounds_ = gfx::Rect(properties.bounds.size());
+     entry_ = properties.desktopos_entry;
++    if (!properties.session_id.empty()) {
++      restore_ =
++          RestoreId(properties.session_id, properties.session_window_new_id);
++      if (properties.session_window_restore_id) {
++        restored_ = RestoreId(properties.session_id,
++                              *properties.session_window_restore_id);
++        coming_back_ = true;
++        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++            FROM_HERE, base::BindOnce(
++                           [](base::WeakPtr<DesktopOSWindow> window) {
++                             if (window) {
++                               window->coming_back_ = false;
++                             }
++                           },
++                           weak_factory_.GetWeakPtr()));
++      }
++    }
+   } else {
+     DesktopOSWindow* owner = ForWidget(properties.parent_widget);
+     if (!owner ||
+@@ -488,6 +536,9 @@ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+   if (kind_ == Kind::kTiled || kind_ == Kind::kPopup) {
+     SetWmDragHandler(this, this);
+   }
++  if (!restore_.empty()) {
++    SetWorkspaceExtension(this, this);
++  }
+ }
+ 
+ DesktopOSWindow::~DesktopOSWindow() {
+@@ -526,12 +577,13 @@ void DesktopOSWindow::OpenConnection(uint32_t placement) {
+   open_ = true;
+   DesktopOSConnection::Get().Post(
+       [widget = widget_, serial = ++serial_, popup, translucent = translucent_,
+-       title = title_, placement, entry = entry_,
++       title = title_, placement, entry = entry_, restore = restore_,
++       restored = std::exchange(restored_, std::string()),
+        runner = base::SequencedTaskRunner::GetCurrentDefault(),
+        window = weak_factory_.GetWeakPtr()] {
+         DesktopOSWindowConnection::Open(widget, serial, popup, translucent,
+-                                        title, placement, entry, runner,
+-                                        window);
++                                        title, placement, entry, restore,
++                                        restored, runner, window);
+       });
+ }
+ 
+@@ -925,6 +977,11 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         OnDragEnded(event.dragAction, event.placement);
+         break;
+       case desktop::window::Input::kClose:
++        // As the computer stops, the browser ends as it does with a session on
++        // other platforms, with every window kept in its last session.
++        if (event.stopping && EndSession()) {
++          break;
++        }
+         delegate_->OnCloseRequest();
+         break;
+       case desktop::window::Input::kShown:
+@@ -1682,14 +1739,32 @@ void DesktopOSWindow::SetState(PlatformWindowState state) {
+ }
+ 
+ // Brings the window forward, as the browser does with the window an opening's
+-// page is shown in; the compositor allows it only then.
++// page is shown in; the compositor allows it only then. The browser activates
++// the last of the windows it brings back too, which stays where it was, so that
++// what the opening shows comes forward instead.
+ void DesktopOSWindow::Activate() {
++  if (coming_back_) {
++    return;
++  }
+   WithConnection(
+       [](DesktopOSWindowConnection& connection) { connection.Activate(); });
+ }
+ 
+ void DesktopOSWindow::Deactivate() {}
+ 
++std::string DesktopOSWindow::GetWorkspace() const {
++  return restore_;
++}
++
++void DesktopOSWindow::SetVisibleOnAllWorkspaces(bool always_visible) {}
++
++bool DesktopOSWindow::IsVisibleOnAllWorkspaces() const {
++  return false;
++}
++
++void DesktopOSWindow::SetWorkspaceExtensionDelegate(
++    WorkspaceExtensionDelegate* delegate) {}
++
+ void DesktopOSWindow::SetUseNativeFrame(bool use_native_frame) {}
+ 
+ bool DesktopOSWindow::ShouldUseNativeFrame() const {
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index b19c721fec..3b52396541 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -23,6 +23,7 @@
+ #include "ui/gfx/native_ui_types.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/platform_window/extensions/desktopos_extension.h"
++#include "ui/platform_window/extensions/workspace_extension.h"
+ #include "ui/platform_window/platform_window.h"
+ #include "ui/platform_window/platform_window_delegate.h"
+ #include "ui/platform_window/platform_window_init_properties.h"
+@@ -57,7 +58,8 @@ class LocatedEvent;
+ // where the window Chromium then shows goes, opened there or moved there.
+ class DesktopOSWindow : public PlatformWindow,
+                         public DesktopOSExtension,
+-                        public WmDragHandler {
++                        public WmDragHandler,
++                        public WorkspaceExtension {
+  public:
+   DesktopOSWindow(PlatformWindowDelegate* delegate,
+                   const PlatformWindowInitProperties& properties);
+@@ -67,6 +69,10 @@ class DesktopOSWindow : public PlatformWindow,
+ 
+   ~DesktopOSWindow() override;
+ 
++  // `ender` ends the browser as the computer stops, when every window is asked
++  // to close at once.
++  static void SetSessionEnder(base::OnceClosure ender);
++
+   // From the window's connection, opened with `serial`. `origin` is where a
+   // popup went, in its owner's logical units.
+   void OnConfigured(uint32_t serial,
+@@ -130,6 +136,15 @@ class DesktopOSWindow : public PlatformWindow,
+   void UpdateDragImage(const gfx::ImageSkia& image,
+                        const gfx::Vector2d& offset) override;
+ 
++  // WorkspaceExtension:
++  // A window's workspace, which its session holds, is the id it comes back
++  // under, so that it keeps that each time it is restored.
++  std::string GetWorkspace() const override;
++  void SetVisibleOnAllWorkspaces(bool always_visible) override;
++  bool IsVisibleOnAllWorkspaces() const override;
++  void SetWorkspaceExtensionDelegate(
++      WorkspaceExtensionDelegate* delegate) override;
++
+   // DesktopOSExtension:
+   void ShowFileDialog(
+       FileRequest request,
+@@ -287,6 +302,14 @@ class DesktopOSWindow : public PlatformWindow,
+   std::string title_;
+   // The launch entry a web app's window is for, from its init properties.
+   std::string entry_;
++  // The id it comes back under after the computer restarts, or empty for a
++  // window that does not, and that of the window asleep it takes the place of
++  // as it opens.
++  std::string restore_;
++  std::string restored_;
++  // Whether it is coming back in the place of a window asleep, until the task
++  // that brings it back ends.
++  bool coming_back_ = false;
+ 
+   // Modifier keys and mouse buttons held, as event flags.
+   int modifiers_ = 0;
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index 807660ce3f..ed73091121 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -121,6 +121,13 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+     return true;
+   }
+ 
++  void PostCreateMainMessageLoop(
++      base::OnceCallback<void()> shutdown_cb,
++      scoped_refptr<base::SingleThreadTaskRunner> user_input_task_runner)
++      override {
++    DesktopOSWindow::SetSessionEnder(std::move(shutdown_cb));
++  }
++
+   // In the GPU process, or for a GPU service in the browser's: Viz presents
+   // through channels to the browser's windows, which the browser gives the
+   // service (DesktopOSGpuHost).
