@@ -148,6 +148,7 @@ ADDED = {
     "group": "etc/group",
     "notifications.service": "usr/share/dbus-1/services/org.freedesktop.Notifications.service",
     "portal.service": "usr/share/dbus-1/services/org.freedesktop.portal.Desktop.service",
+    "tray.service": "usr/share/dbus-1/services/org.kde.StatusNotifierWatcher.service",
 }
 # Which package each of the sysroot's files is from.
 OWNERS = "packages.json"

@@ -235,7 +235,7 @@ void transfer_handle_data(const struct desktop_bridge_data *data, const void *by
 bool transfer_handle_input(struct window *window, const struct desktop_bridge_input *input);
 void transfer_window_gone(struct window *window);
 
-// bus.c: the connection to the message bus, for portal.c and notices.c.
+// bus.c: the connection to the message bus, for portal.c, notices.c and tray.c.
 void bus_start(void);
 // Writes what has been queued outside of what the bus called, and waits for what comes next.
 void bus_watch(void);
@@ -244,21 +244,48 @@ void bus_watch(void);
 struct sd_bus_message;
 // The process that sent a message, or 0 where the bus does not know.
 pid_t program_process(struct sd_bus_message *message);
+// Whether one of two processes started the other, or they are one.
+bool program_is_part(pid_t process, pid_t of);
 // The window a program used last, or null: by its process, then by the nearest that started that one, as a program that
 // runs notify-send does, or a terminal of Linux's, then by one it started, and last by the names the program gives, its
 // desktop entry's and its own.
 struct window *program_window(pid_t process, const char *entry, const char *application);
 
-// notices.c: the notifications programs send, which are the status of their windows.
+// notices.c: the notifications programs send, which are the status of their windows, or of their tray icons.
+struct item;
 void notices_start(void);
 // Answers programs on the bus. Less than 0 where it cannot, as sd-bus has it.
 int notices_offer(void);
 void notices_disconnected(void);
-// The window has closed. Its notifications are its program's other window's, or end.
+// The window has closed. Its notifications are its program's other window's, or its tray icon's, or end.
 void notices_window_gone(struct window *window);
-// A worker answered, which knows of no window's status.
+// The host was asked for the window, which its program's notifications go to from its tray icon.
+void notices_window_opened(struct window *window);
+// The icon has gone, or changed whether it is shown or would have a person look at it.
+void notices_item_gone(struct item *item);
+void notices_item_changed(struct item *item);
+// A worker answered, which knows of no status.
 void notices_welcomed(void);
 void notices_handle_answered(const struct desktop_bridge_answered *answered, const char *name, size_t length);
+
+// tray.c: programs' tray icons, which are items on the host's bar.
+void tray_start(void);
+int tray_offer(void);
+void tray_disconnected(void);
+// A worker answered, which knows of no icon.
+void tray_welcomed(void);
+// Whether there is an icon, which its program may have without a window.
+bool tray_busy(void);
+void tray_handle_used(const struct desktop_bridge_tray_used *used);
+struct item *tray_find(uint32_t id);
+uint32_t tray_id(const struct item *item);
+// The icon of a program that sent a notification, or null, of those shown: by its process, or by the names it gives.
+struct item *tray_of(pid_t process, const char *entry, const char *application);
+bool tray_is_shown(const struct item *item);
+// Whether the program would have a person look at the icon, who has not yet, and has no window to show it on.
+bool tray_attention(const struct item *item);
+void tray_looked(struct item *item);
+void tray_each(void (*visit)(struct item *item));
 
 // portal.c: what programs ask of the desktop over D-Bus.
 void portal_start(void);

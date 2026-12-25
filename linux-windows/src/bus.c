@@ -1,5 +1,5 @@
-// The connection to the message bus, on which programs ask of a desktop what Wayland and X have no way to: portal.c and
-// notices.c answer them.
+// The connection to the message bus, on which programs ask of a desktop what Wayland and X have no way to: portal.c,
+// notices.c and tray.c answer them.
 #include "bridge.h"
 
 #include <stdlib.h>
@@ -18,6 +18,7 @@ static struct wl_event_source *source, *timer;
 static void bus_disconnect(void) {
 	portal_disconnected();
 	notices_disconnected();
+	tray_disconnected();
 	if (source) {
 		wl_event_source_remove(source);
 		source = NULL;
@@ -66,7 +67,7 @@ static int bus_connect(void *data) {
 		return 0;
 	}
 	if ((result = sd_bus_set_method_call_timeout(bridge.bus, NAMED_MILLISECONDS * 1000)) < 0 ||
-			(result = portal_offer()) < 0 || (result = notices_offer()) < 0) {
+			(result = portal_offer()) < 0 || (result = notices_offer()) < 0 || (result = tray_offer()) < 0) {
 		LOG("offering programs a desktop: %s", strerror(-result));
 		bus_disconnect();
 		return 0;

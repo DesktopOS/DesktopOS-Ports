@@ -153,6 +153,7 @@ void window_open(struct window *window) {
 	window_use(window);
 	// Without a worker, windows_welcomed asks.
 	window_ask(window);
+	notices_window_opened(window);
 }
 
 void window_close(struct window *window) {

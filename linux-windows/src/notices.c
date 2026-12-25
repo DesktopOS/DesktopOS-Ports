@@ -1,7 +1,7 @@
 // The notifications programs send, as the notification server of a desktop of Linux's takes them
 // (https://specifications.freedesktop.org/notification-spec). The host keeps no list of notifications: what a program's
-// are about is the status of the window it used last, until a person looks there. A critical one, or an incoming call,
-// interrupts. See services/vms/bridge.md in DesktopOS.
+// are about is the status of the window it used last, or of its tray icon while it has none, until a person looks there.
+// A critical one, or an incoming call, interrupts. See services/vms/bridge.md in DesktopOS.
 #include "bridge.h"
 
 #include <errno.h>
@@ -30,6 +30,12 @@ struct button {
 	char *key, *title;
 };
 
+// Where a notification shows: a window, or a tray icon, or nowhere.
+struct place {
+	struct window *window;
+	struct item *item;
+};
+
 struct notice {
 	struct wl_list link;
 	uint32_t id;
@@ -37,8 +43,8 @@ struct notice {
 	char *sender;
 	pid_t process;
 	char *entry, *application;
-	// The window whose status it is part of.
-	struct window *window;
+	// What it is part of the status of.
+	struct place place;
 
 	char *title, *text;
 	// Whether it interrupts, and what as: desktop_bridge_status_kind.
@@ -91,20 +97,37 @@ static struct notice *notice_find(uint32_t id) {
 	return NULL;
 }
 
+static bool nowhere(struct place place) {
+	return !place.window && !place.item;
+}
+
+static bool same(struct place left, struct place right) {
+	return left.window == right.window && left.item == right.item;
+}
+
+// The program's window, or its tray icon.
+static struct place place_of(pid_t process, const char *entry, const char *application) {
+	struct place place = {.window = program_window(process, entry, application)};
+	if (!place.window) {
+		place.item = tray_of(process, entry, application);
+	}
+	return place;
+}
+
 static void add_text(FILE *to, const char *text) {
 	fwrite(text, 1, strlen(text) + 1, to);
 }
 
-// Tells the host what the window's notifications come to: the newest that interrupts, or the newest and how many others
-// there are, or nothing.
-static void tell(const struct window *window) {
-	if (!window || !window_is_open(window)) {
+// Tells the host what the notifications there come to: the newest that interrupts, or the newest and how many others
+// there are, or nothing. An icon whose program would have a person look at it is something new too.
+static void tell(struct place place) {
+	if (nowhere(place) || (place.window && !window_is_open(place.window))) {
 		return;
 	}
 	struct notice *notice, *shown = NULL;
 	uint32_t count = 0;
 	wl_list_for_each(notice, &notices.all, link) {
-		if (notice->window != window) {
+		if (!same(notice->place, place)) {
 			continue;
 		}
 		++count;
@@ -112,7 +135,11 @@ static void tell(const struct window *window) {
 			shown = notice;
 		}
 	}
-	struct desktop_bridge_status status = {.window = window->id, .state = DESKTOP_BRIDGE_STATUS_NONE};
+	struct desktop_bridge_status status = {
+		.window = place.window ? place.window->id : 0,
+		.item = place.item ? tray_id(place.item) : 0,
+		.state = DESKTOP_BRIDGE_STATUS_NONE,
+	};
 	char *text = NULL;
 	size_t length = 0;
 	FILE *to = open_memstream(&text, &length);
@@ -133,6 +160,10 @@ static void tell(const struct window *window) {
 			add_text(to, name);
 			add_text(to, shown->buttons[index].title);
 		}
+	} else if (place.item && tray_attention(place.item)) {
+		status.state = DESKTOP_BRIDGE_STATUS_NEW;
+		add_text(to, "");
+		add_text(to, "");
 	}
 	fclose(to);
 	if (length <= DESKTOP_BRIDGE_MOST_PAYLOAD - sizeof(status)) {
@@ -148,7 +179,7 @@ static void signal_closed(const char *sender, uint32_t id, uint32_t reason) {
 	}
 }
 
-// Ends a notification, and tells its program why. The host is told of its window by whoever calls.
+// Ends a notification, and tells its program why. The host is told by whoever calls.
 static void notice_end(struct notice *notice, uint32_t reason) {
 	signal_closed(notice->sender, notice->id, reason);
 	notice_free(notice);
@@ -156,9 +187,9 @@ static void notice_end(struct notice *notice, uint32_t reason) {
 
 static int notice_expired(void *data) {
 	struct notice *notice = data;
-	struct window *window = notice->window;
+	struct place place = notice->place;
 	notice_end(notice, EXPIRED);
-	tell(window);
+	tell(place);
 	return 0;
 }
 
@@ -177,18 +208,56 @@ static void notice_choose(struct notice *notice, const char *key) {
 	}
 }
 
-void notices_window_gone(struct window *window) {
+// Finds another place for the notifications of one that is gone, or ends them.
+static void leave(struct place place) {
 	struct notice *notice, *next;
 	wl_list_for_each_safe(notice, next, &notices.all, link) {
-		if (notice->window != window) {
+		if (!same(notice->place, place)) {
 			continue;
 		}
-		notice->window = program_window(notice->process, notice->entry, notice->application);
-		if (!notice->window) {
+		notice->place = place_of(notice->process, notice->entry, notice->application);
+		if (nowhere(notice->place)) {
 			notice_end(notice, EXPIRED);
 		} else {
-			tell(notice->window);
+			tell(notice->place);
 		}
+	}
+}
+
+static void tell_item(struct item *item) {
+	tell((struct place){.item = item});
+}
+
+void notices_window_gone(struct window *window) {
+	leave((struct place){.window = window});
+	// An icon of its program's may now be all there is of it.
+	tray_each(tell_item);
+}
+
+void notices_window_opened(struct window *window) {
+	struct notice *notice;
+	bool moved = false;
+	wl_list_for_each(notice, &notices.all, link) {
+		if (notice->place.item && program_window(notice->process, notice->entry, notice->application) == window) {
+			notice->place = (struct place){.window = window};
+			moved = true;
+		}
+	}
+	if (moved) {
+		tell((struct place){.window = window});
+	}
+	tray_each(tell_item);
+}
+
+void notices_item_gone(struct item *item) {
+	leave((struct place){.item = item});
+}
+
+void notices_item_changed(struct item *item) {
+	if (tray_is_shown(item)) {
+		tell_item(item);
+	} else {
+		leave((struct place){.item = item});
 	}
 }
 
@@ -305,9 +374,9 @@ static int notify(sd_bus_message *message, void *data, sd_bus_error *error) {
 	// One that replaces another is newer than those since, and may be another program's: a script's notify-send is a
 	// program of its own each time.
 	struct notice *notice = replaces ? notice_find(replaces) : NULL;
-	struct window *before = NULL;
+	struct place before = {0};
 	if (notice) {
-		before = notice->window;
+		before = notice->place;
 		read.id = notice->id;
 		notice_free(notice);
 	} else {
@@ -327,14 +396,14 @@ static int notify(sd_bus_message *message, void *data, sd_bus_error *error) {
 		: alarm                ? DESKTOP_BRIDGE_STATUS_ALARM
 							   : DESKTOP_BRIDGE_STATUS_OTHER;
 	read.resident = hints.resident;
-	read.window = program_window(read.process, read.entry, read.application);
-	if (!read.window && before && window_is_open(before)) {
-		read.window = before;
+	read.place = place_of(read.process, read.entry, read.application);
+	if (nowhere(read.place)) {
+		read.place = before;
 	}
 
 	uint32_t id = read.id;
 	result = sd_bus_reply_method_return(message, "u", id);
-	if (!read.window) {
+	if (nowhere(read.place)) {
 		// There is nowhere for it to show.
 		signal_closed(read.sender, id, EXPIRED);
 		notice_clear(&read);
@@ -351,13 +420,13 @@ static int notify(sd_bus_message *message, void *data, sd_bus_error *error) {
 		}
 		if (wl_list_length(&notices.all) > MOST_NOTICES) {
 			struct notice *oldest = wl_container_of(notices.all.prev, oldest, link);
-			struct window *of = oldest->window;
+			struct place of = oldest->place;
 			notice_end(oldest, EXPIRED);
 			tell(of);
 		}
-		tell(notice->window);
+		tell(notice->place);
 	}
-	if (before && (!notice || before != read.window)) {
+	if (!same(before, read.place)) {
 		tell(before);
 	}
 	return result;
@@ -372,9 +441,9 @@ static int close_notification(sd_bus_message *message, void *data, sd_bus_error 
 	result = sd_bus_reply_method_return(message, "");
 	struct notice *notice = notice_find(id);
 	if (notice) {
-		struct window *window = notice->window;
+		struct place place = notice->place;
 		notice_end(notice, WITHDRAWN);
-		tell(window);
+		tell(place);
 	}
 	return result;
 }
@@ -401,11 +470,11 @@ static const sd_bus_vtable notices_methods[] = {
 
 // What the host says.
 
-// The notification the window's status shows: the newest that interrupts, or the newest.
-static struct notice *shown_on(const struct window *window) {
+// The notification the status there shows: the newest that interrupts, or the newest.
+static struct notice *shown_on(struct place place) {
 	struct notice *notice, *shown = NULL;
 	wl_list_for_each(notice, &notices.all, link) {
-		if (notice->window == window && (!shown || (notice->critical && !shown->critical))) {
+		if (same(notice->place, place) && (!shown || (notice->critical && !shown->critical))) {
 			shown = notice;
 		}
 	}
@@ -413,9 +482,12 @@ static struct notice *shown_on(const struct window *window) {
 }
 
 void notices_handle_answered(const struct desktop_bridge_answered *answered, const char *name, size_t length) {
-	struct window *window = window_find(answered->window);
+	struct place place = {
+		.window = answered->window ? window_find(answered->window) : NULL,
+		.item = answered->item ? tray_find(answered->item) : NULL,
+	};
 	struct notice *notice, *next;
-	if (!window) {
+	if (nowhere(place)) {
 		return;
 	}
 	// A critical one that means nothing to its program goes on as it is.
@@ -423,14 +495,17 @@ void notices_handle_answered(const struct desktop_bridge_answered *answered, con
 	switch (answered->answer) {
 	case DESKTOP_BRIDGE_ANSWER_SEEN:
 		wl_list_for_each_safe(notice, next, &notices.all, link) {
-			if (notice->window == window && !notice->critical) {
+			if (same(notice->place, place) && !notice->critical) {
 				notice_end(notice, DISMISSED);
 			}
+		}
+		if (place.item) {
+			tray_looked(place.item);
 		}
 		break;
 	case DESKTOP_BRIDGE_ANSWER_CHOSEN:
 		// One that means nothing to its program has done all it can by the window's coming forward.
-		notice = shown_on(window);
+		notice = shown_on(place);
 		changed = notice && notice->opens;
 		if (changed) {
 			notice_choose(notice, "default");
@@ -442,30 +517,32 @@ void notices_handle_answered(const struct desktop_bridge_answered *answered, con
 		size_t index;
 		snprintf(copy, sizeof(copy), "%.*s", (int)(length < sizeof(copy) ? length : 0), name);
 		notice = sscanf(copy, "%u-%zu", &id, &index) == 2 ? notice_find(id) : NULL;
-		if (notice && notice->window == window && index < notice->button_count) {
+		if (notice && same(notice->place, place) && index < notice->button_count) {
 			notice_choose(notice, notice->buttons[index].key);
 		}
 		break;
 	}
 	case DESKTOP_BRIDGE_ANSWER_DISMISSED:
-		notice = shown_on(window);
+		notice = shown_on(place);
 		if (notice && notice->critical) {
 			notice_end(notice, DISMISSED);
 		}
 		break;
 	}
 	if (changed) {
-		tell(window);
+		tell(place);
 	}
 }
 
 void notices_welcomed(void) {
 	struct window *window;
 	wl_list_for_each(window, &bridge.windows, link) {
-		if (shown_on(window)) {
-			tell(window);
+		struct place place = {.window = window};
+		if (shown_on(place)) {
+			tell(place);
 		}
 	}
+	tray_each(tell_item);
 }
 
 int notices_offer(void) {
@@ -477,9 +554,9 @@ int notices_offer(void) {
 void notices_disconnected(void) {
 	struct notice *notice, *next;
 	wl_list_for_each_safe(notice, next, &notices.all, link) {
-		struct window *window = notice->window;
+		struct place place = notice->place;
 		notice_free(notice);
-		tell(window);
+		tell(place);
 	}
 }
 

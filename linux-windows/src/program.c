@@ -45,6 +45,10 @@ static bool descends(pid_t process, pid_t from) {
 	return false;
 }
 
+bool program_is_part(pid_t process, pid_t of) {
+	return descends(process, of) || descends(of, process);
+}
+
 static bool of_process(const struct window *window, const void *data) {
 	return window->kind->process && window->kind->process(window) == *(const pid_t *)data;
 }

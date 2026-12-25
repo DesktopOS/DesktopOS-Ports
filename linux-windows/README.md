@@ -69,19 +69,21 @@ GLX to draw with OpenGL, which each then does with its own library.
 | [transfer.c](src/transfer.c) | The clipboard and drags |
 | [bus.c](src/bus.c) | The connection to the message bus |
 | [portal.c](src/portal.c) | What programs ask of a desktop on it: its dialogs, links, colors and fonts |
-| [notices.c](src/notices.c) | The notifications they send, which are the [status](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#notifications) of their windows |
+| [notices.c](src/notices.c) | The notifications they send, which are the [status](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#notifications) of their windows and tray icons |
+| [tray.c](src/tray.c) | Their [tray icons](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#tray-icons) and the menus of those |
 | [program.c](src/program.c) | Which window belongs to a program on the bus |
 
 The agent runs it with the sockets programs connect to, `LISTEN_FDNAMES` saying which is which. It
-ends when no program has been connected to it for half a minute. Started with `--wake`, it connects to
+ends when no program has been connected to it, nor had a tray icon, for half a minute. Started with `--wake`, it connects to
 its own socket and ends, which has the agent start it: the message bus does so for a program that
-asks for the portal, or sends a notification, before it opens a window. With `DESKTOP_BRIDGE_DEBUG`
+asks for the portal, sends a notification or has a tray icon before it opens a window. With `DESKTOP_BRIDGE_DEBUG`
 set, it logs all wlroots says.
 
 ## What doesn't work
 
-- Tray icons, screen capture and the portals other than file dialogs, links and settings, through
-  which Flatpak's programs notify.
+- Screen capture and the portals other than file dialogs, links and settings, through which Flatpak's
+  programs notify.
+- Tray icons in X11's system tray, and the pictures of those that only name one.
 - Pictures and sounds of notifications.
 - Text input methods and accessibility.
 - X11 programs are not told of the display's scale, and are enlarged unless they

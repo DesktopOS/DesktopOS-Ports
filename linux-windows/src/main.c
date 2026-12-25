@@ -38,7 +38,7 @@ static void print(enum wlr_log_importance importance, const char *format, va_lis
 // Ends the bridge once no program has used it for a while, which lets go of the GPU. The agent starts it again for the
 // next to connect, and one that connects meanwhile waits in the socket's queue for that.
 static int look_idle(void *data) {
-	bool unused = wl_list_empty(wl_display_get_client_list(bridge.display)) && !portal_busy();
+	bool unused = wl_list_empty(wl_display_get_client_list(bridge.display)) && !portal_busy() && !tray_busy();
 	if (unused && idle) {
 		wl_display_terminate(bridge.display);
 	}
@@ -125,6 +125,7 @@ int main(int count, char **arguments) {
 	xdg_start();
 	portal_start();
 	notices_start();
+	tray_start();
 	bus_start();
 	if (named >= 0 && abstract >= 0) {
 		x11_start(0, abstract, named);

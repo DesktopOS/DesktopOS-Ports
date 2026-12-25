@@ -47,6 +47,7 @@ executable(
     'portal.c',
     'program.c',
     'transfer.c',
+    'tray.c',
     'window.c',
     'x11.c',
     'xdg.c',
