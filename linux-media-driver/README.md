@@ -1,8 +1,8 @@
 # linux-media-driver
 
-This port builds [Intel's media driver 26.4.4](https://github.com/intel/media-driver) (iHD), the
+This port builds [Intel's media driver 26.4.5](https://github.com/intel/media-driver) (iHD), the
 VA-API driver that decodes and encodes video on Intel's GPUs, with
-[gmmlib 22.10.2](https://github.com/intel/gmmlib), for the programs that run in DesktopOS's Linux
+[gmmlib 22.11.0](https://github.com/intel/gmmlib), for the programs that run in DesktopOS's Linux
 ([services/vms.md](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-gpu)). The
 [linux](../linux/README.md) port puts it in its system image beside [linux-mesa](../linux-mesa/README.md)'s
 drivers. No release holds the bundle.

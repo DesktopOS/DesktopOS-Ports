@@ -5,16 +5,16 @@ import shutil
 from pathlib import Path
 
 # The release the host's is (external/media-driver and external/gmmlib in DesktopOS).
-VERSION = "26.4.4"
+VERSION = "26.4.5"
 ARCHIVE = {
     "url": f"https://github.com/intel/media-driver/archive/refs/tags/intel-media-{VERSION}.tar.gz",
-    "sha256": "f72b39f325046c811d257fa9cdf239f0f91bfdce357586bd6aa7759b685067d3",
+    "sha256": "810ad83fe2f06dac926fbde57f72dfa8227105203f6556c714a06586875d5116",
 }
 # The library it lays out surfaces with.
-GMMLIB_VERSION = "22.10.2"
+GMMLIB_VERSION = "22.11.0"
 GMMLIB = {
     "url": f"https://github.com/intel/gmmlib/archive/refs/tags/intel-gmmlib-{GMMLIB_VERSION}.tar.gz",
-    "sha256": "94d0038ef92bb65b86d08f004197c56f8d81f82f9ac7a25c202a88afd653a30b",
+    "sha256": "9b06d4c6c9b34d634da4cb6a049c783e5e523055373a40b04a967ed9a4cc7957",
 }
 # VA-API's headers, of the release the host's driver is built against: the sysroot's are too old for this driver.
 LIBVA = {

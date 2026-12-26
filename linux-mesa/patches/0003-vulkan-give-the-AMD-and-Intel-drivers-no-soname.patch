@@ -9,7 +9,7 @@ again and the loader lists the GPU twice. A module has no soname, and is found b
  2 files changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/src/amd/vulkan/meson.build b/src/amd/vulkan/meson.build
-index 0234b4e..3fc5fff 100644
+index 0234b4e6fe..3fc5fff29d 100644
 --- a/src/amd/vulkan/meson.build
 +++ b/src/amd/vulkan/meson.build
 @@ -276,7 +276,7 @@ if radv_u_trace
@@ -22,7 +22,7 @@ index 0234b4e..3fc5fff 100644
    [libradv_files, radv_entrypoints, radv_drirc, sha1_h, bvh_spv, radv_annotate_layer],
    vs_module_defs : vulkan_api_def,
 diff --git a/src/intel/vulkan/meson.build b/src/intel/vulkan/meson.build
-index 21725fd..3a1793b 100644
+index 21725fda1c..3a1793b487 100644
 --- a/src/intel/vulkan/meson.build
 +++ b/src/intel/vulkan/meson.build
 @@ -305,7 +305,7 @@ libanv_common = static_library(

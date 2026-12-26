@@ -10,10 +10,10 @@ binary, so the linker is replaced by one that refuses an ELF object, and libelf 
  create mode 100644 src/amd/common/ac_rtld_none.c
 
 diff --git a/meson.build b/meson.build
-index f676f57..c7cb34b 100644
+index 7fe7b53376..3d27a3f3e4 100644
 --- a/meson.build
 +++ b/meson.build
-@@ -2153,7 +2153,7 @@ if not with_platform_windows and not dep_elf.found()
+@@ -2168,7 +2168,7 @@ if not with_platform_windows and not dep_elf.found()
  endif
  if dep_elf.found()
    pre_args += '-DUSE_LIBELF'
@@ -24,7 +24,7 @@ index f676f57..c7cb34b 100644
    error('NVK requires libelf')
 diff --git a/src/amd/common/ac_rtld_none.c b/src/amd/common/ac_rtld_none.c
 new file mode 100644
-index 0000000..f4690a1
+index 0000000000..f4690a1576
 --- /dev/null
 +++ b/src/amd/common/ac_rtld_none.c
 @@ -0,0 +1,44 @@
@@ -73,7 +73,7 @@ index 0000000..f4690a1
 +  return -1;
 +}
 diff --git a/src/amd/common/meson.build b/src/amd/common/meson.build
-index 819bec0..530c77c 100644
+index 819bec0585..530c77c3f7 100644
 --- a/src/amd/common/meson.build
 +++ b/src/amd/common/meson.build
 @@ -222,6 +222,9 @@ if with_amdgpu_virtio

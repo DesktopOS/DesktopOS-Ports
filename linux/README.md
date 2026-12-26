@@ -2,7 +2,7 @@
 
 This port builds the Linux that DesktopOS runs in a virtual machine for the `linux` command
 ([services/vms.md](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md)):
-a [Linux 7.3.8](https://kernel.org) kernel and a system image of
+a [Linux 7.3.11](https://kernel.org) kernel and a system image of
 [Alpine Linux 3.25](https://alpinelinux.org)'s root file system with the agent and
 [Docker Engine 29.10.2](https://docs.docker.com/engine/)'s static programs, as the `Linux`
 bundle for x86_64 and aarch64. The image also has what programs with windows need,

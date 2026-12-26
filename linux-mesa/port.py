@@ -14,10 +14,10 @@ from pathlib import Path
 
 # The release the host's drivers are built from (external/mesa in DesktopOS), so both ends of the native context
 # are one release's.
-VERSION = "26.3.2"
+VERSION = "26.3.3"
 ARCHIVE = {
     "url": f"https://archive.mesa3d.org/mesa-{VERSION}.tar.xz",
-    "sha256": "a517285df253e605b5f5cb3ed600c2b2d44540e32ce46aa118d244bec89b103d",
+    "sha256": "36d5dd6f96244ceb3ab27e93cd20da63c8c57800151d032955d4d7adc81df025",
 }
 BUNDLE = "LinuxMesa"
 # The sysroot's Linux headers have files whose names differ only in case.
@@ -70,9 +70,9 @@ WAYLAND = {
     "sha256": "4675a79f091020817a98fd0484e7208c8762242266967f55a67776936c2e294d",
 }
 WAYLAND_PROTOCOLS = {
-    "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.49/downloads/"
-    "wayland-protocols-1.49.tar.xz",
-    "sha256": "ec4c8f74942d6dff7ace8b4ce4764f0ef9ff618a935d974ea77edee2ad240b14",
+    "url": "https://gitlab.freedesktop.org/wayland/wayland-protocols/-/releases/1.50/downloads/"
+    "wayland-protocols-1.50.tar.xz",
+    "sha256": "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5",
 }
 
 # What Mesa's generators import, each with where its packages are in the archive.
@@ -166,6 +166,7 @@ HOST_OPTIONS = {
     "libunwind": "disabled",
     "shader-cache": "disabled",
 }
+
 
 # What the bundle holds of what Mesa installs for a target, beneath PREFIX. The rest is for programs built against this
 # Mesa, and for X servers: the DRI drivers.

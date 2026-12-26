@@ -26,7 +26,7 @@ RELEASE = False
 
 # The session's programs and libraries: Debian 13's, which packages.json names, from an archive that keeps every release
 # of a package.
-DEBIAN = "https://snapshot.debian.org/archive/debian/20260801T000000Z"
+DEBIAN = "https://snapshot.debian.org/archive/debian/20261220T000000Z"
 
 # wayland-scanner, of the release the sysroot has.
 WAYLAND = {

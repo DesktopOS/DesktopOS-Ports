@@ -1,6 +1,6 @@
 # linux-mesa
 
-This port builds [Mesa 26.3.2](https://mesa3d.org)'s GPU drivers for the programs that run in
+This port builds [Mesa 26.3.3](https://mesa3d.org)'s GPU drivers for the programs that run in
 DesktopOS's Linux, where they reach the computer's GPU through Linux's virtio-gpu driver
 ([services/vms.md](https://github.com/desktopos/DesktopOS/blob/master/services/vms.md#the-gpu)).
 They are programs of Linux's, not of DesktopOS's: the [linux](../linux/README.md) port puts them in
@@ -23,7 +23,7 @@ gpu/lib/libvulkan_radeon.so        Vulkan on AMD's GPUs (RADV)
 gpu/lib/libvulkan_intel.so         Vulkan on Intel's (ANV)
 gpu/lib/libEGL_mesa.so.0           EGL, for libglvnd
 gpu/lib/libgbm.so.1, gbm/          libgbm, which libEGL_mesa links, and its backend
-gpu/lib/libgallium-26.3.2.so       OpenGL: radeonsi on AMD's GPUs and Zink, over ANV, on Intel's
+gpu/lib/libgallium-26.3.3.so       OpenGL: radeonsi on AMD's GPUs and Zink, over ANV, on Intel's
 gpu/lib/dri/radeonsi_drv_video.so  VA-API on AMD's GPUs, the same library
 gpu/lib/libintel_virtio.so         what linux-media-driver reaches Intel's GPUs through
 gpu/lib32                          the same for 32-bit programs, but for libintel_virtio.so
