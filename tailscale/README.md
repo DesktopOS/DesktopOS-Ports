@@ -1,6 +1,6 @@
 # Tailscale
 
-This port builds [Tailscale 1.106.4](../external/tailscale), a mesh VPN client built on WireGuard and
+This port builds [Tailscale 1.106.7](../external/tailscale), a mesh VPN client built on WireGuard and
 written in Go, as the `tailscale` bundle for aarch64 and x86_64, with the SDK's `desktop-go` and cgo
 (see [Go ports](../README.md#go-ports)). The tailnet is a
 [tunnel](https://github.com/desktopos/DesktopOS/blob/master/services/network.md#tunnels) of the network

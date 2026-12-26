@@ -6,7 +6,7 @@ BUNDLE = "fzf"
 # A command for Terminal, which the launcher has no use for.
 APPLICATION = None
 
-VERSION = "0.75.0"
+VERSION = "0.76.0"
 
 
 def build(port):

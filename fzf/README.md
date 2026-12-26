@@ -1,6 +1,6 @@
 # fzf
 
-This port builds [fzf 0.75.0](../external/fzf), the command-line fuzzy finder written in Go, as the
+This port builds [fzf 0.76.0](../external/fzf), the command-line fuzzy finder written in Go, as the
 `fzf` bundle for aarch64 and x86_64, with the SDK's `desktop-go` and cgo (see
 [Go ports](../README.md#go-ports)). It is built as upstream's Makefile builds a release: with its
 version and revision in the program and without a symbol table.

@@ -32,7 +32,7 @@ TUNNEL = ["daemon", "--tun=tunnel", "--no-logs-no-support"]
 APPLICATION = None
 NAME = "Tailscale"
 
-VERSION = "1.106.4"
+VERSION = "1.106.7"
 
 # Upstream's optional features the port leaves out, each a ts_omit_<name> build tag (feature/featuretags).
 OMITTED = [
