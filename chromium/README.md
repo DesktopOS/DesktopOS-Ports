@@ -20,11 +20,11 @@ desktop integration a browser expects;
 [next steps](#next-steps) is the plan for those. Its optional features are off, but for the
 patented codecs and the PDF viewer and printing to PDF.
 
-Chromium is 156.0.8078.149 (`chromium/src` at `9f3bdf990179fe1c34dbeb23fef51d8b854c6410`), an
+Chromium is 156.0.8078.159 (`chromium/src` at `cabfd9f86d24cac5d80b14fe5922086df8517f4d`), an
 Extended Stable release, checked out as a [gclient port](../README.md#gclient-ports).
 The port follows the Extended Stable channel's milestones. Its
-[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.149/DEPS) pins the
-rest, V8 15.6.75.103 among them. Upstream links are to the pinned release.
+[DEPS](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.159/DEPS) pins the
+rest, V8 15.6.75.113 among them. Upstream links are to the pinned release.
 
 ## Building and installing
 
@@ -56,7 +56,7 @@ American English.
 Both architectures build optimized (`is_debug` false), with enough symbols for stack traces
 (`symbol_level` 1) and frame pointers in every function, as Linux builds have, so DesktopOS's
 [sampling profiler](https://github.com/desktopos/DesktopOS/blob/master/library/trace.md#sampling) and crash reporter can walk
-Chromium's stacks (`0082`), and keep CHECKs and their messages. Neither has DCHECKs
+Chromium's stacks (`0081`), and keep CHECKs and their messages. Neither has DCHECKs
 (`dcheck_always_on` in [port.py](port.py)), which Chromium's builds have by default but for official
 ones. With them would come V8's debug mode, which verifies Blink's heap and puts checks in the code
 V8 compiles, ANGLE's assertions and PartitionAlloc's own checks, and they slow the browser too much
@@ -104,7 +104,7 @@ own](https://www.chromium.org/developers/how-tos/api-keys/) in
 }
 ```
 
-The browser reads the file each time it starts, however it is started (`0110`). The names are those
+The browser reads the file each time it starts, however it is started (`0109`). The names are those
 of the environment variables Chromium takes keys from. The file has the form of the one
 `--gaia-config` names, of which only `api_keys` is read, and may also hold comments and trailing
 commas. A key from the environment, `--gaia-config` or a switch is used instead of the file's, as it
@@ -190,7 +190,7 @@ a Unix and its C library gives Chromium what it expects:
 | Windows | A native Ozone platform, under desktop Aura ([how it is ported](#how-it-is-ported)) | Fuchsia's use of desktop Aura |
 | Fonts | The OS's font manager, through Skia alone | Fuchsia |
 | Crash capture | The OS's [crash reporter](https://github.com/desktopos/DesktopOS/blob/master/services/crashreporter.md), with children as the browser's helpers | Neither: Fuchsia's is Crashpad's backend over its exception channels |
-| Sandbox | A [restricted launch](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.149/sandbox/policy/fuchsia/), which grants each child only the services it may use |
+| Sandbox | A [restricted launch](https://github.com/desktopos/DesktopOS/blob/master/library/loader.md#restricted-launch) per process type | Fuchsia's [sandbox/policy/fuchsia](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.159/sandbox/policy/fuchsia/), which grants each child only the services it may use |
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the compositor and Cap'n Proto services replace them.
@@ -291,7 +291,7 @@ Linux where it is a Unix:
   of its chain that has capture, as a pointer grab sends them on other platforms. A window Chromium
   asks to be translucent, such as a menu with rounded corners, is. The compositor fades windows and
   popups in and out ([GPU desktop effects](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#gpu-desktop-effects)),
-  so Aura makes no visibility controller of its own on DesktopOS (`0089`), which elsewhere fades a
+  so Aura makes no visibility controller of its own on DesktopOS (`0088`), which elsewhere fades a
   translucent widget's content, menus among them, as it is shown and hidden.
 - **Extension features.** Chromium's own pages reach the browser through private extension APIs,
   several of which are limited to a list of platforms. DesktopOS counts as Linux for those lists.
@@ -309,7 +309,7 @@ Linux where it is a Unix:
   config without alpha, and a translucent one, such as a menu with rounded corners, with one that
   has alpha, which ANGLE presents premultiplied for the compositor to blend. Viz draws only what
   changed since the back buffer was last shown and presents what changed since the last frame
-  (`0084`): the surface swaps with `eglSwapBuffersWithDamageKHR`, which ANGLE turns into
+  (`0083`): the surface swaps with `eglSwapBuffersWithDamageKHR`, which ANGLE turns into
   `VK_KHR_incremental_present`'s regions and the OS's window surface into the commit's damage,
   so the compositor redraws only that much of the window; and the surface reports its back
   buffer's age (`EGL_EXT_buffer_age`), from which `SkiaOutputDeviceGL` works out what the buffer
@@ -328,7 +328,7 @@ Linux where it is a Unix:
   ([window colors](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#window-colors)), which the Ozone window
   gives Aura as the window's display color spaces, so Viz draws the window in it, and which the
   screen's display takes from the last window configured, as it takes the scale, for pages to be
-  rasterized in and CSS's `color-gamut` to report (`0087`). A window Viz composites on the GPU
+  rasterized in and CSS's `color-gamut` to report (`0086`). A window Viz composites on the GPU
   presents those pixels as they are: its EGL surface names no color space, so ANGLE's swapchain is
   in `VK_COLOR_SPACE_PASS_THROUGH_EXT`, which leaves it to the GPU surface to tell the compositor
   that they are in the output's space, over a connection to the window of its own
@@ -338,7 +338,7 @@ Linux where it is a Unix:
   configuration; a frame Viz drew before then is shown in the wrong colors.
 - **HDR.** On an output [lit in HDR](https://github.com/desktopos/DesktopOS/blob/master/services/color.md#hdr-displays),
   a window's configuration says how many times brighter than ordinary white the output gets, its
-  headroom, and the window's display color spaces then offer HDR (`0118`): pages see it in CSS's
+  headroom, and the window's display color spaces then offer HDR (`0117`): pages see it in CSS's
   `dynamic-range`, and Viz draws HDR video, pictures and canvases up to the headroom, tone mapping
   what is brighter. Diffuse white in PQ, 203 cd/m², is drawn as ordinary white. While HDR content is
   on a window, Viz draws it in what the compositor composes the output in, the output's primaries on
@@ -353,11 +353,11 @@ Linux where it is a Unix:
 - **Frame rate.** A window's configuration also gives how often its output refreshes
   ([window and buffer lifetime](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#window-and-buffer-lifetime)),
   which the Ozone window reports through its `DesktopOSExtension`, and the tree host gives the
-  window's compositor (`0105`): the period of the output's fastest rate as Viz's vsync interval,
+  window's compositor (`0104`): the period of the output's fastest rate as Viz's vsync interval,
   and where the output is lit with variable refresh, the period of its slowest as the longest
   interval Viz may leave between frames, as ChromeOS does. Without a rate, Viz takes 60 Hz. The
   screen's display takes the fastest rate as its frequency. A vsync provider on the GPU surface
-  and the software canvas (`DesktopOSVSyncProvider`, `0106`) keeps Viz's begin frames in phase
+  and the software canvas (`DesktopOSVSyncProvider`, `0105`) keeps Viz's begin frames in phase
   with the output's refreshes. It gives the latest refresh the compositor knows the time of
   ([keeping in step with the refreshes](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#keeping-in-step-with-the-refreshes))
   and the fastest rate's period, as the window's presenter in the GPU process last asked them,
@@ -379,15 +379,15 @@ Linux where it is a Unix:
   Chromium times each frame a GPU surface presents with a GPU timer query where the context has
   one, and reading its result asks for `GL_TIMESTAMP`, which ANGLE's Vulkan backend answers by
   submitting a timestamp write and waiting for everything queued before it: the GPU then idles
-  until the GPU process's main thread submits again. So `0073` times them with a GL fence on that
+  until the GPU process's main thread submits again. So `0072` times them with a GL fence on that
   backend, as Chromium does where there are no timer queries. A WebGL page that reads
   `TIMESTAMP_EXT` itself still makes ANGLE wait that way.
 - **WebGPU** is Dawn's, on its Vulkan backend over the same driver as ANGLE, in the GPU process, and
-  on by default, as on Chromium's other platforms (`0070`). Pages are given Dawn's adapter for the
+  on by default, as on Chromium's other platforms (`0069`). Pages are given Dawn's adapter for the
   Vulkan device: Venus under UTM, and RADV on AMD graphics. Where the
   driver shares images, as RADV does, an image WebGPU shares with the rest of Chromium, such as a
   WebGPU canvas's frame, is a native pixmap that Dawn and ANGLE both import, as on ChromeOS
-  (`0071`). The Ozone platform makes it in the GPU process through a Vulkan device of its own
+  (`0070`). The Ozone platform makes it in the GPU process through a Vulkan device of its own
   (`DesktopOSPixmapAllocator`), linear, with its memory exported as the libgpu descriptor that
   stands for a dma-buf, wherever that device exports and imports such memory and takes and gives
   sync files, ANGLE imports dma-bufs and ANGLE offers EGL native fence syncs ([its
@@ -423,14 +423,14 @@ Linux where it is a Unix:
   P010 through [its `0004`](patches/src/third_party/angle). Nothing makes the compositor's reads
   of a frame wait for its decode, as the fences on a dma-buf do on Linux, so the decoder waits for
   each frame (`vaSyncSurface`) before it goes out. It waits after submitting the next picture while
-  more input is queued (`0083`), so the video engine goes from one decode to the next without
+  more input is queued (`0082`), so the video engine goes from one decode to the next without
   waiting for the processor.
   Where the display cannot be made, as under QEMU and UTM and on aarch64, which has no VA-API
   driver, FFmpeg decodes in software. Encoding through VA-API is off by default, behind
   `AcceleratedVideoEncoder`, as on Linux.
 - **Input.** Keys arrive by name and become DomCodes, with the modifiers tracked and the text from
   the key's character, through an input method of the platform's own
-  (`DesktopOSInputMethod`, `0107` and `0108`).
+  (`DesktopOSInputMethod`, `0106` and `0107`).
   A key pressed with Super, which the compositor sends as an
   [editing request or a chord](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#input),
   arrives as Control with the key, whatever has the focus: Super+C copies, Super+Z undoes, Super+F
@@ -462,7 +462,7 @@ Linux where it is a Unix:
   make the whole gesture the page's. A two-finger swipe that scrolls a page past its edge goes back
   or forward, with Chromium's arrow showing as it goes, once it has scrolled past the edge by 30% of
   the display's longer side in DIPs (touchpad overscroll history navigation, on as on Linux,
-  `0080`). A window holds pointer
+  `0079`). A window holds pointer
   capture until it releases it, another window takes it, or it stops being active. Cursors are
   those of the OS's Cursors icon set nearest to Chromium's, or pictures for custom ones: copy and
   alias are the OS's `drag-copy` and `drag-link`, and a context menu's has nothing near it and shows
@@ -510,10 +510,10 @@ Linux where it is a Unix:
   window. While no window takes the drag, the compositor shows where a window would go, and released
   there, the window holding the tabs goes there as it is shown: the new window opens there, or one
   whose every tab was dragged moves there. A window whose every tab is dragged stays where it was
-  during the drag (`0091`), as one dragged by its caption does, where Chromium elsewhere hides it.
+  during the drag (`0090`), as one dragged by its caption does, where Chromium elsewhere hides it.
   Released on a tab strip, the tabs stay in it. Released where no window can go, such as over the
   panel, or ended by Escape, which the compositor keeps from the browser during a drag, the drag
-  ends with nothing done, which `0091` has the tab drag take as canceled: the tabs go back.
+  ends with nothing done, which `0090` has the tab drag take as canceled: the tabs go back.
 - **File dialogs** are the OS's own, which its Open service draws in a dialog of the browser's
   window, the powerbox ([dialogs](https://github.com/desktopos/DesktopOS/blob/master/library/ui/files.md#dialogs)), asked for through a
   `DesktopOSExtension` of the window's platform window. The file the person chooses is added to what
@@ -638,13 +638,13 @@ Linux where it is a Unix:
   and linear advances, at every display scale.
   Glyphs' coverage is [corrected for the text's
   color](https://github.com/desktopos/DesktopOS/blob/master/ports/skia/README.md#coverage) with the
-  settings the OS's own Skia is built with (`0112`), web fonts' included, which Fontations draws.
+  settings the OS's own Skia is built with (`0111`), web fonts' included, which Fontations draws.
 - **PDF** documents open in Chromium's PDF viewer, which PDFium draws in a renderer, running the
   JavaScript of a document's forms on the renderer's V8. XFA forms are not built: PDFium builds
   them only for Windows, macOS, Linux and ChromeOS, where Chromium leaves them off at run time.
   PDFium's own platform layer is Linux's, which looks for fonts in `/User/Fonts` and then
   `/Desktop/Fonts` (the one patch in [patches/src/third_party/pdfium](patches/src/third_party/pdfium)),
-  but Chromium replaces it (`0077`): a font a document names without embedding it comes from the
+  but Chromium replaces it (`0076`): a font a document names without embedding it comes from the
   OS's font manager, as Blink's do. The standard fonts are asked for as Arial, Times New Roman and
   Courier New, which the manager's aliases give as Arimo, Tinos and Cousine. Any other family is
   asked for by its name, then by its PostScript name with its words spaced, so `ComicSansMS` is
@@ -656,7 +656,7 @@ Linux where it is a Unix:
   widths the document gives.
 - **Printing** is to PDF files only. DesktopOS has no printers and no system print dialog, so print
   preview offers Save as PDF alone, written where the person chooses in the OS's file dialog, and
-  the Manage button of its list of destinations does nothing (`0078`). The print compositor, which
+  the Manage button of its list of destinations does nothing (`0077`). The print compositor, which
   makes the PDF, is a utility like any other ([confinement](#how-it-is-ported)) and reads no fonts:
   the typefaces of the pages it is sent come with their data.
 - **Networking.** Names are resolved by the system through `getaddrinfo`, certificates are checked
@@ -683,7 +683,7 @@ Linux where it is a Unix:
   [microphone service](https://github.com/desktopos/DesktopOS/blob/master/services/microphones.md), which the
   manifest's `microphone` reaches and the review sheet asks about; the browser asks again for each
   site. The default one is the microphone the person chose in the OS, which a recording follows as
-  that changes, and pages can choose another by name. `AudioInputStreamDesktopOS` (`0117`) records
+  that changes, and pages can choose another by name. `AudioInputStreamDesktopOS` (`0116`) records
   each stream over a connection and a thread of its own, in 10 ms periods at 48 kHz, which the
   service converts from the device's, and only between a stream's start and stop, so the OS's bar
   names Chromium only while a page hears something. Muting the microphones in the OS gives pages
@@ -694,7 +694,7 @@ Linux where it is a Unix:
   browser as they reach any program's: while the browser has the focus and something to play, or
   when it started playing last
   ([media keys](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#media-keys)).
-  `SystemMediaControlsDesktopOS` (`0109`) is Chromium's system media controls on DesktopOS, as its
+  `SystemMediaControlsDesktopOS` (`0108`) is Chromium's system media controls on DesktopOS, as its
   MPRIS player is on Linux: it tells the OS whether the active media session plays, through the
   window library's `MediaSession`, and gives the session each key. A page hears next and previous
   through its Media Session action handlers. Where several tabs play, Chromium chooses the session.
@@ -711,7 +711,7 @@ Linux where it is a Unix:
   `camera` reaches and the review sheet asks about; the browser asks again for each site.
   `VideoCaptureDeviceFactoryDesktopOS` lists them, passing over infrared sensors, and
   `VideoCaptureDeviceDesktopOS` starts the one a page chose in its format nearest to the size and
-  rate asked for (`0114`). Both run in the video capture service's process, which has a sandbox type here as
+  rate asked for (`0113`). Both run in the video capture service's process, which has a sandbox type here as
   on Fuchsia. The OS shares a camera between programs, so its pictures may come in the format
   another program chose, and Chromium scales them to what the page asked for. `takePhoto` answers
   with a picture of the video. The page has no controls of the camera, such as zoom or exposure.
@@ -732,7 +732,7 @@ Linux where it is a Unix:
   keeps a page's permission across restarts only for a device with one, so a Bluetooth device's
   lasts until the browser ends or the OS takes the device away. No security key has been tried.
 - **Gamepads.** `navigator.getGamepads()` reads joysticks, gamepads and multi-axis controllers
-  through the same HID devices (`0096`): `HidGamepadDataFetcher` finds them through the device
+  through the same HID devices (`0095`): `HidGamepadDataFetcher` finds them through the device
   service's HID manager, as `NintendoDataFetcher`, also registered, finds Nintendo's, and
   `HidGamepadDevice` lays out their buttons and axes as macOS's HID manager presents them, so
   macOS's standard mappings apply unchanged; a controller none of them names has the empty
@@ -747,7 +747,7 @@ Linux where it is a Unix:
   its serial code only where it can enumerate ports, so DesktopOS's port manager is a small one of
   its own in the device service (`device_service.cc`).
 - **Passkeys from a phone.** WebAuthn's dialog offers an iPhone, iPad or Android device, whose
-  passkey signs in through FIDO's hybrid transport (`0103`): the browser shows a QR code, the
+  passkey signs in through FIDO's hybrid transport (`0102`): the browser shows a QR code, the
   phone scans it and broadcasts Bluetooth advertisements that only this browser can decrypt, and
   the rest goes through a tunnel server on the internet. Hearing those broadcasts is all the
   browser does with Bluetooth, and all DesktopOS gives it: `bluetooth.passkeys`, which the
@@ -768,7 +768,7 @@ Linux where it is a Unix:
   every page's `navigator.getBattery()` answers with the values the service gives when it cannot
   read: a full battery on charge, which needs no time to fill and never runs out. Upstream's
   service gives them only to its first consumer, which in `//chrome` is the browser's own battery
-  metrics, kept for the whole run; `0074` gives them to every consumer, so a page's request
+  metrics, kept for the whole run; `0073` gives them to every consumer, so a page's request
   resolves.
 - **Memory.** Every process allocates its shared memory itself, whatever its sandbox, rather than
   through Mojo's broker. ArrayBuffers live in a PartitionAlloc pool inside V8's sandbox, which
@@ -781,7 +781,7 @@ Linux where it is a Unix:
   only the downloads folder, `/Home/Downloads`, which the browser makes if it is not there, so
   opened from the launcher it sees no other folder of the home directory. External extensions are
   read from `extensions` beside the program, in the bundle, which the browser does not make, since
-  a directory added there would change the bundle (`0100`).
+  a directory added there would change the bundle (`0099`).
 - **Storage.** The storage service, which keeps local storage, session storage and the other
   per-site stores, runs in a process of its own, as on Linux, and reaches the profile through the
   browser's filesystem interface. LevelDB there syncs no directory: `fsync()` of a directory does
@@ -793,16 +793,16 @@ Linux where it is a Unix:
   (`keys:secret/safe-storage`). Chromium encrypts with it as AES-256-GCM, under the tag `v11`
   (`DesktopOSKeyProvider`, `0056` in [patches/src](patches/src)), and with no other key. The fixed
   key of Chromium's POSIX key provider, which Linux encrypts with when it has no key store, is in
-  every copy of Chromium, so the browser only decrypts with it (`0097`). What is under that key,
+  every copy of Chromium, so the browser only decrypts with it (`0096`). What is under that key,
   tagged `v10`, is encrypted again under the agent's: passwords and their notes when the browser
-  opens the password database (`0098`), and each cookie as it is loaded (`0099`). Other stores, such
+  opens the password database (`0097`), and each cookie as it is loaded (`0098`). Other stores, such
   as autofill's cards, keep a value under `v10` until they write it again.
 - **Without the key.** The agent gives a secret only to an installed application opened as itself
   or started by the Loader, so a browser run from a Terminal or from outside `/User/Apps` has none,
   and encrypts nothing: its password store reports itself unavailable, so it offers to save no
   password; it keeps cookies only until it ends; and what the agent's key encrypted stays in the
   profile unread, for the next browser that has the key. The cookie store would otherwise delete
-  every cookie of a domain one of whose cookies failed to decrypt, so `0099` has it leave a cookie
+  every cookie of a domain one of whose cookies failed to decrypt, so `0098` has it leave a cookie
   whose key is only unavailable for now, which is safe because nothing can be stored in its place
   while nothing encrypts.
 - **What the key protects.** It keeps a profile's passwords and cookies from a program that can
@@ -884,18 +884,19 @@ its own, apart from these:
   `build/crubit` (`Port.crubit`), again whenever the SDK's Rust or Crubit changes. Crubit picks
   between rustc's API versions by the compiler's commit date, and a release reports the date it
   was released rather than the date its code is from, so one import is chosen by whether the trait
-  is there instead, as is one the SDK's rustc needs and Crubit's revision does not make
+  is there instead. The SDK's rustc can be newer than the one Crubit's revision is written for, and
+  the other patches follow its interfaces
   ([patches/src/third_party/rust-toolchain-intermediate/crubit](patches/src/third_party/rust-toolchain-intermediate/crubit)).
   The build finds it through `crubit_root`, which `ports.py` sets, and runs no rustfmt over its
   output, since the SDK has none (`0034`). Being outside the tree, its support library is named
   from the build directory in `__FILE__`, panics and debug data, as the tree's own files are,
-  rather than by its absolute path (`0104`).
+  rather than by its absolute path (`0103`).
 - **The standard library** is compiled from the SDK's source with `//build/rust/std/rules`, for
   everything but the build machine's build tools, which take the SDK's prebuilt one, as with
   Chromium's toolchain (`rust_std_from_source`, `0033`). Crubit needs this, since it generates
   bindings to `core`, `alloc` and `std` themselves. Its files are named `/rustc/<commit>/library/...`
   in panics and debug data, as the SDK's prebuilt standard library names them, rather than by the
-  OS checkout's directory (`rust_std_source_name`, which `ports.py` takes from the SDK's description, `0104`;
+  OS checkout's directory (`rust_std_source_name`, which `ports.py` takes from the SDK's description, `0103`;
   [file names](https://github.com/desktopos/DesktopOS/blob/master/library/sdk.md#file-names)). The rules are generated from the SDK's
   library, with its libc crate, by [std_rules.py](std_rules.py), which runs Chromium's gnrt as
   `tools/rust/gnrt_stdlib.py` does and names the files under `$rust_sysroot`. Run it after moving

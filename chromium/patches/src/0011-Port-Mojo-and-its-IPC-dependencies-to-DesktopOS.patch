@@ -11,9 +11,9 @@ long, and variations report Linux.
  components/variations/client_filterable_state.cc |  7 ++++---
  ipc/param_traits_utils.h                         |  2 +-
  mojo/core/channel_posix.cc                       | 15 +++++++++++++++
- mojo/public/cpp/platform/socket_utils_posix.h    |  8 +++++++-
+ mojo/public/cpp/platform/socket_utils_posix.h    |  9 ++++++++-
  third_party/ipcz/src/reference_drivers/random.cc |  2 +-
- 5 files changed, 28 insertions(+), 6 deletions(-)
+ 5 files changed, 29 insertions(+), 6 deletions(-)
 
 diff --git a/components/variations/client_filterable_state.cc b/components/variations/client_filterable_state.cc
 index 5f8d82d1c0..ca5068d25f 100644
@@ -87,7 +87,7 @@ index 29ad72a05a..d44eb3d5c9 100644
        }
        message_view.SetHandles(std::move(handles));
 diff --git a/mojo/public/cpp/platform/socket_utils_posix.h b/mojo/public/cpp/platform/socket_utils_posix.h
-index 917e32900e..8812a87871 100644
+index 917e32900e..a50e55b4f7 100644
 --- a/mojo/public/cpp/platform/socket_utils_posix.h
 +++ b/mojo/public/cpp/platform/socket_utils_posix.h
 @@ -13,6 +13,7 @@
@@ -98,15 +98,16 @@ index 917e32900e..8812a87871 100644
  
  struct iovec;  // Declared in <sys/uio.h>
  
-@@ -20,8 +21,13 @@ namespace mojo {
+@@ -20,8 +21,14 @@ namespace mojo {
  
  // There is an upper bound of number of handles on what is supported across
  // various OS implementations of sendmsg(). This value was chosen because it
 -// should be safe across all supported platforms.
 +// should be safe across all supported platforms. DesktopOS's kernel carries at
-+// most 64 handles in a message.
++// most 64 handles in a message, and a file's descriptor takes two: its own and
++// its position's.
 +#if BUILDFLAG(IS_DESKTOPOS)
-+constexpr size_t kMaxSendmsgHandles = 64;
++constexpr size_t kMaxSendmsgHandles = 32;
 +#else
  constexpr size_t kMaxSendmsgHandles = 128;
 +#endif

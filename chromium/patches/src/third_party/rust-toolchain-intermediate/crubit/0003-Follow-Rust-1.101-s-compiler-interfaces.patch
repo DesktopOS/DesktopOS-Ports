@@ -1,0 +1,721 @@
+Subject: Follow Rust 1.101's compiler interfaces
+
+rustc's attributes, with find_attr and the representations and lang items,
+are in rustc_attr_ir rather than rustc_hir, and doc_str is gone from them, so
+the text is read from doc_str_and_fragment_kind. GenericArgs is a value that
+holds the list, in place of a reference to one. An Align has no separate ABI
+alignment. run_compiler is now compiler_entrypoint.
+---
+ cc_bindings_from_rs/crubit_attr.rs            |  4 ++-
+ .../generate_bindings/database/db.rs          |  5 ++--
+ .../generate_bindings/format_type.rs          | 21 ++++++++-------
+ .../generate_bindings/generate_function.rs    | 16 +++++------
+ .../generate_function_thunk.rs                |  2 +-
+ .../generate_struct_and_union.rs              | 27 ++++++++++---------
+ .../generate_template_specialization.rs       | 26 +++++++++---------
+ .../generate_bindings/get_generic_args.rs     |  2 +-
+ cc_bindings_from_rs/generate_bindings/lib.rs  | 16 ++++++-----
+ .../generate_bindings/query_compiler.rs       | 21 ++++++++-------
+ cc_bindings_from_rs/lib.rs                    | 13 ++++-----
+ cc_bindings_from_rs/run_compiler.rs           |  5 ++++
+ 12 files changed, 86 insertions(+), 72 deletions(-)
+
+diff --git a/cc_bindings_from_rs/crubit_attr.rs b/cc_bindings_from_rs/crubit_attr.rs
+index 3bf20f8a72..b1d5159825 100644
+--- a/cc_bindings_from_rs/crubit_attr.rs
++++ b/cc_bindings_from_rs/crubit_attr.rs
+@@ -10,12 +10,14 @@
+ #![feature(rustc_private)]
+ #![deny(rustc::internal)]
+ 
++extern crate rustc_ast;
+ extern crate rustc_driver;
+ extern crate rustc_hir;
+ extern crate rustc_middle;
+ extern crate rustc_span;
+ 
+ use anyhow::{bail, ensure, Result};
++use rustc_ast::attr::AttributeExt as _;
+ use rustc_hir::def::DefKind;
+ use rustc_middle::ty::TyCtxt;
+ use rustc_span::def_id::DefId;
+@@ -377,7 +379,7 @@ pub fn get_attrs(tcx: TyCtxt, did: DefId) -> Result<CrubitAttrs> {
+     // the warning here.
+     #[allow(deprecated)]
+     for attr in tcx.get_all_attrs(did) {
+-        let Some(comment) = attr.doc_str() else { continue };
++        let Some((comment, ..)) = attr.doc_str_and_fragment_kind() else { continue };
+         let Some((_, key_value)) = comment.as_str().split_once("CRUBIT_ANNOTATE:") else {
+             continue;
+         };
+diff --git a/cc_bindings_from_rs/generate_bindings/database/db.rs b/cc_bindings_from_rs/generate_bindings/database/db.rs
+index 1d220ee16a..ef94682868 100644
+--- a/cc_bindings_from_rs/generate_bindings/database/db.rs
++++ b/cc_bindings_from_rs/generate_bindings/database/db.rs
+@@ -2,6 +2,7 @@
+ // Exceptions. See /LICENSE for license information.
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ 
++extern crate rustc_attr_ir;
+ extern crate rustc_hir;
+ extern crate rustc_middle;
+ extern crate rustc_span;
+@@ -145,7 +146,7 @@ memoized::query_group! {
+       /// and `repr.c()` etc.
+       ///
+       /// Implementation: cc_bindings_from_rs/generate_bindings/query_compiler.rs?q=function:repr_attrs
+-      fn repr_attrs(&self, did: DefId) -> Rc<[rustc_hir::attrs::ReprAttr]>;
++      fn repr_attrs(&self, did: DefId) -> Rc<[rustc_attr_ir::ReprAttr]>;
+ 
+       /// Returns the list of traits that should appear in the generated bindings.
+       ///
+@@ -380,7 +381,7 @@ memoized::query_group! {
+       /// Given a function identified by `fn_def_id` (generic or non-generic) tries to return
+       /// the generic arguments that should be used in the generated Crubit bindings.
+       /// Fails if any of the generic parameters cannot be replaced with a concrete type.
+-      fn get_generic_args(&self, fn_def_id: DefId) -> Result<ty::GenericArgsRef<'tcx>>;
++      fn get_generic_args(&self, fn_def_id: DefId) -> Result<ty::GenericArgs<'tcx>>;
+ 
+       // Returns the original name of a crate, if it has been renamed.
+       fn renamed_crate_original_name(&self, crate_num: CrateNum) -> Option<Rc<str>>;
+diff --git a/cc_bindings_from_rs/generate_bindings/format_type.rs b/cc_bindings_from_rs/generate_bindings/format_type.rs
+index 1154224957..14a0447553 100644
+--- a/cc_bindings_from_rs/generate_bindings/format_type.rs
++++ b/cc_bindings_from_rs/generate_bindings/format_type.rs
+@@ -5,6 +5,7 @@
+ //! Create the right string reprensentation of a type or an identifier.
+ 
+ extern crate rustc_abi;
++extern crate rustc_attr_ir;
+ extern crate rustc_hir;
+ extern crate rustc_middle;
+ extern crate rustc_span;
+@@ -34,7 +35,7 @@ use query_compiler::is_c_abi_compatible_by_value;
+ use quote::{quote, ToTokens};
+ use rustc_abi::{BackendRepr, HasDataLayout, Integer, Layout, Primitive, Scalar, TargetDataLayout};
+ #[rustversion::since(2026-08-09)]
+-use rustc_hir::attrs::lang_items::LangItem;
++use rustc_attr_ir::lang_items::LangItem;
+ #[rustversion::before(2026-08-09)]
+ use rustc_hir::lang_items::LangItem;
+ use rustc_middle::mir::Mutability;
+@@ -293,7 +294,7 @@ fn format_legacy_bridged_type_with_placeholders<'tcx>(
+     db: &BindingsGenerator<'tcx>,
+     cpp_type_str: &str,
+     adt: ty::AdtDef<'tcx>,
+-    substs: &'tcx ty::List<ty::GenericArg<'tcx>>,
++    substs: ty::GenericArgs<'tcx>,
+     prereqs: &mut CcPrerequisites<'tcx>,
+     location: TypeLocation,
+ ) -> Result<TokenStream> {
+@@ -745,7 +746,7 @@ pub fn format_ty_for_cc<'tcx>(
+                 .layout_of(ty::TypingEnv::fully_monomorphized().as_query_input(ty))
+                 .expect("`layout_of` is expected to succeed for the builtin `char` type")
+                 .layout;
+-            assert_eq!(4, layout.align().abi.bytes());
++            assert_eq!(4, layout.align().bytes());
+             assert_eq!(4, layout.size().bytes());
+             assert!(matches!(
+                 layout.backend_repr(),
+@@ -924,7 +925,7 @@ pub fn format_ty_for_cc<'tcx>(
+                 let attrs = crubit_attr::get_attrs(db.tcx(), adt.did())?;
+                 let has_cpp_type = attrs.cpp_type.is_some();
+                 ensure!(
+-                    has_cpp_type || !has_non_lifetime_substs(substs),
++                    has_cpp_type || !has_non_lifetime_substs(substs.as_slice()),
+                     "Generic types are not supported yet (b/259749095)"
+                 );
+                 crate::should_receive_bindings(db, adt.did())?;
+@@ -1559,7 +1560,7 @@ pub fn format_ty_for_rs<'tcx>(db: &BindingsGenerator<'tcx>, ty: Ty<'tcx>) -> Res
+                 matches!(is_bridged_type(db, ty)?, Some(BridgedType::Composable(_)));
+             // We support generics if they're for `std::option::Option` or `std::result::Result`.
+             let is_supported_generic_type = BridgedBuiltin::new(db, adt).is_some()
+-                || !has_non_lifetime_substs(substs)
++                || !has_non_lifetime_substs(substs.as_slice())
+                 || is_rvalue_reference(db, adt.did())
+                 || is_ctor_by_value(db, adt.did());
+             ensure!(
+@@ -1734,7 +1735,7 @@ pub enum BridgedTypeConversionInfo {
+ /// and has a initialized (non-union), scalar ABI.
+ fn layout_pointer_like(from: Layout, data_layout: &TargetDataLayout) -> bool {
+     from.size() == data_layout.pointer_size()
+-        && from.align().abi == data_layout.pointer_align().abi
++        && from.align() == data_layout.pointer_align()
+         && matches!(from.backend_repr(), BackendRepr::Scalar(Scalar::Initialized { .. }))
+ }
+ 
+@@ -1796,7 +1797,7 @@ pub fn crubit_abi_type_from_ty<'tcx>(
+                     BridgingAttrs::Composable {
+                         abi_rust, abi_cpp, ..
+                     } => {
+-                        return crubit_abi_type_from_bridged_adt(db, abi_rust, abi_cpp, substs);
++                        return crubit_abi_type_from_bridged_adt(db, abi_rust, abi_cpp, substs.as_slice());
+                     }
+                     BridgingAttrs::JustCppType {
+                         include_paths,
+@@ -1833,7 +1834,7 @@ pub fn crubit_abi_type_from_ty<'tcx>(
+                 if let Some(bridged_builtin @ BridgedBuiltin::Option) =
+                     BridgedBuiltin::new(db, *adt)
+                 {
+-                    return bridged_builtin.crubit_abi_type(db, substs);
++                    return bridged_builtin.crubit_abi_type(db, substs.as_slice());
+                 }
+ 
+                 if let Some(spec) = db.parse_adt_template_specialization(ty) {
+@@ -2105,7 +2106,7 @@ fn is_manually_annotated_bridged_adt<'tcx>(
+         }
+         BridgingAttrs::Composable { cpp_type, abi_rust, abi_cpp } => {
+             let crubit_abi_type_with_cc_prereqs =
+-                crubit_abi_type_from_bridged_adt(db, abi_rust, abi_cpp, substs)?;
++                crubit_abi_type_from_bridged_adt(db, abi_rust, abi_cpp, substs.as_slice())?;
+             Ok(Some(BridgedType::Composable(Box::new(BridgedTypeComposable {
+                 cpp_type: FullyQualifiedPath::new(cpp_type.as_str()),
+                 prereqs: crubit_abi_type_with_cc_prereqs.prereqs,
+@@ -2180,7 +2181,7 @@ pub fn is_bridged_type<'tcx>(
+                 }
+                 // The ADT is either a Result or an Option, which are composable bridged types.
+                 let crubit_abi_type_with_cc_prereqs =
+-                    bridged_builtin.crubit_abi_type(db, substs)?;
++                    bridged_builtin.crubit_abi_type(db, substs.as_slice())?;
+ 
+                 let mut prereqs = bridged_builtin.prereqs();
+                 let crubit_abi_type = crubit_abi_type_with_cc_prereqs.crubit_abi_type(&mut prereqs);
+diff --git a/cc_bindings_from_rs/generate_bindings/generate_function.rs b/cc_bindings_from_rs/generate_bindings/generate_function.rs
+index 43fdc13889..c6ea8c1b44 100644
+--- a/cc_bindings_from_rs/generate_bindings/generate_function.rs
++++ b/cc_bindings_from_rs/generate_bindings/generate_function.rs
+@@ -26,8 +26,8 @@ use itertools::Itertools;
+ use proc_macro2::{Ident, Literal, TokenStream};
+ use query_compiler::{does_type_implement_trait, is_copy, post_analysis_typing_env};
+ use quote::quote;
+-use rustc_hir::attrs::AttributeKind;
+-use rustc_hir::{self as hir, def::DefKind};
++use rustc_attr_ir::AttributeKind;
++use rustc_hir::def::DefKind;
+ use rustc_middle::mir::Mutability;
+ use rustc_middle::ty::{self, TraitRef, Ty, TyCtxt};
+ use rustc_span::def_id::DefId;
+@@ -635,10 +635,10 @@ fn export_name_and_no_mangle_attrs_of<'tcx>(
+     #[allow(deprecated)]
+     for attr in tcx.get_all_attrs(def_id) {
+         match attr {
+-            hir::Attribute::Parsed(AttributeKind::ExportName { name, .. }) => {
++            rustc_attr_ir::Attribute::Parsed(AttributeKind::ExportName { name, .. }) => {
+                 export_name = Some(*name);
+             }
+-            hir::Attribute::Parsed(AttributeKind::NoMangle(..)) => {
++            rustc_attr_ir::Attribute::Parsed(AttributeKind::NoMangle(..)) => {
+                 no_mangle = true;
+             }
+             _ => {}
+@@ -655,7 +655,7 @@ pub(crate) fn must_use_attr_of<'tcx>(tcx: TyCtxt<'tcx>, def_id: DefId) -> Option
+     if !crubit_attr::supports_attrs(tcx.def_kind(def_id)) {
+         return None;
+     }
+-    rustc_hir::find_attr!(
++    rustc_attr_ir::find_attr!(
+         tcx,
+         def_id,
+         AttributeKind::MustUse { reason, .. } => MustUseAttr { reason: *reason }
+@@ -933,7 +933,7 @@ fn format_trait_ref_for_cc<'tcx>(
+         .symbol_canonical_name(trait_ref.def_id)
+         .and_then(|fully_qualified_name| fully_qualified_name.format_for_cc(db).ok())
+         .expect("Generated trait method for a trait with an invalid cc name");
+-    let mut trait_args = trait_ref.args[1..].iter().filter_map(|arg| arg.as_type()).peekable();
++    let mut trait_args = trait_ref.args.as_slice()[1..].iter().filter_map(|arg| arg.as_type()).peekable();
+     let mut prereqs = CcPrerequisites::default();
+     let tokens = if trait_args.peek().is_none() {
+         quote! { #trait_name }
+@@ -961,7 +961,7 @@ fn format_trait_ref_for_rs<'tcx>(
+                 db.tcx().def_path_str(trait_ref.def_id)
+             )
+         })?;
+-    let mut trait_args = trait_ref.args[1..].iter().filter_map(|arg| arg.as_type()).peekable();
++    let mut trait_args = trait_ref.args.as_slice()[1..].iter().filter_map(|arg| arg.as_type()).peekable();
+     if trait_args.peek().is_none() {
+         Ok(quote! { #trait_name })
+     } else {
+@@ -1163,7 +1163,7 @@ pub fn generate_function<'tcx>(
+     let struct_name = match self_ty {
+         Some(ty) => match ty.kind() {
+             ty::TyKind::Adt(adt, substs) => {
+-                assert!(!has_non_lifetime_substs(substs), "Callers should filter out generics");
++                assert!(!has_non_lifetime_substs(substs.as_slice()), "Callers should filter out generics");
+                 db.symbol_canonical_name(adt.did())
+             }
+             _ => panic!("Non-ADT `impl`s should be filtered by caller"),
+diff --git a/cc_bindings_from_rs/generate_bindings/generate_function_thunk.rs b/cc_bindings_from_rs/generate_bindings/generate_function_thunk.rs
+index 3f2f7e59d1..170a2d9979 100644
+--- a/cc_bindings_from_rs/generate_bindings/generate_function_thunk.rs
++++ b/cc_bindings_from_rs/generate_bindings/generate_function_thunk.rs
+@@ -1104,7 +1104,7 @@ pub fn generate_trait_thunks<'tcx>(
+ 
+ pub(crate) enum ThunkKind<'tcx> {
+     Function { def_id: DefId, export_name: Option<Symbol> },
+-    TraitMethod { method: &'tcx ty::AssocItem, substs: ty::GenericArgsRef<'tcx> },
++    TraitMethod { method: &'tcx ty::AssocItem, substs: ty::GenericArgs<'tcx> },
+ }
+ 
+ pub(crate) fn make_thunk_name<'tcx>(db: &BindingsGenerator<'tcx>, kind: ThunkKind<'tcx>) -> String {
+diff --git a/cc_bindings_from_rs/generate_bindings/generate_struct_and_union.rs b/cc_bindings_from_rs/generate_bindings/generate_struct_and_union.rs
+index 879fbba3dc..2b4e0c61a9 100644
+--- a/cc_bindings_from_rs/generate_bindings/generate_struct_and_union.rs
++++ b/cc_bindings_from_rs/generate_bindings/generate_struct_and_union.rs
+@@ -3,6 +3,7 @@
+ // SPDX-License-Identifier: Apache-2.0 WITH LLVM-exception
+ 
+ extern crate rustc_abi;
++extern crate rustc_attr_ir;
+ extern crate rustc_hir;
+ extern crate rustc_middle;
+ extern crate rustc_span;
+@@ -662,7 +663,7 @@ fn is_newtype_relationship<'tcx>(tcx: TyCtxt<'tcx>, tgt_ty: Ty<'tcx>, src_ty: Ty
+         && let field = &variant.fields[FieldIdx::from_usize(0)]
+         && crate::field_def_is_pub_and_stable(tcx, field).is_ok()
+     {
+-        let field_ty = field.ty(tcx, substs);
++        let field_ty = field.ty(tcx, *substs);
+         let field_ty = crate::normalize_ty(tcx, tcx.param_env(field.did), field_ty);
+         let static_field_ty = replace_all_regions_with_static(tcx, field_ty);
+         let static_src_ty = replace_all_regions_with_static(tcx, src_ty);
+@@ -1591,7 +1592,7 @@ pub(crate) fn is_struct_aggregate<'tcx>(
+         if crate::field_def_is_pub_and_stable(tcx, field_def).is_err() {
+             return Err(NotAggregateReason::NonPublicField(field_def.name));
+         }
+-        let ty = field_def.ty(tcx, adt_generic_args);
++        let ty = field_def.ty(tcx, *adt_generic_args);
+         #[rustversion::since(2026-05-13)]
+         let ty = crate::normalize_ty(tcx, tcx.param_env(field_def.did), ty);
+         if get_layout(tcx, ty).is_err() {
+@@ -1967,7 +1968,7 @@ pub fn generate_adt<'tcx>(
+             .map(|id| db.repr_attrs(id).to_vec())
+             .unwrap_or_default()
+             .iter()
+-            .any(|repr| matches!(repr, rustc_hir::attrs::ReprPacked { .. }))
++            .any(|repr| matches!(repr, rustc_attr_ir::ReprPacked { .. }))
+         {
+             attributes.push(quote! { __attribute__((packed)) })
+         }
+@@ -2260,7 +2261,7 @@ pub fn generate_adt_core<'tcx>(
+         // is ignored), because 1) Rust's `std::mem::align_of` returns the
+         // ABI-mandated alignment and 2) the generated C++'s `alignas(...)`
+         // should specify the minimal/mandatory alignment.
+-        layout.align().abi.bytes()
++        layout.align().bytes()
+     };
+     let size_in_bytes = layout.size().bytes();
+     ensure!(size_in_bytes != 0, "Zero-sized types (ZSTs) are not supported (b/258259459)");
+@@ -2337,7 +2338,7 @@ fn get_enum_kind<'tcx>(
+         return None;
+     }
+     let repr_attrs = db.repr_attrs(adt_def.did());
+-    if repr_attrs.contains(&rustc_hir::attrs::ReprC) {
++    if repr_attrs.contains(&rustc_attr_ir::ReprC) {
+         Some(EnumKind::ReprC)
+     } else {
+         Some(EnumKind::OpaqueBlobOfBytes)
+@@ -2377,7 +2378,7 @@ fn generate_variant_ctor<'tcx>(
+                 // visibility in C++.
+                 bail!("Field `{}` is {private_or_unstable}", field_def.name)
+             }
+-            let ty = field_def.ty(tcx, adt_generic_args);
++            let ty = field_def.ty(tcx, *adt_generic_args);
+             #[rustversion::since(2026-05-13)]
+             let ty = crate::normalize_ty(tcx, tcx.param_env(field_def.did), ty);
+ 
+@@ -2621,11 +2622,11 @@ struct CppFieldGenerator<'a, 'tcx> {
+     layout: rustc_abi::Layout<'tcx>,
+     self_ty: Ty<'tcx>,
+     adt_def: Option<ty::AdtDef<'tcx>>,
+-    adt_generic_args: Option<ty::GenericArgsRef<'tcx>>,
++    adt_generic_args: Option<ty::GenericArgs<'tcx>>,
+     cc_short_name: &'a Ident,
+     cc_qualifier: &'a TokenStream,
+     rs_fully_qualified_name: &'a TokenStream,
+-    repr_attrs: &'a [rustc_hir::attrs::ReprAttr],
++    repr_attrs: &'a [rustc_attr_ir::ReprAttr],
+     member_function_names: &'a HashSet<String>,
+ }
+ 
+@@ -2780,7 +2781,7 @@ impl<'a, 'tcx> CppFieldGenerator<'a, 'tcx> {
+         let adt_kind = self.adt_def.map(|d| d.adt_kind()).unwrap_or(ty::AdtKind::Struct);
+         match adt_kind {
+             ty::AdtKind::Struct => {
+-                let always_omit_padding = self.repr_attrs.contains(&rustc_hir::attrs::ReprC)
++                let always_omit_padding = self.repr_attrs.contains(&rustc_attr_ir::ReprC)
+                     && variants_fields.iter().flatten().all(|field| field.type_info.is_ok());
+                 let fields = variants_fields.into_iter().next().unwrap_or_default();
+                 Ok(CppLayout::Struct { fields, always_omit_padding })
+@@ -3168,7 +3169,7 @@ impl<'a, 'tcx> CppFieldGenerator<'a, 'tcx> {
+     fn generate_union(&self, fields: Vec<Field<'tcx>>) -> ApiSnippets<'tcx> {
+         let assertions = self.generate_common_assertions(&fields);
+ 
+-        let is_repr_c = self.repr_attrs.contains(&rustc_hir::attrs::ReprC);
++        let is_repr_c = self.repr_attrs.contains(&rustc_attr_ir::ReprC);
+         let mut prereqs = CcPrerequisites::default();
+         let mut current_visibility = CcFieldVisState::public();
+         let fields_tokens: TokenStream = fields
+@@ -3351,16 +3352,16 @@ impl<'a, 'tcx> CppFieldGenerator<'a, 'tcx> {
+                     #[rustversion::before(2026-05-18)]
+                     let get_align =
+                         |(_, layout): (VariantIdx, &LayoutData<FieldIdx, VariantIdx>)| {
+-                            layout.align.abi.bytes() - tag_size_with_padding
++                            layout.align.bytes() - tag_size_with_padding
+                         };
+                     #[rustversion::since(2026-05-18)]
+                     let get_align = |(i, _): (VariantIdx, &VariantLayout<FieldIdx>)| {
+-                        LayoutData::for_variant(layout, i).align.abi.bytes() - tag_size_with_padding
++                        LayoutData::for_variant(layout, i).align.bytes() - tag_size_with_padding
+                     };
+                     layout_vars.iter_enumerated().map(get_align).collect_vec()
+                 }
+                 Variants::Single { .. } | Variants::Empty => {
+-                    vec![self.layout.align.abi.bytes()]
++                    vec![self.layout.align.bytes()]
+                 }
+             };
+ 
+diff --git a/cc_bindings_from_rs/generate_bindings/generate_template_specialization.rs b/cc_bindings_from_rs/generate_bindings/generate_template_specialization.rs
+index 622936cb00..12ae6034dd 100644
+--- a/cc_bindings_from_rs/generate_bindings/generate_template_specialization.rs
++++ b/cc_bindings_from_rs/generate_bindings/generate_template_specialization.rs
+@@ -29,7 +29,7 @@ use quote::{format_ident, quote};
+ use rustc_abi::LayoutData;
+ use rustc_abi::{Layout, VariantIdx};
+ #[rustversion::since(2026-08-09)]
+-use rustc_hir::attrs::lang_items::LangItem;
++use rustc_attr_ir::lang_items::LangItem;
+ use rustc_hir::def::DefKind;
+ #[rustversion::before(2026-08-09)]
+ use rustc_hir::LangItem;
+@@ -60,7 +60,7 @@ pub(crate) fn parse_adt_template_specialization<'tcx>(
+ 
+     match self_ty.kind() {
+         ty::TyKind::Adt(adt, substs) => {
+-            parse_adt_def_template_specialization(db, self_ty, *adt, substs)
++            parse_adt_def_template_specialization(db, self_ty, *adt, *substs)
+         }
+         ty::TyKind::Tuple(types) if !types.is_empty() => {
+             parse_tuple_template_specialization(db, self_ty, types)
+@@ -90,7 +90,7 @@ fn parse_adt_def_template_specialization<'tcx>(
+     db: &BindingsGenerator<'tcx>,
+     self_ty: Ty<'tcx>,
+     adt: ty::AdtDef<'tcx>,
+-    substs: ty::GenericArgsRef<'tcx>,
++    substs: ty::GenericArgs<'tcx>,
+ ) -> Option<Result<AdtTemplateSpecialization<'tcx>>> {
+     use crate::BridgedBuiltin;
+     use database::code_snippet::EnumSpecializationKind;
+@@ -806,7 +806,7 @@ fn specialize_tuple<'tcx>(
+             cc_short_name: format_ident!("Tuple"),
+             cc_fully_qualified_name: cc_fully_qualified_name.clone(),
+             self_ty: adt_spec.self_ty_rs,
+-            alignment_in_bytes: layout.align().abi.bytes(),
++            alignment_in_bytes: layout.align().bytes(),
+             size_in_bytes: layout.size().bytes(),
+         }),
+         def_id: None,
+@@ -847,7 +847,7 @@ fn specialize_tuple<'tcx>(
+     .collect();
+ 
+     let main_api_tokens = main_api.into_tokens(&mut prereqs);
+-    let align_literal = Literal::u64_unsuffixed(layout.align().abi.bytes());
++    let align_literal = Literal::u64_unsuffixed(layout.align().bytes());
+     let internal_rust_type_string = rs_fully_qualified_name.to_string();
+ 
+     let main_api_tokens = quote! {
+@@ -905,7 +905,7 @@ fn find_pointer_field_offset_impl<'tcx>(
+ 
+         for (i, field) in variant.fields.iter().enumerate() {
+             let field_offset = layout.fields().offset(i).bytes();
+-            let field_ty = field.ty(tcx, args);
++            let field_ty = field.ty(tcx, *args);
+             let field_ty = crate::normalize_ty(tcx, tcx.param_env(field.did), field_ty);
+ 
+             if let Some(offset) =
+@@ -954,7 +954,7 @@ fn compute_vec_layout_offsets<'tcx>(
+     let mut ptr_offset_val = None;
+ 
+     for (i, field) in variant.fields.iter().enumerate() {
+-        let field_ty = field.ty(tcx, adt_generic_args);
++        let field_ty = field.ty(tcx, *adt_generic_args);
+         let field_ty = crate::normalize_ty(tcx, tcx.param_env(field.did), field_ty);
+         let field_offset = layout.fields().offset(i).bytes();
+ 
+@@ -993,7 +993,7 @@ fn specialize_vec<'tcx>(
+             cc_short_name: format_ident!("Vec"),
+             cc_fully_qualified_name: cc_fully_qualified_name.clone(),
+             self_ty: adt_spec.self_ty_rs,
+-            alignment_in_bytes: layout.align().abi.bytes(),
++            alignment_in_bytes: layout.align().bytes(),
+             size_in_bytes: layout.size().bytes(),
+         }),
+         def_id: Some(adt_def.did()),
+@@ -1106,7 +1106,7 @@ fn specialize_vec<'tcx>(
+ 
+     let main_api_tokens = main_api.into_tokens(&mut prereqs);
+     let size_literal = Literal::u64_unsuffixed(layout.size().bytes());
+-    let align_literal = Literal::u64_unsuffixed(layout.align().abi.bytes());
++    let align_literal = Literal::u64_unsuffixed(layout.align().bytes());
+     let internal_rust_type_string = rs_fully_qualified_name.to_string();
+ 
+     let main_api_tokens = quote! {
+@@ -1323,7 +1323,7 @@ fn specialize_result<'tcx>(
+             cc_short_name: format_ident!("Result"),
+             cc_fully_qualified_name: cc_fully_qualified_name.clone(),
+             self_ty: adt_spec.self_ty_rs,
+-            alignment_in_bytes: layout.align().abi.bytes(),
++            alignment_in_bytes: layout.align().bytes(),
+             size_in_bytes: layout.size().bytes(),
+         }),
+         def_id: Some(adt.did()),
+@@ -1352,7 +1352,7 @@ fn specialize_result<'tcx>(
+     let main_api_tokens = main_api.into_tokens(&mut prereqs);
+ 
+     let size_literal = Literal::u64_unsuffixed(layout.size().bytes());
+-    let align_literal = Literal::u64_unsuffixed(layout.align().abi.bytes());
++    let align_literal = Literal::u64_unsuffixed(layout.align().bytes());
+     let internal_rust_type_string = rs_fully_qualified_name.to_string();
+     let main_api_tokens = quote! {
+         template<> __NEWLINE__
+@@ -1530,7 +1530,7 @@ fn specialize_option<'tcx>(
+             cc_short_name: format_ident!("Option"),
+             cc_fully_qualified_name: cc_fully_qualified_name.clone(),
+             self_ty: adt_spec.self_ty_rs,
+-            alignment_in_bytes: layout.align().abi.bytes(),
++            alignment_in_bytes: layout.align().bytes(),
+             size_in_bytes: layout.size().bytes(),
+         }),
+         def_id: Some(adt.did()),
+@@ -1561,7 +1561,7 @@ fn specialize_option<'tcx>(
+     let main_api_tokens = main_api.into_tokens(&mut prereqs);
+ 
+     let size_literal = Literal::u64_unsuffixed(layout.size().bytes());
+-    let align_literal = Literal::u64_unsuffixed(layout.align().abi.bytes());
++    let align_literal = Literal::u64_unsuffixed(layout.align().bytes());
+     let internal_rust_type_string = rs_fully_qualified_name.to_string();
+     // TODO(cramertj): Consider standardizing the `storage_` field with other representations in
+     // `generate_adt`.
+diff --git a/cc_bindings_from_rs/generate_bindings/get_generic_args.rs b/cc_bindings_from_rs/generate_bindings/get_generic_args.rs
+index d9e76e76f1..74a80e12eb 100644
+--- a/cc_bindings_from_rs/generate_bindings/get_generic_args.rs
++++ b/cc_bindings_from_rs/generate_bindings/get_generic_args.rs
+@@ -53,7 +53,7 @@ impl<'tcx> GenericClausesExt<'tcx> for ty::GenericClauses<'tcx> {
+ pub fn get_generic_args<'tcx>(
+     db: &BindingsGenerator<'tcx>,
+     fn_def_id: DefId,
+-) -> Result<ty::GenericArgsRef<'tcx>> {
++) -> Result<ty::GenericArgs<'tcx>> {
+     let tcx = db.tcx();
+     let generics = tcx.generics_of(fn_def_id);
+     #[cfg_accessible(rustc_middle::ty::GenericPredicates)]
+diff --git a/cc_bindings_from_rs/generate_bindings/lib.rs b/cc_bindings_from_rs/generate_bindings/lib.rs
+index 4b24020cb8..e249c9a64c 100644
+--- a/cc_bindings_from_rs/generate_bindings/lib.rs
++++ b/cc_bindings_from_rs/generate_bindings/lib.rs
+@@ -8,6 +8,7 @@
+ 
+ extern crate rustc_abi;
+ extern crate rustc_ast;
++extern crate rustc_attr_ir;
+ extern crate rustc_attr_parsing;
+ extern crate rustc_data_structures;
+ extern crate rustc_hir;
+@@ -62,6 +63,7 @@ use query_compiler::{
+     post_analysis_typing_env, repr_attrs,
+ };
+ use quote::{format_ident, quote};
++use rustc_ast::attr::AttributeExt as _;
+ use rustc_abi::{AddressSpace, BackendRepr, HasDataLayout, Integer, Primitive, Scalar};
+ use rustc_hir::def::{DefKind, Res};
+ #[cfg_accessible(rustc_middle::metadata)] // Before nightly-2026-09-06
+@@ -221,7 +223,7 @@ fn add_include_guard(db: &BindingsGenerator<'_>, cc_api: TokenStream) -> Result<
+ fn repr_attrs_from_db(
+     db: &BindingsGenerator<'_>,
+     def_id: DefId,
+-) -> Rc<[rustc_hir::attrs::ReprAttr]> {
++) -> Rc<[rustc_attr_ir::ReprAttr]> {
+     repr_attrs(db.tcx(), def_id)
+ }
+ 
+@@ -1043,9 +1045,9 @@ fn check_slice_layout<'tcx>(tcx: TyCtxt<'tcx>, ty: Ty<'tcx>) {
+ 
+     let data_layout = tcx.data_layout();
+     let ptr_size = data_layout.pointer_size().bytes();
+-    let ptr_align = data_layout.pointer_align().abi.bytes();
++    let ptr_align = data_layout.pointer_align().bytes();
+ 
+-    assert_eq!(ptr_align, layout.align().abi.bytes());
++    assert_eq!(ptr_align, layout.align().bytes());
+     assert_eq!(2 * ptr_size, layout.size().bytes());
+     assert!(has_slice_layout_representation(layout.backend_repr()));
+ }
+@@ -1084,8 +1086,8 @@ fn generate_must_use_tag(tcx: TyCtxt, def_id: DefId) -> Option<TokenStream> {
+ /// Returns the C++ deprecated tag for the item identified by `def_id`, if it is
+ /// deprecated. Otherwise, returns None.
+ fn generate_deprecated_tag(tcx: TyCtxt, def_id: DefId) -> Option<TokenStream> {
+-    use rustc_hir::attrs::AttributeKind;
+-    use rustc_hir::find_attr;
++    use rustc_attr_ir::AttributeKind;
++    use rustc_attr_ir::find_attr;
+ 
+     // If our definition does not support attributes, get_all_attrs will panic, so we check
+     // beforehand and return None.
+@@ -1094,7 +1096,7 @@ fn generate_deprecated_tag(tcx: TyCtxt, def_id: DefId) -> Option<TokenStream> {
+     }
+ 
+     #[allow(deprecated)]
+-    let deprecation_attr = find_attr!(tcx.get_all_attrs(def_id), AttributeKind::Deprecated{deprecation, span} => (*deprecation, *span));
++    let deprecation_attr = find_attr!(tcx.get_all_attrs(def_id), AttributeKind::Deprecated{deprecation, span, ..} => (*deprecation, *span));
+ 
+     if let Some((deprecation, _span)) = deprecation_attr {
+         let cc_deprecated_tag = match deprecation.note {
+@@ -2099,7 +2101,7 @@ fn generate_doc_comment(db: &BindingsGenerator, def_id: DefId) -> TokenStream {
+         .tcx()
+         .get_all_attrs(def_id)
+         .iter()
+-        .filter_map(|attr| attr.doc_str())
++        .filter_map(|attr| attr.doc_str_and_fragment_kind().map(|(comment, ..)| comment))
+         .map(|symbol| symbol.to_string())
+         .join("\n");
+ 
+diff --git a/cc_bindings_from_rs/generate_bindings/query_compiler.rs b/cc_bindings_from_rs/generate_bindings/query_compiler.rs
+index 96a62587b3..30861be25b 100644
+--- a/cc_bindings_from_rs/generate_bindings/query_compiler.rs
++++ b/cc_bindings_from_rs/generate_bindings/query_compiler.rs
+@@ -10,6 +10,7 @@
+ 
+ extern crate rustc_abi;
+ extern crate rustc_ast;
++extern crate rustc_attr_ir;
+ extern crate rustc_driver;
+ extern crate rustc_hir;
+ extern crate rustc_infer;
+@@ -24,7 +25,7 @@ use rustc_abi::FieldsShape;
+ use rustc_abi::IntegerType;
+ use rustc_abi::{FieldIdx, Integer, Layout, Primitive, Scalar, Variants};
+ use rustc_ast::ast::{IntTy as IntT, UintTy as UintT};
+-use rustc_hir::attrs::IntType;
++use rustc_attr_ir::IntType;
+ use rustc_infer::infer::TyCtxtInferExt;
+ use rustc_middle::ty::solve::NoSolution;
+ use rustc_middle::ty::{
+@@ -277,7 +278,7 @@ fn has_unrevealed_opaque_type<'tcx>(
+                         #[rustversion::before(2026-04-19)]
+                         let field_ty = field.ty(tcx, substs);
+                         #[rustversion::since(2026-04-19)]
+-                        let field_ty = field.ty(tcx, substs).skip_norm_wip();
++                        let field_ty = field.ty(tcx, *substs).skip_norm_wip();
+                         if has_unrevealed_opaque_type(tcx, field_ty, seen) {
+                             return true;
+                         }
+@@ -320,7 +321,7 @@ fn convert_interger_type_to_int_type(input: IntegerType) -> IntType {
+ }
+ 
+ /// Implementation of `BindingsGenerator::repr_attrs`.
+-pub fn repr_attrs(tcx: TyCtxt, def_id: DefId) -> Rc<[rustc_hir::attrs::ReprAttr]> {
++pub fn repr_attrs(tcx: TyCtxt, def_id: DefId) -> Rc<[rustc_attr_ir::ReprAttr]> {
+     let mut result = Vec::new();
+     #[rustversion::before(2026-04-19)]
+     let ty = tcx.type_of(def_id).instantiate_identity();
+@@ -330,27 +331,27 @@ pub fn repr_attrs(tcx: TyCtxt, def_id: DefId) -> Rc<[rustc_hir::attrs::ReprAttr]
+         ty::TyKind::Adt(adt_def, _) => {
+             let repr = adt_def.repr();
+             if repr.transparent() {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprTransparent);
++                result.push(rustc_attr_ir::ReprAttr::ReprTransparent);
+             }
+             if repr.c() {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprC);
++                result.push(rustc_attr_ir::ReprAttr::ReprC);
+             }
+             if repr.simd() {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprSimd);
++                result.push(rustc_attr_ir::ReprAttr::ReprSimd);
+             }
+             if let Some(alignment) = repr.align {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprAlign(alignment));
++                result.push(rustc_attr_ir::ReprAttr::ReprAlign(alignment));
+             }
+             if let Some(alignment) = repr.pack {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprPacked(alignment));
++                result.push(rustc_attr_ir::ReprAttr::ReprPacked(alignment));
+             }
+             if let Some(integer) = repr.int {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprInt(
++                result.push(rustc_attr_ir::ReprAttr::ReprInt(
+                     convert_interger_type_to_int_type(integer),
+                 ));
+             }
+             if result.is_empty() {
+-                result.push(rustc_hir::attrs::ReprAttr::ReprRust);
++                result.push(rustc_attr_ir::ReprAttr::ReprRust);
+             }
+             result.into()
+         }
+diff --git a/cc_bindings_from_rs/lib.rs b/cc_bindings_from_rs/lib.rs
+index 848d253979..ece903038a 100644
+--- a/cc_bindings_from_rs/lib.rs
++++ b/cc_bindings_from_rs/lib.rs
+@@ -5,6 +5,7 @@
+ #![feature(rustc_private)]
+ #![feature(proc_macro_hygiene)]
+ 
++extern crate rustc_attr_ir;
+ extern crate rustc_driver;
+ extern crate rustc_errors;
+ extern crate rustc_hir;
+@@ -14,7 +15,7 @@ extern crate rustc_session;
+ extern crate rustc_span;
+ extern crate rustc_target;
+ 
+-use rustc_hir::attrs::AttributeKind;
++use rustc_attr_ir::AttributeKind;
+ use rustc_middle::ty::TyCtxt;
+ use rustc_session::config::OptionsTargetModifiers;
+ 
+@@ -253,15 +254,15 @@ fn run_with_rmetas(cmdline: &Cmdline) -> Result<()> {
+         // Direct TyCtxt query fallback handles cases where macro-based attribute checks
+         // evaluate to false during bootstrapping phases (such as compiling standard library standard-prelude).
+         #[rustversion::before(2026-05-24)]
+-        let has_no_std = rustc_hir::find_attr!(tcx.get_all_attrs(cnum.as_def_id()), AttributeKind::NoStd { .. } => ()).is_some();
++        let has_no_std = rustc_attr_ir::find_attr!(tcx.get_all_attrs(cnum.as_def_id()), AttributeKind::NoStd { .. } => ()).is_some();
+         #[rustversion::since(2026-05-24)]
+-        let has_no_std = rustc_hir::find_attr!(tcx, cnum.as_def_id(), AttributeKind::NoStd { .. });
++        let has_no_std = rustc_attr_ir::find_attr!(tcx, cnum.as_def_id(), AttributeKind::NoStd { .. });
+ 
+         #[rustversion::before(2026-05-24)]
+-        let has_no_core = rustc_hir::find_attr!(tcx.get_all_attrs(cnum.as_def_id()), AttributeKind::NoCore { .. } => ()).is_some();
++        let has_no_core = rustc_attr_ir::find_attr!(tcx.get_all_attrs(cnum.as_def_id()), AttributeKind::NoCore { .. } => ()).is_some();
+         #[rustversion::since(2026-05-24)]
+         let has_no_core =
+-            rustc_hir::find_attr!(tcx, cnum.as_def_id(), AttributeKind::NoCore { .. });
++            rustc_attr_ir::find_attr!(tcx, cnum.as_def_id(), AttributeKind::NoCore { .. });
+         // core and compiler_builtins are special cases that don't literally contain `#![no_core]`
+         // but should be considered `#![no_core]` crates.
+         let has_no_core = crate_name == "core" || crate_name == "compiler_builtins" || has_no_core;
+@@ -315,7 +316,7 @@ pub fn run_with_cmdline_args(cmdline: &Cmdline) -> Result<()> {
+ pub fn run_rustc(args: &[String]) {
+     struct Callbacks;
+     impl rustc_driver::Callbacks for Callbacks {}
+-    rustc_driver::run_compiler(args, &mut Callbacks)
++    rustc_driver::compiler_entrypoint(args, &mut Callbacks)
+ }
+ 
+ #[cfg(test)]
+diff --git a/cc_bindings_from_rs/run_compiler.rs b/cc_bindings_from_rs/run_compiler.rs
+index b50bae87aa..2301d3c0e3 100644
+--- a/cc_bindings_from_rs/run_compiler.rs
++++ b/cc_bindings_from_rs/run_compiler.rs
+@@ -93,6 +93,11 @@ where
+         rustc_driver::run_compiler(self.args, self)
+     }
+ 
++    #[cfg_accessible(rustc_driver::compiler_entrypoint)]
++    fn run_internal(&mut self) -> () {
++        rustc_driver::compiler_entrypoint(self.args, self)
++    }
++
+     #[cfg_accessible(rustc_driver::RunCompiler)]
+     fn run_internal(&mut self) -> () {
+         rustc_driver::RunCompiler::new(self.args, self).run()

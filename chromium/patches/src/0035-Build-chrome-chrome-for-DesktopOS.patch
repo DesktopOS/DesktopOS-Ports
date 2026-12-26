@@ -3308,7 +3308,7 @@ index be8aab8500..5ddfa3b232 100644
  source_set("download_display") {
    public = [ "download_display.h" ]
 diff --git a/chrome/browser/ui/exclusive_access/BUILD.gn b/chrome/browser/ui/exclusive_access/BUILD.gn
-index 909760e08c..1a426ad6f0 100644
+index 34017285a6..4de15b590e 100644
 --- a/chrome/browser/ui/exclusive_access/BUILD.gn
 +++ b/chrome/browser/ui/exclusive_access/BUILD.gn
 @@ -6,7 +6,8 @@ import("//build/config/chromeos/args.gni")
@@ -3443,7 +3443,7 @@ index 13dc9f8569..cdf0e7f7bc 100644
  source_set("javascript_dialogs") {
    sources = [
 diff --git a/chrome/browser/ui/login/BUILD.gn b/chrome/browser/ui/login/BUILD.gn
-index 00d74b100d..30e7d905f7 100644
+index 535f3b2422..45c39154fd 100644
 --- a/chrome/browser/ui/login/BUILD.gn
 +++ b/chrome/browser/ui/login/BUILD.gn
 @@ -4,7 +4,8 @@

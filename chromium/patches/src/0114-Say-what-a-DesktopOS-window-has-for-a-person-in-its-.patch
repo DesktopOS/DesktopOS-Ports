@@ -29,7 +29,7 @@ under way with how far along, waiting to be kept, done or failed.
  create mode 100644 chrome/browser/notifications/window_status_desktopos.h
 
 diff --git a/chrome/browser/download/BUILD.gn b/chrome/browser/download/BUILD.gn
-index fb1b41b07c..2e7843580c 100644
+index 3847941820..f51b907a8a 100644
 --- a/chrome/browser/download/BUILD.gn
 +++ b/chrome/browser/download/BUILD.gn
 @@ -365,6 +365,10 @@ source_set("impl") {

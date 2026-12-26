@@ -20,6 +20,9 @@ Three things differ from gnrt_stdlib.py:
   third_party/rust-toolchain/lib/rustlib/src/rust, where gnrt lists each crate's files, for the duration.
 - gnrt names the sources under //third_party/rust-toolchain, where Chromium's toolchain is. They are rewritten to
   $rust_sysroot, the toolchain the build compiles with, which is that same directory for Chromium's own.
+
+gnrt links the build machine's OpenSSL through crates whose locked releases refuse OpenSSL 4, so its lock file has
+their newest while it builds.
 """
 
 from __future__ import annotations
@@ -42,6 +45,7 @@ CHECKOUT = ports.GCLIENT / "chromium" / "src"
 RULES = CHECKOUT / "build" / "rust" / "std" / "rules" / "BUILD.gn"
 RUST_SRC = CHECKOUT / "third_party" / "rust-src"
 TOOLCHAIN = CHECKOUT / "third_party" / "rust-toolchain"
+GNRT = CHECKOUT / "tools" / "crates" / "gnrt"
 INSTALLED = '"//third_party/rust-toolchain/lib/rustlib/src/rust/'
 SYSROOT = '"$rust_sysroot/lib/rustlib/src/rust/'
 
@@ -111,9 +115,12 @@ def main() -> int:
     installed.parent.mkdir(parents=True)
     (TOOLCHAIN / "ports-std-rules").write_text("Made by chromium/std_rules.py while it runs.\n")
     installed.symlink_to(library)
+    locked = (GNRT / "Cargo.lock").read_bytes()
     try:
         # depot_tools for `gn format`, which gnrt runs over what it writes.
         environment = dict(ports.depot_tools(), RUSTC=str(wrapper), RUSTC_BOOTSTRAP="1")
+        manifest = ["--manifest-path", GNRT / "Cargo.toml"]
+        ports.run([sysroot / "bin" / "cargo", "update", *manifest, "openssl", "openssl-sys"], cwd=GNRT, env=environment)
         ports.run(
             [
                 sys.executable,
@@ -129,6 +136,7 @@ def main() -> int:
             env=environment,
         )
     finally:
+        (GNRT / "Cargo.lock").write_bytes(locked)
         RUST_SRC.unlink()
         shutil.rmtree(TOOLCHAIN)
 

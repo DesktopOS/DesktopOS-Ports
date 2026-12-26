@@ -9,7 +9,7 @@ mapped into it, plus DesktopOS's own files.
  1 file changed, 32 insertions(+)
 
 diff --git a/third_party/rust/libc/v0_2/BUILD.gn b/third_party/rust/libc/v0_2/BUILD.gn
-index d768fc69e0..9280253622 100644
+index d768fc69e0..106bc43acf 100644
 --- a/third_party/rust/libc/v0_2/BUILD.gn
 +++ b/third_party/rust/libc/v0_2/BUILD.gn
 @@ -6,6 +6,7 @@
@@ -52,7 +52,7 @@ index d768fc69e0..9280253622 100644
 +    build_root = "$_sdk_libc/build.rs"
 +    build_sources = []
 +    build_sources = [ build_root ]
-+    cargo_pkg_version = "0.2.191"
++    cargo_pkg_version = "0.2.192"
 +  }
 +
    #####################################################################

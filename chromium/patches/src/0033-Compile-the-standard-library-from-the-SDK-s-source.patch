@@ -13,8 +13,8 @@ has the crate with DesktopOS's module.
 ---
  build/config/rust.gni                        |   23 +-
  build/rust/std/fake_root/Cargo.toml.template |    4 +
- build/rust/std/rules/BUILD.gn                | 4670 +++++++++---------
- 3 files changed, 2394 insertions(+), 2303 deletions(-)
+ build/rust/std/rules/BUILD.gn                | 4710 +++++++++---------
+ 3 files changed, 2434 insertions(+), 2303 deletions(-)
 
 diff --git a/build/config/rust.gni b/build/config/rust.gni
 index cfeaa41104..81d6a28e4a 100644
@@ -77,7 +77,7 @@ index 4dbd632748..345cc396e8 100644
 +# root replaces.
 +libc = { path = '../../../../RUST_SRC_ROOT/library/libc' }
 diff --git a/build/rust/std/rules/BUILD.gn b/build/rust/std/rules/BUILD.gn
-index 5bf1298596..2b5a6d02be 100644
+index 5bf1298596..9d1d7a49b1 100644
 --- a/build/rust/std/rules/BUILD.gn
 +++ b/build/rust/std/rules/BUILD.gn
 @@ -17,17 +17,17 @@ config("max_codegen_units") {
@@ -122,7 +122,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -142,103 +142,103 @@ cargo_crate("adler2") {
+@@ -142,103 +142,105 @@ cargo_crate("adler2") {
  
  cargo_crate("alloc") {
    crate_type = "rlib"
@@ -230,7 +230,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/boxed/convert.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/boxed/iter.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/boxed/thin.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/bstr.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/byte_str.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/collections/binary_heap/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/collections/btree/append.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/collections/btree/borrow.rs",
@@ -294,7 +294,8 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/panicking.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/raw_vec/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/raw_vec/tests.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/rc.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/rcs/arc.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/rcs/rc.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/slice.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/str.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/string.rs",
@@ -312,6 +313,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/peek_mut.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/set_len_on_drop.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/spec_extend.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/spec_extend_with.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/spec_from_elem.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/spec_from_iter.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/alloc/src/vec/spec_from_iter_nested.rs",
@@ -322,7 +324,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -288,8 +288,8 @@ cargo_crate("alloc") {
+@@ -288,8 +290,8 @@ cargo_crate("alloc") {
  
  cargo_crate("cfg_if") {
    crate_type = "rlib"
@@ -333,7 +335,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -338,220 +338,222 @@ cargo_crate("cfg_if") {
+@@ -338,220 +340,225 @@ cargo_crate("cfg_if") {
  
  cargo_crate("compiler_builtins") {
    crate_type = "rlib"
@@ -652,6 +654,9 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/exp10f.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/exp2.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/exp2f.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/exp2m1.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/exp2m1f.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/exp2m1f16.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/expf.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/expm1.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/compiler-builtins/compiler-builtins/src/../../libm/src/math/expm1f.rs",
@@ -767,7 +772,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    no_std = true
  
-@@ -587,9 +589,9 @@ cargo_crate("compiler_builtins") {
+@@ -587,9 +594,9 @@ cargo_crate("compiler_builtins") {
      "default",
      "unmangled-names",
    ]
@@ -780,7 +785,7 @@ index 5bf1298596..2b5a6d02be 100644
    rustenv = [
      "CFG_DISABLE_UNSTABLE_FEATURES=0",
      "STD_ENV_ARCH=$rust_target_arch",
-@@ -605,523 +607,524 @@ cargo_crate("compiler_builtins") {
+@@ -605,523 +612,527 @@ cargo_crate("compiler_builtins") {
  
  cargo_crate("core") {
    crate_type = "rlib"
@@ -1097,8 +1102,8 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/attribute_docs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/bool.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/borrow.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/bstr/mod.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/bstr/traits.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/byte_str/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/byte_str/traits.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/cell.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/cell/covariant_unsafe_cell.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/cell/lazy.rs",
@@ -1149,6 +1154,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/intrinsics/macros.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/intrinsics/mir.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/intrinsics/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/intrinsics/reflection.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/intrinsics/simd/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/intrinsics/simd/scalable.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/io/borrowed_buf.rs",
@@ -1242,6 +1248,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/f16.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/f32.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/f64.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/float_macros.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/float_parse.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/bignum.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/dec2flt/common.rs",
@@ -1266,6 +1273,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/libm.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/overflow_panic.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/ppcf128.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/imp/traits.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/int_macros.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/num/mod.rs",
@@ -1295,6 +1303,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/os/darwin/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/os/darwin/objc.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/os/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/os/windows.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/panic.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/panic/location.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/panic/panic_info.rs",
@@ -1314,7 +1323,6 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/ptr/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/ptr/mut_ptr.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/ptr/non_null.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/ptr/unique.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/random.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/range.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/core/src/range/iter.rs",
@@ -1819,7 +1827,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    no_std = true
  
-@@ -1169,10 +1172,10 @@ cargo_crate("core") {
+@@ -1169,10 +1180,10 @@ cargo_crate("core") {
  
  cargo_crate("getopts") {
    crate_type = "rlib"
@@ -1833,7 +1841,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -1225,57 +1228,57 @@ cargo_crate("getopts") {
+@@ -1225,57 +1236,57 @@ cargo_crate("getopts") {
  
  cargo_crate("gimli") {
    crate_type = "rlib"
@@ -1940,7 +1948,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -1332,36 +1335,36 @@ cargo_crate("gimli") {
+@@ -1332,36 +1343,36 @@ cargo_crate("gimli") {
  
  cargo_crate("hashbrown") {
    crate_type = "rlib"
@@ -2006,7 +2014,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -1415,396 +1418,456 @@ cargo_crate("hashbrown") {
+@@ -1415,396 +1426,481 @@ cargo_crate("hashbrown") {
  
  cargo_crate("libc") {
    crate_type = "rlib"
@@ -2446,6 +2454,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/apple/xnu/sys/signal.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/apple/xnu/sys/sockio.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/apple/xnu/sys/ttycom.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/bionic_libc/kernel_uapi/linux/fs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/bionic_libc/kernel_uapi/linux/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/bionic_libc/kernel_uapi/linux/types.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/bionic_libc/kernel_uapi/mod.rs",
@@ -2456,6 +2465,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/bionic_libc/unistd.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/common/bsd.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/common/freebsd_like.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/common/linux_like/fs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/common/linux_like/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/common/linux_like/pthread.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/common/mod.rs",
@@ -2528,6 +2538,8 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/unix/linux/sparc/bits/sigaction.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/unix/linux/sparc/bits/signum_arch.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/unix/linux/sparc/bits/socket_type.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/unix/linux/sys/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/unix/linux/sys/mount.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/unix/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/x86/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/glibc/sysdeps/x86/nptl/bits/mod.rs",
@@ -2570,12 +2582,17 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/can/j1939.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/can/netlink.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/can/raw.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/capability.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/fs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/fsverity.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/futex.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/if_addr.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/if_link.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/if_packet.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/keyctl.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/membarrier.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/mmc/ioctl.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/mmc/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/mount.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/linux_uapi/linux/netlink.rs",
@@ -2601,6 +2618,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/net/if_.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/sys/file.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/sys/ipc.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/sys/mman.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/sys/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/sys/socket.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/netbsd/sys/statvfs.rs",
@@ -2619,11 +2637,26 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/nuttx/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/nuttx/unistd.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/netinet/if_ether.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/netinet/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/sys/ipc.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/sys/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/sys/sched.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/sys/select.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/sys/sensors.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/sys/sysctl.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/unistd.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/uvm/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/openbsd/uvm/uvmexp.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/mod.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_error.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_fs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_heap.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_log.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_prng.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_sfs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_time.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qtee/qsee_timer.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qurt/dlfcn.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qurt/errno.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/qurt/fcntl.rs",
@@ -2668,6 +2701,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/new/xous/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/primitives.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/psp.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/qtee/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/qurt/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/sgx.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/solid/aarch64.rs",
@@ -2811,7 +2845,6 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/linux_like/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/newlib/espidf/mod.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/newlib/generic.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/newlib/horizon/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/newlib/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/libc/src/unix/newlib/rtems/mod.rs",
@@ -2851,16 +2884,16 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -1812,7 +1875,7 @@ cargo_crate("libc") {
+@@ -1812,7 +1908,7 @@ cargo_crate("libc") {
    # Unit tests skipped. Generate with --with-tests to include them.
    build_native_rust_unit_tests = false
    edition = "2021"
 -  cargo_pkg_version = "0.2.189"
-+  cargo_pkg_version = "0.2.191"
++  cargo_pkg_version = "0.2.192"
    cargo_pkg_name = "libc"
    cargo_pkg_description = "Raw FFI bindings to platform libraries like libc."
    cargo_pkg_repository = "https://github.com/rust-lang/libc"
-@@ -1836,8 +1899,11 @@ cargo_crate("libc") {
+@@ -1836,8 +1932,11 @@ cargo_crate("libc") {
      "rustc-dep-of-std",
      "rustc-std-workspace-core",
    ]
@@ -2874,7 +2907,7 @@ index 5bf1298596..2b5a6d02be 100644
    rustenv = [
      "CFG_DISABLE_UNSTABLE_FEATURES=0",
      "STD_ENV_ARCH=$rust_target_arch",
-@@ -1853,54 +1919,54 @@ cargo_crate("libc") {
+@@ -1853,54 +1952,54 @@ cargo_crate("libc") {
  
  cargo_crate("memchr") {
    crate_type = "rlib"
@@ -2975,7 +3008,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -1952,23 +2018,23 @@ cargo_crate("memchr") {
+@@ -1952,23 +2051,23 @@ cargo_crate("memchr") {
  
  cargo_crate("miniz_oxide") {
    crate_type = "rlib"
@@ -3014,7 +3047,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -2027,92 +2093,92 @@ cargo_crate("miniz_oxide") {
+@@ -2027,92 +2126,92 @@ cargo_crate("miniz_oxide") {
  
  cargo_crate("object") {
    crate_type = "rlib"
@@ -3191,7 +3224,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -2163,8 +2229,8 @@ cargo_crate("object") {
+@@ -2163,8 +2262,8 @@ cargo_crate("object") {
      "unaligned",
      "xcoff",
    ]
@@ -3202,7 +3235,7 @@ index 5bf1298596..2b5a6d02be 100644
    rustenv = [
      "CFG_DISABLE_UNSTABLE_FEATURES=0",
      "STD_ENV_ARCH=$rust_target_arch",
-@@ -2180,11 +2246,11 @@ cargo_crate("object") {
+@@ -2180,11 +2279,11 @@ cargo_crate("object") {
  
  cargo_crate("panic_abort") {
    crate_type = "rlib"
@@ -3218,7 +3251,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -2233,25 +2299,25 @@ cargo_crate("panic_abort") {
+@@ -2233,25 +2332,25 @@ cargo_crate("panic_abort") {
  
  cargo_crate("proc_macro") {
    crate_type = "rlib"
@@ -3262,7 +3295,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -2297,8 +2363,8 @@ cargo_crate("proc_macro") {
+@@ -2297,8 +2396,8 @@ cargo_crate("proc_macro") {
  
  cargo_crate("profiler_builtins") {
    crate_type = "rlib"
@@ -3273,7 +3306,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -2334,11 +2400,11 @@ cargo_crate("profiler_builtins") {
+@@ -2334,11 +2433,11 @@ cargo_crate("profiler_builtins") {
  
  cargo_crate("rustc_demangle") {
    crate_type = "rlib"
@@ -3289,7 +3322,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -2388,8 +2454,8 @@ cargo_crate("rustc_demangle") {
+@@ -2388,8 +2487,8 @@ cargo_crate("rustc_demangle") {
  
  cargo_crate("rustc_literal_escaper") {
    crate_type = "rlib"
@@ -3300,7 +3333,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -2434,8 +2500,8 @@ cargo_crate("rustc_literal_escaper") {
+@@ -2434,8 +2533,8 @@ cargo_crate("rustc_literal_escaper") {
  
  cargo_crate("rustc_std_workspace_alloc") {
    crate_type = "rlib"
@@ -3311,7 +3344,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -2475,8 +2541,8 @@ cargo_crate("rustc_std_workspace_alloc") {
+@@ -2475,8 +2574,8 @@ cargo_crate("rustc_std_workspace_alloc") {
  
  cargo_crate("rustc_std_workspace_core") {
    crate_type = "rlib"
@@ -3322,7 +3355,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -2517,8 +2583,8 @@ cargo_crate("rustc_std_workspace_core") {
+@@ -2517,8 +2616,8 @@ cargo_crate("rustc_std_workspace_core") {
  
  cargo_crate("rustc_std_workspace_std") {
    crate_type = "rlib"
@@ -3333,7 +3366,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -2559,729 +2625,731 @@ cargo_crate("rustc_std_workspace_std") {
+@@ -2559,729 +2658,739 @@ cargo_crate("rustc_std_workspace_std") {
  cargo_crate("std") {
    crate_type = "rlib"
    crate_root =
@@ -3991,7 +4024,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/ascii.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/backtrace.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/backtrace/tests.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/bstr.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/byte_str.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/collections/hash/map.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/collections/hash/map/tests.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/collections/hash/mod.rs",
@@ -4005,6 +4038,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/ffi/os_str.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/ffi/os_str/tests.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/fs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/fs/dirs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/fs/tests.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/hash/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/hash/random.rs",
@@ -4048,6 +4082,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/cygwin/net.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/cygwin/raw.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/darwin/fs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/darwin/fs/dirs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/darwin/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/darwin/objc.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/darwin/raw.rs",
@@ -4152,6 +4187,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/ffi/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/ffi/os_str.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/fs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/fs/dirs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/fs/tests.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/io/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/unix/io/tests.rs",
@@ -4183,6 +4219,7 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/wasip2/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/windows/ffi.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/windows/fs.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/windows/fs/dirs.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/windows/io/handle.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/windows/io/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/os/windows/io/raw.rs",
@@ -4409,7 +4446,10 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/conf/tests.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/fuchsia.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/mod.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/stack_overflow.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/stack_overflow/handler_cygwin.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/stack_overflow/handler_none.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/stack_overflow/handler_signal.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/stack_overflow/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/stack_overflow/thread_info.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/sync/condvar.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/pal/unix/sync/mod.rs",
@@ -4509,7 +4549,6 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/linux.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/motor.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/redox.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/sgx.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/solid.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/random/teeos.rs",
@@ -4595,8 +4634,10 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread/xous.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/destructors/linux_like.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/destructors/list.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/aix.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/apple.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/key.rs",
++    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/retained.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/solid.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/guard/windows.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std/src/sys/thread_local/key/racy.rs",
@@ -4785,7 +4826,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    no_std = true
  
-@@ -3345,9 +3413,9 @@ cargo_crate("std") {
+@@ -3345,9 +3454,9 @@ cargo_crate("std") {
      "object",
    ]
    build_root =
@@ -4797,7 +4838,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    rustenv = [
      "CFG_DISABLE_UNSTABLE_FEATURES=0",
-@@ -3364,51 +3432,51 @@ cargo_crate("std") {
+@@ -3364,51 +3473,50 @@ cargo_crate("std") {
  
  cargo_crate("std_detect") {
    crate_type = "rlib"
@@ -4854,7 +4895,6 @@ index 5bf1298596..2b5a6d02be 100644
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/mips64.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/mod.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/powerpc.rs",
-+    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/powerpc64.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/riscv.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/s390x.rs",
 +    "$rust_sysroot/lib/rustlib/src/rust/library/std_detect/src/detect/arch/x86.rs",
@@ -4893,7 +4933,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -3459,8 +3527,8 @@ cargo_crate("std_detect") {
+@@ -3459,8 +3567,8 @@ cargo_crate("std_detect") {
  
  cargo_crate("sysroot") {
    crate_type = "rlib"
@@ -4904,7 +4944,7 @@ index 5bf1298596..2b5a6d02be 100644
    inputs = []
    no_std = true
  
-@@ -3506,38 +3574,38 @@ cargo_crate("sysroot") {
+@@ -3506,38 +3614,38 @@ cargo_crate("sysroot") {
  
  cargo_crate("test") {
    crate_type = "rlib"
@@ -4974,7 +5014,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -3568,9 +3636,9 @@ cargo_crate("test") {
+@@ -3568,9 +3676,9 @@ cargo_crate("test") {
      deps += [ ":libc" ]
    }
    build_root =
@@ -4986,7 +5026,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    rustenv = [
      "CFG_DISABLE_UNSTABLE_FEATURES=0",
-@@ -3587,12 +3655,12 @@ cargo_crate("test") {
+@@ -3587,12 +3695,12 @@ cargo_crate("test") {
  
  cargo_crate("unwind") {
    crate_type = "rlib"
@@ -5004,7 +5044,7 @@ index 5bf1298596..2b5a6d02be 100644
    ]
    inputs = []
    no_std = true
-@@ -3640,9 +3708,9 @@ cargo_crate("unwind") {
+@@ -3640,9 +3748,9 @@ cargo_crate("unwind") {
  
  cargo_crate("windows_link") {
    crate_type = "rlib"

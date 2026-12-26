@@ -270,7 +270,7 @@ index fd388843d9..edec260f5f 100644
  #error "Unsupported platform"
  #endif
 diff --git a/content/browser/renderer_host/render_process_host_impl.cc b/content/browser/renderer_host/render_process_host_impl.cc
-index 22bf8ff115..09298999f3 100644
+index af48f95a2a..bda0961d15 100644
 --- a/content/browser/renderer_host/render_process_host_impl.cc
 +++ b/content/browser/renderer_host/render_process_host_impl.cc
 @@ -250,7 +250,7 @@
@@ -282,7 +282,7 @@ index 22bf8ff115..09298999f3 100644
  #include "services/tracing/public/cpp/system_tracing_service.h"
  #endif
  
-@@ -6255,7 +6255,7 @@ void RenderProcessHostImpl::OnProcessLaunched() {
+@@ -6261,7 +6261,7 @@ void RenderProcessHostImpl::OnProcessLaunched() {
                              instance_weak_factory_.GetWeakPtr()));
    }
  
@@ -711,10 +711,10 @@ index be4e1554f5..3ad3a069e6 100644
      # especially amongst ChromeOS devices.
      # See //third_party/cpuinfo/src/src/arm/linux/cp.h.
 diff --git a/third_party/leveldatabase/env_chromium.cc b/third_party/leveldatabase/env_chromium.cc
-index 393c170608..b29eaed7b6 100644
+index 83e8cdb5a2..b2627f625c 100644
 --- a/third_party/leveldatabase/env_chromium.cc
 +++ b/third_party/leveldatabase/env_chromium.cc
-@@ -306,7 +306,7 @@ class ChromiumWritableFile : public leveldb::WritableFile {
+@@ -310,7 +310,7 @@ class ChromiumWritableFile : public leveldb::WritableFile {
  
    std::string filename_;
    base::File file_;
@@ -723,7 +723,7 @@ index 393c170608..b29eaed7b6 100644
    storage::FilesystemProxy* const filesystem_;
  #endif
    Type file_type_;
-@@ -318,7 +318,7 @@ ChromiumWritableFile::ChromiumWritableFile(const std::string& fname,
+@@ -322,7 +322,7 @@ ChromiumWritableFile::ChromiumWritableFile(const std::string& fname,
                                             storage::FilesystemProxy* filesystem)
      : filename_(fname),
        file_(std::move(f)),
@@ -732,7 +732,7 @@ index 393c170608..b29eaed7b6 100644
        filesystem_(filesystem),
  #endif
        file_type_(kOther) {
-@@ -332,9 +332,13 @@ ChromiumWritableFile::ChromiumWritableFile(const std::string& fname,
+@@ -336,9 +336,13 @@ ChromiumWritableFile::ChromiumWritableFile(const std::string& fname,
    parent_dir_ = FilePath::FromUTF8Unsafe(fname).DirName().AsUTF8Unsafe();
  }
  
