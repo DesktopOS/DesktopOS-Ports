@@ -1,0 +1,454 @@
+Subject: Show HDR on DesktopOS outputs lit in HDR
+
+A window's configuration says how many times brighter than ordinary white its
+output gets. Where that is more than one, the window's display color spaces
+offer HDR: the output's primaries on sRGB's curve carried on to that headroom,
+divided so that the brightest is one, which is what the compositor composes
+such an output in. Viz then draws HDR video, pictures and canvases as bright as
+the output goes, and pages see it in CSS's dynamic-range.
+
+Viz draws a window so only while HDR content is on it. The window's GPU
+surface is then made again in ten bits, and tells the compositor what its
+pixels are over a connection to the window of its own.
+---
+ ui/ozone/platform/desktopos/BUILD.gn          |  2 +
+ .../platform/desktopos/desktopos_color.cc     | 54 ++++++++++++
+ ui/ozone/platform/desktopos/desktopos_color.h | 32 ++++++++
+ .../platform/desktopos/desktopos_screen.cc    | 17 ++--
+ .../platform/desktopos/desktopos_screen.h     | 18 ++--
+ .../desktopos/desktopos_surface_factory.cc    | 82 +++++++++++++++----
+ .../platform/desktopos/desktopos_window.cc    | 17 ++--
+ .../platform/desktopos/desktopos_window.h     |  8 +-
+ 8 files changed, 185 insertions(+), 45 deletions(-)
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_color.cc
+ create mode 100644 ui/ozone/platform/desktopos/desktopos_color.h
+
+diff --git a/ui/ozone/platform/desktopos/BUILD.gn b/ui/ozone/platform/desktopos/BUILD.gn
+index d1cf546db1..3c79df8631 100644
+--- a/ui/ozone/platform/desktopos/BUILD.gn
++++ b/ui/ozone/platform/desktopos/BUILD.gn
+@@ -16,6 +16,8 @@ source_set("desktopos") {
+     "client_native_pixmap_factory_desktopos.h",
+     "desktopos_clipboard.cc",
+     "desktopos_clipboard.h",
++    "desktopos_color.cc",
++    "desktopos_color.h",
+     "desktopos_connection.cc",
+     "desktopos_connection.h",
+     "desktopos_drag.cc",
+diff --git a/ui/ozone/platform/desktopos/desktopos_color.cc b/ui/ozone/platform/desktopos/desktopos_color.cc
+new file mode 100644
+index 0000000000..5e28ac111f
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_color.cc
+@@ -0,0 +1,54 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "ui/ozone/platform/desktopos/desktopos_color.h"
++
++#include "components/viz/common/resources/shared_image_format.h"
++#include "third_party/skia/include/core/SkColorSpace.h"
++#include "third_party/skia/modules/skcms/skcms.h"
++
++namespace ui {
++
++gfx::DisplayColorSpaces DisplayColorSpacesOf(const gfx::ColorSpace& color_space,
++                                             float headroom) {
++  gfx::DisplayColorSpaces color_spaces(color_space);
++  sk_sp<SkColorSpace> ordinary = color_space.ToSkColorSpace();
++  skcms_Matrix3x3 to_xyz_d50;
++  skcms_TransferFunction encode;
++  if (!(headroom > 1) || !ordinary || !ordinary->toXYZD50(&to_xyz_d50) ||
++      !skcms_TransferFunction_invert(&SkNamedTransferFn::kSRGB, &encode)) {
++    return color_spaces;
++  }
++  const float scale = skcms_TransferFunction_eval(&encode, headroom);
++  skcms_TransferFunction curve = SkNamedTransferFn::kSRGB;
++  curve.a *= scale;
++  curve.c *= scale;
++  curve.d /= scale;
++  sk_sp<SkColorSpace> extended = SkColorSpace::MakeRGB(curve, to_xyz_d50);
++  if (!extended) {
++    return color_spaces;
++  }
++  const gfx::ColorSpace hdr(*extended, /*is_hdr=*/true);
++  // The one for windows with alpha is also what Viz rasterizes and blends HDR
++  // content in. Such a window's buffers have eight bits a component, since ten
++  // leave two for the alpha.
++  color_spaces.SetOutputColorSpaceAndFormat(
++      gfx::ContentColorUsage::kHDR, /*needs_alpha=*/false, hdr,
++      viz::SinglePlaneFormat::kRGBA_1010102);
++  color_spaces.SetOutputColorSpaceAndFormat(gfx::ContentColorUsage::kHDR,
++                                            /*needs_alpha=*/true, hdr,
++                                            viz::SinglePlaneFormat::kRGBA_8888);
++  color_spaces.SetHDRMaxLuminanceRelative(headroom);
++  return color_spaces;
++}
++
++float HeadroomOf(const gfx::ColorSpace& color_space) {
++  skcms_TransferFunction curve;
++  if (!color_space.IsHDR() || !color_space.GetTransferFunction(&curve)) {
++    return 1;
++  }
++  return skcms_TransferFunction_eval(&curve, 1);
++}
++
++}  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_color.h b/ui/ozone/platform/desktopos/desktopos_color.h
+new file mode 100644
+index 0000000000..63d8ce784e
+--- /dev/null
++++ b/ui/ozone/platform/desktopos/desktopos_color.h
+@@ -0,0 +1,32 @@
++// Copyright 2026 The Chromium Authors
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_COLOR_H_
++#define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_COLOR_H_
++
++#include "ui/gfx/color_space.h"
++#include "ui/gfx/display_color_spaces.h"
++
++namespace ui {
++
++// What Viz draws a window in on an output that composes in `color_space`, with
++// sRGB's curve, and gets `headroom` times brighter than ordinary white, one
++// unless it is lit in HDR (desktop::window::Configuration).
++//
++// While HDR content is on the window, that is what the compositor composes such
++// an output in: `color_space`'s primaries on sRGB's curve carried on to the
++// headroom, all scaled so that the headroom is one. Ordinary colors are then
++// what they are without HDR content divided by one number, so Viz blends to the
++// same colors without the half-float layer that blending for PQ takes, and the
++// compositor converts nothing.
++gfx::DisplayColorSpaces DisplayColorSpacesOf(const gfx::ColorSpace& color_space,
++                                             float headroom);
++
++// The headroom of one of DisplayColorSpacesOf's color spaces: how many times
++// brighter than ordinary white its brightest is.
++float HeadroomOf(const gfx::ColorSpace& color_space);
++
++}  // namespace ui
++
++#endif  // UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_COLOR_H_
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.cc b/ui/ozone/platform/desktopos/desktopos_screen.cc
+index 6a9ec867e9..f3080702af 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.cc
++++ b/ui/ozone/platform/desktopos/desktopos_screen.cc
+@@ -24,12 +24,12 @@ DesktopOSScreen* g_screen = nullptr;
+ 
+ display::Display MakeDisplay(const gfx::Size& size,
+                              float scale,
+-                             const gfx::ColorSpace& color_space,
++                             const gfx::DisplayColorSpaces& color_spaces,
+                              float frequency) {
+   display::Display display(kDisplayId, gfx::Rect(size));
+   display.set_device_scale_factor(scale);
+   display.set_work_area(gfx::Rect(size));
+-  display.SetColorSpaces(gfx::DisplayColorSpaces(color_space));
++  display.SetColorSpaces(color_spaces);
+   display.set_display_frequency(frequency);
+   return display;
+ }
+@@ -38,7 +38,7 @@ display::Display MakeDisplay(const gfx::Size& size,
+ 
+ DesktopOSScreen::DesktopOSScreen() {
+   display_list_.AddDisplay(
+-      MakeDisplay(kInitialSize, kInitialScale, gfx::ColorSpace::CreateSRGB(),
++      MakeDisplay(kInitialSize, kInitialScale, gfx::DisplayColorSpaces(),
+                   /*frequency=*/0),
+       display::DisplayList::Type::PRIMARY);
+   g_screen = this;
+@@ -53,12 +53,13 @@ DesktopOSScreen* DesktopOSScreen::Get() {
+   return g_screen;
+ }
+ 
+-void DesktopOSScreen::OnWindowConfigured(const gfx::Size& size,
+-                                         float scale,
+-                                         const gfx::ColorSpace& color_space,
+-                                         float frequency) {
++void DesktopOSScreen::OnWindowConfigured(
++    const gfx::Size& size,
++    float scale,
++    const gfx::DisplayColorSpaces& color_spaces,
++    float frequency) {
+   const display::Display display =
+-      MakeDisplay(size, scale, color_space, frequency);
++      MakeDisplay(size, scale, color_spaces, frequency);
+   const display::Display& current = *display_list_.GetPrimaryDisplayIterator();
+   if (display.bounds() != current.bounds() ||
+       display.device_scale_factor() != current.device_scale_factor() ||
+diff --git a/ui/ozone/platform/desktopos/desktopos_screen.h b/ui/ozone/platform/desktopos/desktopos_screen.h
+index cf76a09b56..dac889c7c9 100644
+--- a/ui/ozone/platform/desktopos/desktopos_screen.h
++++ b/ui/ozone/platform/desktopos/desktopos_screen.h
+@@ -9,7 +9,7 @@
+ #include <vector>
+ 
+ #include "ui/display/display_list.h"
+-#include "ui/gfx/color_space.h"
++#include "ui/gfx/display_color_spaces.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/geometry/size.h"
+@@ -19,11 +19,11 @@
+ namespace ui {
+ 
+ // The one display, as DesktopOS windows see it. The window protocol tells a
+-// window its own size, scale and color space, not the output's, so the display
+-// takes the scale and color space of the last window configured and its size,
+-// which for a fullscreen window is the whole output's. The color space is what
+-// pages are rasterized in and what CSS's color-gamut reports; each window draws
+-// in its own output's (DesktopOSWindow).
++// window its own size, scale and color spaces, not the output's, so the display
++// takes the scale and color spaces of the last window configured and its size,
++// which for a fullscreen window is the whole output's. The color spaces are
++// what pages are rasterized in and what CSS's color-gamut and dynamic-range
++// report; each window draws in its own output's (DesktopOSWindow).
+ //
+ // Each top-level window is at the screen's origin, since a window is not told
+ // where it is. So the window at a point is the one the pointer, or a drag, is
+@@ -42,11 +42,11 @@ class DesktopOSScreen : public PlatformScreen {
+   static DesktopOSScreen* Get();
+ 
+   // A window was configured at `size` logical units and `scale` pixels per
+-  // unit, on an output that composes in `color_space` and refreshes at most
+-  // `frequency` times a second, zero where it reports no rate.
++  // unit, on an output Viz draws for in `color_spaces` and that refreshes at
++  // most `frequency` times a second, zero where it reports no rate.
+   void OnWindowConfigured(const gfx::Size& size,
+                           float scale,
+-                          const gfx::ColorSpace& color_space,
++                          const gfx::DisplayColorSpaces& color_spaces,
+                           float frequency);
+   // The pointer moved over a window, to `point` in DIPs.
+   void SetCursorScreenPoint(const gfx::Point& point);
+diff --git a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+index e83e90f617..57e4bffa82 100644
+--- a/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
++++ b/ui/ozone/platform/desktopos/desktopos_surface_factory.cc
+@@ -5,6 +5,7 @@
+ #include "ui/ozone/platform/desktopos/desktopos_surface_factory.h"
+ 
+ #include <base/channel.h>
++#include <window/surface.h>
+ 
+ #include <cstdint>
+ #include <memory>
+@@ -40,6 +41,7 @@
+ #include "ui/ozone/common/egl_util.h"
+ #include "ui/ozone/common/gl_ozone_egl.h"
+ #include "ui/ozone/common/native_pixmap_egl_binding.h"
++#include "ui/ozone/platform/desktopos/desktopos_color.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_pixmap_allocator.h"
+ #include "ui/ozone/platform/desktopos/desktopos_presenter.h"
+@@ -150,19 +152,20 @@ Window NativeWindowOf(const desktop::base::Channel& channel) {
+ }
+ 
+ // The EGL config a window's GPU surface draws with: 32-bit, blue in the lowest
+-// byte as the window's buffers are, and with alpha only for a translucent
+-// window, which ANGLE then presents premultiplied, for the compositor to blend
+-// over what is beneath it. An opaque window's has none, so the compositor
+-// copies it whatever Viz leaves in its alpha. Null where no config can draw a
+-// window.
+-EGLConfig WindowConfig(EGLDisplay display, bool translucent) {
+-  const EGLint alpha = translucent ? 8 : 0;
++// bits as the window's buffers are. A translucent window's has alpha, which
++// ANGLE then presents premultiplied, for the compositor to blend over what is
++// beneath it. An opaque window's has none, or with `ten_bits` a component, two
++// bits that ANGLE presents as opaque, so the compositor copies it whatever Viz
++// leaves in its alpha. Null where no config can draw a window.
++EGLConfig WindowConfig(EGLDisplay display, bool translucent, bool ten_bits) {
++  const EGLint color = ten_bits ? 10 : 8;
++  const EGLint alpha = translucent ? 8 : ten_bits ? 2 : 0;
+   const EGLint attributes[] = {EGL_RED_SIZE,
+-                               8,
++                               color,
+                                EGL_GREEN_SIZE,
+-                               8,
++                               color,
+                                EGL_BLUE_SIZE,
+-                               8,
++                               color,
+                                EGL_ALPHA_SIZE,
+                                alpha,
+                                EGL_RENDERABLE_TYPE,
+@@ -184,7 +187,8 @@ EGLConfig WindowConfig(EGLDisplay display, bool translucent) {
+   for (EGLConfig config : configs) {
+     EGLint red = 0;
+     EGLint found = -1;
+-    if (eglGetConfigAttrib(display, config, EGL_RED_SIZE, &red) && red == 8 &&
++    if (eglGetConfigAttrib(display, config, EGL_RED_SIZE, &red) &&
++        red == color &&
+         eglGetConfigAttrib(display, config, EGL_ALPHA_SIZE, &found) &&
+         found == alpha) {
+       return config;
+@@ -198,10 +202,14 @@ EGLConfig WindowConfig(EGLDisplay display, bool translucent) {
+ // own. The channel stays open, and unused, until the EGL surface is destroyed.
+ //
+ // Viz draws the window in the color space its output composes in, which the
+-// window's configuration gives (DesktopOSWindow). The surface names no color
+-// space, so ANGLE's swapchain is in VK_COLOR_SPACE_PASS_THROUGH_EXT, which the
+-// OS's window surface takes to mean that space, and the compositor shows the
+-// window's pixels as they are rather than converting them from sRGB.
++// window's configuration gives (DesktopOSWindow), and the compositor shows the
++// window's pixels as they are. The EGL surface names no color space, so ANGLE's
++// swapchain is in VK_COLOR_SPACE_PASS_THROUGH_EXT, which leaves it to this to
++// tell the compositor what the pixels are, through a connection of its own.
++// While HDR content is on a window whose output is lit in HDR, that is the
++// extended curve DisplayColorSpacesOf gives, in ten bits a component. What a
++// window's pixels are applies from its next commit, so each such change makes
++// the EGL surface again, after the last of the old one's frames.
+ //
+ // Viz times its frames by the window's output's refreshes, which the
+ // compositor tells the window's presenter (DesktopOSVSyncProvider).
+@@ -216,6 +224,8 @@ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+             NativeWindowOf(channel),
+             std::make_unique<DesktopOSVSyncProvider>(widget)),
+         channel_(std::move(channel)),
++        connection_(desktop_window_surface_connect(
++            static_cast<uint64_t>(channel_.handle()))),
+         translucent_(translucent) {
+     specify_color_space_ = false;
+   }
+@@ -224,13 +234,41 @@ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+   DesktopOSGLSurface& operator=(const DesktopOSGLSurface&) = delete;
+ 
+   // gl::NativeViewGLSurfaceEGL:
++  bool Initialize(gl::GLSurfaceFormat format) override {
++    // Refused only by a window that has gone, which shows nothing more.
++    desktop_window_surface_set_color(
++        connection_.get(), DESKTOP_WINDOW_PRIMARIES_PREFERRED,
++        headroom_ > 1 ? DESKTOP_WINDOW_TRANSFER_EXTENDED_SRGB
++                      : DESKTOP_WINDOW_TRANSFER_SRGB,
++        &headroom_);
++    return NativeViewGLSurfaceEGL::Initialize(format);
++  }
++
+   EGLConfig GetConfig() override {
+     if (!config_) {
+-      config_ = WindowConfig(display_->GetDisplay(), translucent_);
++      config_ = WindowConfig(display_->GetDisplay(), translucent_,
++                             headroom_ > 1 && !translucent_);
+     }
+     return config_;
+   }
+ 
++  bool Resize(const gfx::Size& size,
++              float scale_factor,
++              const gfx::ColorSpace& color_space,
++              bool has_alpha) override {
++    const float headroom = HeadroomOf(color_space);
++    if (headroom == headroom_) {
++      return NativeViewGLSurfaceEGL::Resize(size, scale_factor, color_space,
++                                            has_alpha);
++    }
++    headroom_ = headroom;
++    config_ = nullptr;
++    // Another size makes the surface again already.
++    return size == GetSize() ? Recreate()
++                             : NativeViewGLSurfaceEGL::Resize(
++                                   size, scale_factor, color_space, has_alpha);
++  }
++
+   // Viz draws only what changed since the back buffer was last shown, which
+   // it learns from the buffer's age (SkiaOutputDeviceGL), and the swap passes
+   // on what changed since the last frame. ANGLE gives Vulkan that as
+@@ -280,8 +318,20 @@ class DesktopOSGLSurface : public gl::NativeViewGLSurfaceEGL {
+     Destroy();
+   }
+ 
++  struct Close {
++    void operator()(desktop_window_surface* connection) const {
++      desktop_window_surface_close(connection);
++    }
++  };
++
+   desktop::base::Channel channel_;
++  // Another connection to the window, for saying what its pixels are; null if
++  // the window has gone, which every call on it takes.
++  const std::unique_ptr<desktop_window_surface, Close> connection_;
+   const bool translucent_;
++  // How many times brighter than ordinary white the surface's pixels get: one,
++  // or more while Viz draws HDR content on it.
++  float headroom_ = 1;
+ };
+ 
+ // What Viz draws a window into whose compositor window closed, or was refused,
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 6498a367bc..ae0145711e 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -49,6 +49,7 @@
+ #include "ui/gfx/image/image_skia_rep.h"
+ #include "ui/ozone/common/bitmap_cursor.h"
+ #include "ui/ozone/platform/desktopos/desktopos_clipboard.h"
++#include "ui/ozone/platform/desktopos/desktopos_color.h"
+ #include "ui/ozone/platform/desktopos/desktopos_connection.h"
+ #include "ui/ozone/platform/desktopos/desktopos_drag.h"
+ #include "ui/ozone/platform/desktopos/desktopos_input_method.h"
+@@ -799,18 +800,18 @@ void DesktopOSWindow::OnConfigured(
+   configured_ = true;
+   scale_ = static_cast<float>(configuration.scale) /
+            static_cast<float>(desktop::window::kUnitScale);
+-  // Viz draws the window in the color space its output composes in, which its
++  // Viz draws the window in the color space its output composes in, and with
++  // HDR content on it, up to as bright as an output lit in HDR gets, which its
+   // GPU surface presents as it is (DesktopOSGLSurface). Viz composites in
+   // software in sRGB, whatever it is told, and its frames are committed as
+   // sRGB.
+-  const gfx::ColorSpace color_space =
+-      ColorSpaceOf(configuration.colorPrimaries);
+-  if (color_space_ != color_space) {
+-    color_space_ = color_space;
++  const gfx::DisplayColorSpaces color_spaces = DisplayColorSpacesOf(
++      ColorSpaceOf(configuration.colorPrimaries), configuration.headroom);
++  if (color_spaces_ != color_spaces) {
++    color_spaces_ = color_spaces;
+     auto weak = weak_factory_.GetWeakPtr();
+     delegate_->OnDisplayColorSpacesChanged(
+-        base::MakeRefCounted<gfx::DisplayColorSpacesRef>(
+-            gfx::DisplayColorSpaces(color_space)));
++        base::MakeRefCounted<gfx::DisplayColorSpacesRef>(color_spaces));
+     if (!weak || closed_) {
+       return;
+     }
+@@ -829,7 +830,7 @@ void DesktopOSWindow::OnConfigured(
+     if (auto* screen = DesktopOSScreen::Get()) {
+       screen->OnWindowConfigured(
+           gfx::Size(configuration.width, configuration.height), scale_,
+-          color_space, configuration.refreshMillihertz / 1000.0f);
++          color_spaces, configuration.refreshMillihertz / 1000.0f);
+     }
+     bounds_ =
+         gfx::Rect(configuration.pixelWidth(), configuration.pixelHeight());
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index 3b52396541..ef123516b8 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -16,7 +16,7 @@
+ #include "base/memory/weak_ptr.h"
+ #include "base/time/time.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+-#include "ui/gfx/color_space.h"
++#include "ui/gfx/display_color_spaces.h"
+ #include "ui/gfx/geometry/point.h"
+ #include "ui/gfx/geometry/point_f.h"
+ #include "ui/gfx/geometry/rect.h"
+@@ -265,9 +265,9 @@ class DesktopOSWindow : public PlatformWindow,
+   gfx::Point origin_;
+   // Pixels per logical unit.
+   float scale_ = 1.0f;
+-  // The color space the window's output composes in, as Chromium was last
+-  // told it, once a configuration has said.
+-  std::optional<gfx::ColorSpace> color_space_;
++  // The color spaces Viz draws the window in on its output, as Chromium was
++  // last told them, once a configuration has said.
++  std::optional<gfx::DisplayColorSpaces> color_spaces_;
+   // How often the window's output refreshes, as the last configuration said,
+   // and who is told when it changes.
+   Refresh refresh_;

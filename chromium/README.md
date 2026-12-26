@@ -330,11 +330,26 @@ Linux where it is a Unix:
   screen's display takes from the last window configured, as it takes the scale, for pages to be
   rasterized in and CSS's `color-gamut` to report (`0087`). A window Viz composites on the GPU
   presents those pixels as they are: its EGL surface names no color space, so ANGLE's swapchain is
-  in `VK_COLOR_SPACE_PASS_THROUGH_EXT`, which the OS's window surface takes to mean the output's
-  space. Composited in software, pages are rasterized and composited in sRGB whatever the display
-  says, as on every platform, and the compositor converts the frames. A window moved to an output
-  that composes in another space draws in the new one from its next configuration; a frame Viz drew
-  before then is shown in the wrong colors.
+  in `VK_COLOR_SPACE_PASS_THROUGH_EXT`, which leaves it to the GPU surface to tell the compositor
+  that they are in the output's space, over a connection to the window of its own
+  (`desktop_window_surface_set_color`). Composited in software, pages are rasterized and composited
+  in sRGB whatever the display says, as on every platform, and the compositor converts the frames. A
+  window moved to an output that composes in another space draws in the new one from its next
+  configuration; a frame Viz drew before then is shown in the wrong colors.
+- **HDR.** On an output [lit in HDR](https://github.com/desktopos/DesktopOS/blob/master/services/color.md#hdr-displays),
+  a window's configuration says how many times brighter than ordinary white the output gets, its
+  headroom, and the window's display color spaces then offer HDR (`0118`): pages see it in CSS's
+  `dynamic-range`, and Viz draws HDR video, pictures and canvases up to the headroom, tone mapping
+  what is brighter. Diffuse white in PQ, 203 cd/m², is drawn as ordinary white. While HDR content is
+  on a window, Viz draws it in what the compositor composes the output in, the output's primaries on
+  sRGB's curve carried on to the headroom and divided so that the brightest is one. Ordinary colors
+  are then what they are without HDR content divided by one number, so Viz blends to the same
+  colors, where drawing in PQ would take a half-float layer to blend in, and the compositor converts
+  nothing. The GPU surface tells the compositor so and draws in ten bits a component, in a config
+  [ANGLE's `0006`](patches/src/third_party/angle) adds; it is made again as HDR content comes and
+  goes and as the headroom changes, after the last frame drawn the other way. A translucent window,
+  as a menu is, draws HDR content in eight bits. Without HDR content on it, a window is drawn as on
+  any other output.
 - **Frame rate.** A window's configuration also gives how often its output refreshes
   ([window and buffer lifetime](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#window-and-buffer-lifetime)),
   which the Ozone window reports through its `DesktopOSExtension`, and the tree host gives the
@@ -900,6 +915,8 @@ than the SDK's release has.
   a profile made later, so a compromised one reaches what the profile holds. The GPU process keeps
   `loader` for its drivers' `dlopen`, so it can start programs, each with no more than it has. That
   its restriction is enough for RADV and VA-API on the laptop is assumed.
+- **HDR** is shown only in windows composited on the GPU. Composited in software, pages see a
+  standard dynamic range, and HDR video is shown with its PQ or HLG values taken for sRGB's.
 - **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). The GPU needs a
   Vulkan device on which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM
   none with the MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.

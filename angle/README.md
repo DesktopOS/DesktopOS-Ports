@@ -71,7 +71,7 @@ Over Venus under UTM with MoltenVK on an Apple GPU:
 
 ## How it is ported
 
-The change is one patch to ANGLE,
+The changes are patches to ANGLE, in
 [src/third_party/angle](../chromium/patches/src/third_party/angle).
 
 - **Platform.** DesktopOS is a POSIX platform of its own to ANGLE (`ANGLE_PLATFORM_DESKTOPOS`), with
@@ -82,9 +82,9 @@ The change is one patch to ANGLE,
   display is DesktopOS's own, whose windows are DesktopOS windows, a channel to one standing for the
   native window, presented through `VK_DESKTOP_window_surface`
   ([the Mesa port](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#windows)) where the loader offers it; the
-  browser draws its windows through it. Its BGRA and BGRX configs draw into windows: a window
-  surface with alpha is presented premultiplied, for the compositor to blend over what is beneath
-  it, and one without is opaque. It also takes the Linux Vulkan displays that need no window
+  browser draws its windows through it. Its BGRA, BGRX and BGR10_A2 configs draw into
+  windows: a window surface with eight bits of alpha is presented premultiplied, for the compositor
+  to blend over what is beneath it, and the others are opaque. It also takes the Linux Vulkan displays that need no window
   system: headless, whose windows are `VK_EXT_headless_surface`'s, and which these tests ask for
   (`angle_vulkan_display_mode` in [port.py](port.py)); offscreen, for surfaceless contexts; and
   dma-buf import. System
