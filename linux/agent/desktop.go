@@ -188,7 +188,10 @@ func passDesktop(program net.Conn) {
 	}
 	go func() {
 		io.Copy(host, program)
-		// Ends the other copy too.
+		// The host takes no more once the command has ended, while the other copy may still have its last output and
+		// status to pass on. What the program sends until it has read them is dropped.
+		io.Copy(io.Discard, program)
+		// Ends the other copy too, for a program that ended first.
 		program.Close()
 		host.Close()
 	}()
