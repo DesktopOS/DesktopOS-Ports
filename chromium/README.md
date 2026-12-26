@@ -1027,10 +1027,6 @@ These come before the rest:
 - **Directories between processes.** No directory's descriptor can pass between processes, so the
   sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
   service that is given a directory would have to be given it by path.
-- **Memory measurements.** Phase 4 of the
-  [large reservations proposal](https://github.com/desktopos/DesktopOS/blob/master/kernel/memory/large-reservations-proposal.md#phases)
-  holds the measurements that wait on a running browser: contention for each address space's one
-  region lock, a lazy `MADV_FREE` and large pages.
 
 ### 2. Desktop integration
 
