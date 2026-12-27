@@ -337,7 +337,8 @@ Linux where it is a Unix:
   window moved to an output that composes in another space draws in the new one from its next
   configuration; a frame Viz drew before then is shown in the wrong colors.
 - **HDR.** On an output [lit in HDR](https://github.com/desktopos/DesktopOS/blob/master/services/color.md#hdr-displays),
-  a window's configuration says how many times brighter than ordinary white the output gets, its
+  or a [built-in panel](https://github.com/desktopos/DesktopOS/blob/master/services/color.md#hdr-on-the-built-in-panel)
+  whose backlight can rise, a window's configuration says how many times brighter than ordinary white the output gets, its
   headroom, and the window's display color spaces then offer HDR (`0117`): pages see it in CSS's
   `dynamic-range`, and Viz draws HDR video, pictures and canvases up to the headroom, tone mapping
   what is brighter. Diffuse white in PQ, 203 cd/m², is drawn as ordinary white. While HDR content is
@@ -345,7 +346,7 @@ Linux where it is a Unix:
   sRGB's curve carried on to the headroom and divided so that the brightest is one. Ordinary colors
   are then what they are without HDR content divided by one number, so Viz blends to the same
   colors, where drawing in PQ would take a half-float layer to blend in, and the compositor converts
-  nothing. The GPU surface tells the compositor so and draws in ten bits a component, in a config
+  nothing, except on such a panel, which it composes with more range than the headroom. The GPU surface tells the compositor so and draws in ten bits a component, in a config
   [ANGLE's `0006`](patches/src/third_party/angle) adds; it is made again as HDR content comes and
   goes and as the headroom changes, after the last frame drawn the other way. A translucent window,
   as a menu is, draws HDR content in eight bits. Without HDR content on it, a window is drawn as on
