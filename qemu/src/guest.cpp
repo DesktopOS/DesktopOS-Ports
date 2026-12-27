@@ -153,7 +153,7 @@ uint32_t desktop_tsc_rate(void) {
     request.pageset = page;
     if (base::vmarMap(&request, &start) == desktop::SystemCallError::kSuccess) {
       auto clock = reinterpret_cast<const desktop::ClockPage *>(start);
-      rate = static_cast<uint32_t>(clock->ticksPerMicrosecond * 1000);
+      rate = static_cast<uint32_t>((clock->frequency + 500) / 1000);
     }
     (void)base::handleClose(window);
   }
