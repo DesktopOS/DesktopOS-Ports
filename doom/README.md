@@ -159,16 +159,19 @@ on total playback memory. Invalid or missing effects do not start a channel.
 
 Effects use one stereo S16 stream through the [Audio service contract](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md).
 `snd_samplerate` defaults to 48,000 Hz and is clamped to the service's 8,000–192,000
-Hz range. The producer sizes its queue from `outputPeriodFrames` and `outputRate` to keep
-at least two service mixing periods of input ahead. Packets are normally at most
-10 ms, bounded by the service's buffer capacity, and can grow when the queue
-capacity requires it; `snd_maxslicetime_ms` and `snd_musiccmd` have no native
+Hz range. The stream is an
+[interactive](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md#latency) one, so an
+effect is heard soon after it starts, and its thread is scheduled for that. The producer sizes its queue
+from `outputPeriodFrames` and `outputRate` to keep
+at least two service mixing periods of input ahead, in packets of one period or 10 ms, whichever is
+shorter: two of 5 ms for effects. Packets are bounded by the service's buffer capacity, and can grow
+when the queue capacity requires it; `snd_maxslicetime_ms` and `snd_musiccmd` have no native
 effect. A dedicated [playback thread](src/playback.cpp) owns its executor, RPC transport, and shared
 mapping, so presentation, sleep, and engine work do not suspend PCM production.
 Engine hooks and playback synchronize only the mixer state; WAD lookup and
 sample-cache work stay on the engine thread. Shutdown signals the playback
 executor and joins the thread before releasing its state. The service adds its
-own output buffering; no measured latency or uninterrupted-playback guarantee is made. Channel queries and
+own output buffering; no uninterrupted-playback guarantee is made. Channel queries and
 parameter changes refer to input being mixed; already queued PCM can still play.
 The in-game effects slider controls engine volume; OS master volume applies in
 the service. Normal quit stops the stream and releases the shared pool. It does
@@ -201,7 +204,8 @@ is not implemented. SoundFont loading, hardware MIDI output, recorded replacemen
 tracks, reverb and chorus effects are not provided.
 
 Music has its own Audio connection, pool, executor and producer thread, at the
-same clamped `snd_samplerate` as effects. Pause produces silence without advancing
+same clamped `snd_samplerate` as effects. It asks for the service's latency for playback, which it
+has while music plays alone; effects make the output interactive for both. Pause produces silence without advancing
 song time; resume continues that position. Muting keeps time advancing. Playback
 supports looping, stop, song replacement and natural completion. Starting a song
 resets its synthesizer and sequencer state. Rendering and engine controls share a

@@ -169,9 +169,12 @@ int main() {
       }
     }
   }
-  auto defaultPlan = desktop::doom::buffering(48000, 48000, 1024, 1024, 8);
-  require(uint64_t{defaultPlan.frames} * defaultPlan.depth >= 2048,
-          "default input lookahead spans two mixing periods");
+  auto musicPlan = desktop::doom::buffering(48000, 48000, 1024, 1024, 8);
+  require(uint64_t{musicPlan.frames} * musicPlan.depth >= 2048 && musicPlan.frames == 480,
+          "input lookahead spans two mixing periods in packets of 10 ms");
+  auto effectsPlan = desktop::doom::buffering(48000, 48000, 256, 1024, 8);
+  require(effectsPlan.frames == 256 && effectsPlan.depth == 2,
+          "short periods are kept two ahead and no more");
   require(!desktop::doom::buffering(192000, 8000, 1024, 1024, 8).frames,
           "insufficient pool capacity is rejected");
   require(!desktop::doom::buffering(48000, 0, 1024, 1024, 8).frames,

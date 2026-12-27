@@ -22,7 +22,7 @@ public:
 private:
   Mixer mixer_;
   Playback playback_{"sound effects",
-                     [this](uint8_t *pcm, uint32_t frames) { mixer_.render(pcm, frames); }};
+                     [this](uint8_t *pcm, uint32_t frames) { mixer_.render(pcm, frames); }, true};
   bool prefix_ = true;
   std::map<int, std::shared_ptr<const Sample>> cache_;
   size_t cacheBytes_ = 0;

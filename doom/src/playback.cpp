@@ -2,6 +2,7 @@
 #include "buffering.h"
 #include <base/log.h>
 #include <base/registry.h>
+#include <base/system/thread.h>
 #include <deque>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -27,6 +28,10 @@ bool Playback::open(uint32_t rate) {
       return false;
     }
     thread_ = std::thread([this, rate] {
+      // The service mixes an interactive stream every few milliseconds, and
+      // what it takes has to be made again by the next time.
+      if (interactive_)
+        (void)base::threadSetLatency(ThreadLatency::kInteractive);
       executor_->spawn(run(rate));
       executor_->run();
       // Cancel all producer continuations while their RPC and mapped-pool
@@ -112,6 +117,7 @@ base::Async<bool> Playback::connect(uint32_t rate) {
   auto configure = audio_->configureRequest();
   configure.setSampleRate(rate);
   configure.setChannels(2);
+  configure.setLatency(interactive_ ? ::Audio::Latency::INTERACTIVE : ::Audio::Latency::PLAYBACK);
   auto configured = co_await configure.send();
   if (!configured.ok()) {
     failed("cannot configure playback; attach a sound device with --audio "

@@ -16,6 +16,6 @@ public:
 private:
   Synth synth_;
   Playback playback_{"music",
-                     [this](uint8_t *pcm, uint32_t frames) { synth_.render(pcm, frames); }};
+                     [this](uint8_t *pcm, uint32_t frames) { synth_.render(pcm, frames); }, false};
 };
 } // namespace desktop::doom

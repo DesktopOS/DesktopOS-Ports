@@ -22,7 +22,10 @@ namespace desktop::doom {
 class Playback {
 public:
   using Render = std::function<void(uint8_t *, uint32_t)>;
-  Playback(const char *name, Render render) : name_(name), render_(std::move(render)) {}
+  // An interactive stream answers what the player does; one that is not plays
+  // with less work, further ahead.
+  Playback(const char *name, Render render, bool interactive)
+      : name_(name), render_(std::move(render)), interactive_(interactive) {}
   ~Playback();
   bool open(uint32_t rate);
   void shutdown();
@@ -31,6 +34,7 @@ public:
 private:
   const char *name_;
   Render render_;
+  bool interactive_;
   base::Task run(uint32_t rate);
   base::Async<bool> connect(uint32_t rate);
   base::Async<bool> disconnect();
