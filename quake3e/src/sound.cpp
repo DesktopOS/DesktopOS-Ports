@@ -49,7 +49,7 @@ extern "C" int desktop_sound_open(uint32_t rate, int16_t *buffer, uint32_t sampl
     ring.samples = samples;
     ring.position = 0;
   }
-  playback = std::make_unique<Playback>("sound", render);
+  playback = std::make_unique<Playback>("sound", render, true);
   if (!playback->open(rate)) {
     desktop_sound_close();
     return -1;

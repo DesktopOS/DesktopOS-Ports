@@ -132,8 +132,11 @@ Losing focus releases held keys and buttons.
 
 Effects and music go to one stereo stream of 16-bit samples through the Audio service, at the
 rate `s_khz` names: 22,050 Hz by default, or 8, 11, 44 or 48 kHz. The engine mixes ahead into a
-ring of between half and three quarters of a second; the stream's thread copies each packet the
-service asks for out of it, under the lock the engine's mixing takes. Without an output device,
+ring of between half and three quarters of a second, and mixes again each frame from where the stream
+has got to, so a sound that starts is in the next packet; the stream's thread copies each packet the
+service asks for out of it, under the lock the engine's mixing takes. The stream is an
+[interactive](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md#latency) one, with two
+packets of about 5 ms queued. Without an output device,
 sound is off with a message and the game goes on. A failed stream is not reopened by itself;
 `snd_restart` closes it and opens it again.
 
