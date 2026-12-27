@@ -9,9 +9,9 @@ reading each submitted buffer. Input stays silence: the OS records no sound.
  media/audio/BUILD.gn                          |  14 +-
  .../desktopos/audio_manager_desktopos.cc      | 141 +++++-
  .../audio/desktopos/audio_manager_desktopos.h |  61 +++
- .../audio_output_stream_desktopos.cc          | 400 ++++++++++++++++++
+ .../audio_output_stream_desktopos.cc          | 424 ++++++++++++++++++
  .../desktopos/audio_output_stream_desktopos.h | 130 ++++++
- 5 files changed, 739 insertions(+), 7 deletions(-)
+ 5 files changed, 763 insertions(+), 7 deletions(-)
  create mode 100644 media/audio/desktopos/audio_manager_desktopos.h
  create mode 100644 media/audio/desktopos/audio_output_stream_desktopos.cc
  create mode 100644 media/audio/desktopos/audio_output_stream_desktopos.h
@@ -270,10 +270,10 @@ index 0000000000..a5182bda73
 +#endif  // MEDIA_AUDIO_DESKTOPOS_AUDIO_MANAGER_DESKTOPOS_H_
 diff --git a/media/audio/desktopos/audio_output_stream_desktopos.cc b/media/audio/desktopos/audio_output_stream_desktopos.cc
 new file mode 100644
-index 0000000000..d71cc6fca7
+index 0000000000..93e2a1f90e
 --- /dev/null
 +++ b/media/audio/desktopos/audio_output_stream_desktopos.cc
-@@ -0,0 +1,400 @@
+@@ -0,0 +1,424 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -296,6 +296,7 @@ index 0000000000..d71cc6fca7
 +#include "media/audio/audio_manager_base.h"
 +#include "media/base/audio_bus.h"
 +#include "media/base/audio_glitch_info.h"
++#include "media/base/audio_latency.h"
 +#include "media/base/audio_sample_types.h"
 +#include "media/base/audio_timestamp_helper.h"
 +
@@ -308,6 +309,28 @@ index 0000000000..d71cc6fca7
 +
 +bool Succeeded(desktop::SystemCallError error) {
 +  return error == desktop::SystemCallError::kSuccess;
++}
++
++// Buffers shorter than this say that a source which asks for an exact latency
++// wants a short one.
++constexpr base::TimeDelta kInteractiveBuffer = base::Milliseconds(20);
++
++// What a source asked of its latency, as the service takes it. Calls, games
++// and pages that did not ask for more are interactive, and media playback is
++// not, so that the machine wakes less for it.
++::Audio::Latency LatencyFor(const AudioParameters& params) {
++  switch (params.latency_tag()) {
++    case AudioLatency::Type::kInteractive:
++    case AudioLatency::Type::kRtc:
++      return ::Audio::Latency::INTERACTIVE;
++    case AudioLatency::Type::kExactMS:
++      return params.GetBufferDuration() < kInteractiveBuffer
++                 ? ::Audio::Latency::INTERACTIVE
++                 : ::Audio::Latency::PLAYBACK;
++    case AudioLatency::Type::kPlayback:
++    case AudioLatency::Type::kUnknown:
++      return ::Audio::Latency::PLAYBACK;
++  }
 +}
 +
 +}  // namespace
@@ -444,6 +467,7 @@ index 0000000000..d71cc6fca7
 +  auto configure = audio_->configureRequest();
 +  configure.setSampleRate(static_cast<uint32_t>(params_.sample_rate()));
 +  configure.setChannels(static_cast<uint32_t>(params_.channels()));
++  configure.setLatency(LatencyFor(params_));
 +  auto configured = co_await configure.send();
 +  if (!configured.ok()) {
 +    // kNotFound is a machine with no output device.

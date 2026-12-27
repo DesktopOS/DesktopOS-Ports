@@ -672,6 +672,10 @@ Linux where it is a Unix:
   submitted buffer is what asks the page for more, so its mixer paces the stream. Chromium mixes
   more channels down to two first. Its buffers are 10 ms by default and at most 1,024 frames; the
   stream gathers small ones into each submission, so that two of the service's periods stay queued.
+  Calls and Web Audio are
+  [interactive](https://github.com/desktopos/DesktopOS/blob/master/services/audio.md#latency) streams, with two
+  buffers queued. A page's media is not, nor is Web Audio whose `latencyHint` is `playback` or 20 ms or
+  more.
   Chromium's volume is the stream's gain; the OS's master volume applies on top. The delay reported
   to the page, by which a video keeps to its sound, is what is queued with the service plus how long
   the service says that takes to be heard
