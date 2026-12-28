@@ -14,6 +14,9 @@ APPLICATION = None
 # git-upload-pack and git-receive-pack through the shell, as the other side of a connection.
 DASHED = ["git", "git-upload-pack", "git-receive-pack", "git-upload-archive"]
 
+# Those another computer's Git runs here over SSH, in a shell that has only the bundle on its path.
+SERVED = ["git-upload-pack", "git-receive-pack", "git-upload-archive"]
+
 # The remote helpers are one program, upstream's remote-curl, under the name of each protocol.
 REMOTES = ["git-remote-https", "git-remote-ftp", "git-remote-ftps"]
 
@@ -83,4 +86,5 @@ def build(port):
             files[f"share/git-core/templates/{path.relative_to(templates)}"] = path
     links = {f"{exec_path}/{name}": "../../git" for name in DASHED}
     links.update({f"{exec_path}/{name}": "git-remote-http" for name in REMOTES})
+    links.update({name: "git" for name in SERVED})
     port.stage("git", files=files, links=links)

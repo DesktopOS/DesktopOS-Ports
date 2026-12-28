@@ -13,6 +13,9 @@ stages `out/<arch>/git`, laid out as upstream installs Git with the bundle as it
 
 ```
 git/git                                  the program, every builtin command
+git/git-upload-pack                      links to git, which another computer's Git runs over SSH,
+git/git-receive-pack                     on the bundle's folder in the path
+git/git-upload-archive
 git/libexec/git-core/git                 links to ../../git, where Git starts itself
 git/libexec/git-core/git-upload-pack     and the builtins started by their dashed names
 git/libexec/git-core/git-receive-pack
@@ -76,6 +79,14 @@ helpers in `libexec/git-core`, and zsh for its shell-script commands, hooks, she
 local transport. Every program in the bundle has the bundle's `network:internet` and
 `network:local` grants, and so does the ssh it starts for SSH remotes, which can reach no further
 than git.
+
+## Serving repositories
+
+With Remote Login on ([SSH](https://github.com/desktopos/DesktopOS/blob/master/services/ssh.md)),
+another computer clones from and pushes to a repository here as
+`git clone laptop:/Home/project`. Its Git runs `git-upload-pack` or `git-receive-pack` here, which
+the session finds in the bundle. They have the network and keys the bundle declares as far as the
+key's sandbox profile allows them, and read and write the files that profile shows.
 
 ## Shell scripts
 
