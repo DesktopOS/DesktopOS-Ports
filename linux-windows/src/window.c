@@ -162,6 +162,7 @@ void window_close(struct window *window) {
 	}
 	input_window_gone(window);
 	transfer_window_gone(window);
+	insert_window_gone(window);
 	struct desktop_bridge_window close = {.window = window->id};
 	host_send(DESKTOP_BRIDGE_CLOSE, &close, sizeof(close), NULL, 0);
 	window->id = 0;

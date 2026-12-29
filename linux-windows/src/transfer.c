@@ -12,6 +12,10 @@
 #include <wlr/types/wlr_primary_selection.h>
 #include <wlr/types/wlr_primary_selection_v1.h>
 
+// wlroots's own, in its xwayland/selection.h: whether an X11 program copied or selected it.
+bool data_source_is_xwayland(struct wlr_data_source *source);
+bool primary_selection_source_is_xwayland(struct wlr_primary_selection_source *source);
+
 // The most the host's clipboard holds, and how long a program has to give what it copied.
 #define MOST_BYTES (64u << 20)
 #define PATIENCE_MILLISECONDS 5000
@@ -388,10 +392,10 @@ static const struct wlr_data_source_impl dragged_offer = {
 	.dnd_action = offer_action,
 };
 
-static void add_type(struct wlr_data_source *source, const char *type) {
-	char **at = wl_array_add(&source->mime_types, sizeof(*at));
+static void add_type(struct wl_array *types, const char *type) {
+	char **at = wl_array_add(types, sizeof(*at));
 	if (at && !(*at = strdup(type))) {
-		source->mime_types.size -= sizeof(*at);
+		types->size -= sizeof(*at);
 	}
 }
 
@@ -411,12 +415,12 @@ static struct offer *offer_create(uint32_t from, const struct wlr_data_source_im
 		bool known = false;
 		for (size_t i = 0; i < FORMS; ++i) {
 			if (strcmp(exported[i].host, at) == 0) {
-				add_type(&offer->base, exported[i].type);
+				add_type(&offer->base.mime_types, exported[i].type);
 				known = true;
 			}
 		}
 		if (!known) {
-			add_type(&offer->base, at);
+			add_type(&offer->base.mime_types, at);
 		}
 		at += size + 1;
 	}
@@ -479,7 +483,146 @@ void transfer_handle_data(const struct desktop_bridge_data *data, const void *by
 	}
 }
 
+// How long a program has to read text it is to paste, and after it has, to read it again.
+#define UNREAD_MILLISECONDS 2000
+#define READ_MILLISECONDS 500
+
+// Text programs are to paste, copied and selected in the place of what a program here had, or the host. That is kept
+// from being told that it is no longer copied, to be put back.
+static struct {
+	struct wlr_data_source *copied, *copied_before;
+	struct wlr_primary_selection_source *selected, *selected_before;
+	struct wl_listener copied_gone, selected_gone;
+	struct wl_event_source *over;
+	size_t length;
+	char text[DESKTOP_BRIDGE_MOST_INSERTION];
+} lent;
+
+static void lent_read(int fd) {
+	// A pipe has the room, and one that does not is of a program that will not read it.
+	fcntl(fd, F_SETFL, O_NONBLOCK);
+	if (write(fd, lent.text, lent.length) < 0) {
+		LOG("a program did not take the text it is to paste");
+	}
+	close(fd);
+	wl_event_source_timer_update(lent.over, READ_MILLISECONDS);
+}
+
+static void lent_copied_send(struct wlr_data_source *source, const char *type, int32_t fd) {
+	lent_read(fd);
+}
+
+static void lent_selected_send(struct wlr_primary_selection_source *source, const char *type, int fd) {
+	lent_read(fd);
+}
+
+static struct wlr_data_source *take_copied_before(void) {
+	struct wlr_data_source *before = lent.copied_before;
+	if (before) {
+		wl_list_remove(&lent.copied_gone.link);
+		lent.copied_before = NULL;
+	}
+	return before;
+}
+
+static struct wlr_primary_selection_source *take_selected_before(void) {
+	struct wlr_primary_selection_source *before = lent.selected_before;
+	if (before) {
+		wl_list_remove(&lent.selected_gone.link);
+		lent.selected_before = NULL;
+	}
+	return before;
+}
+
+static void copied_before_gone(struct wl_listener *listener, void *data) {
+	take_copied_before();
+}
+
+static void selected_before_gone(struct wl_listener *listener, void *data) {
+	take_selected_before();
+}
+
+// Something else is copied, or selected, so what was before the text is no longer.
+static void lent_copied_destroy(struct wlr_data_source *source) {
+	lent.copied = NULL;
+	free(source);
+	wlr_data_source_destroy(take_copied_before());
+}
+
+static void lent_selected_destroy(struct wlr_primary_selection_source *source) {
+	lent.selected = NULL;
+	free(source);
+	wlr_primary_selection_source_destroy(take_selected_before());
+}
+
+// Puts back what was copied and selected. What an X11 program copied is the host's to give, as X told the program that
+// something else is copied.
+static void lent_end(void) {
+	struct wlr_seat *seat = bridge.seat;
+	wl_event_source_timer_update(lent.over, 0);
+	if (lent.copied) {
+		wlr_seat_set_selection(seat, take_copied_before(), seat->selection_serial);
+	}
+	if (lent.selected) {
+		wlr_seat_set_primary_selection(seat, take_selected_before(), seat->primary_selection_serial);
+	}
+}
+
+static int lent_over(void *data) {
+	lent_end();
+	return 0;
+}
+
+bool transfer_lend(const char *text, size_t length) {
+	static const struct wlr_data_source_impl copied_impl = {.send = lent_copied_send, .destroy = lent_copied_destroy};
+	static const struct wlr_primary_selection_source_impl selected_impl = {
+		.send = lent_selected_send, .destroy = lent_selected_destroy};
+	struct wlr_seat *seat = bridge.seat;
+	lent_end();
+	struct wlr_data_source *copied = length <= sizeof(lent.text) ? calloc(1, sizeof(*copied)) : NULL;
+	struct wlr_primary_selection_source *selected = copied ? calloc(1, sizeof(*selected)) : NULL;
+	if (!selected) {
+		free(copied);
+		return false;
+	}
+	memcpy(lent.text, text, length);
+	lent.length = length;
+	wlr_data_source_init(copied, &copied_impl);
+	wlr_primary_selection_source_init(selected, &selected_impl);
+	for (size_t i = 0; i < FORMS; ++i) {
+		if (strcmp(exported[i].host, "text/plain") == 0) {
+			add_type(&copied->mime_types, exported[i].type);
+			add_type(&selected->mime_types, exported[i].type);
+		}
+	}
+
+	// wlroots ends the source it replaces, which its program is told of, unless the seat has none.
+	struct wlr_data_source *copied_before = seat->selection_source;
+	if (copied_before && !data_source_is_xwayland(copied_before)) {
+		wl_list_remove(&seat->WLR_PRIVATE.selection_source_destroy.link);
+		seat->selection_source = NULL;
+		lent.copied_before = copied_before;
+		lent.copied_gone.notify = copied_before_gone;
+		wl_signal_add(&copied_before->events.destroy, &lent.copied_gone);
+	}
+	struct wlr_primary_selection_source *selected_before = seat->primary_selection_source;
+	if (selected_before && !primary_selection_source_is_xwayland(selected_before)) {
+		wl_list_remove(&seat->WLR_PRIVATE.primary_selection_source_destroy.link);
+		seat->primary_selection_source = NULL;
+		lent.selected_before = selected_before;
+		lent.selected_gone.notify = selected_before_gone;
+		wl_signal_add(&selected_before->events.destroy, &lent.selected_gone);
+	}
+	lent.copied = copied;
+	lent.selected = selected;
+	wlr_seat_set_selection(seat, copied, seat->selection_serial);
+	wlr_seat_set_primary_selection(seat, selected, seat->primary_selection_serial);
+	wl_event_source_timer_update(lent.over, UNREAD_MILLISECONDS);
+	return true;
+}
+
 void transfer_reset(void) {
+	lent_end();
 	gathering_end(&copying);
 	gathering_end(&dragging);
 	struct reading *reading, *next;
@@ -733,6 +876,7 @@ void transfer_start(void) {
 	static struct wl_listener selection = {.notify = request_selection}, primary = {.notify = request_primary},
 							  set = {.notify = selection_set}, drag = {.notify = request_drag}, started = {.notify = drag_started};
 	wl_list_init(&readings);
+	lent.over = wl_event_loop_add_timer(bridge.loop, lent_over, NULL);
 	wlr_data_device_manager_create(bridge.display);
 	wlr_primary_selection_v1_device_manager_create(bridge.display);
 	wl_signal_add(&bridge.seat->events.request_set_selection, &selection);

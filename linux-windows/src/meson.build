@@ -25,6 +25,7 @@ foreach protocol : [
   'staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml',
   'stable/linux-dmabuf/linux-dmabuf-v1.xml',
   'unstable/pointer-constraints/pointer-constraints-unstable-v1.xml',
+  'unstable/text-input/text-input-unstable-v3.xml',
   'unstable/xdg-decoration/xdg-decoration-unstable-v1.xml',
   'stable/tablet/tablet-v2.xml',
 ]
@@ -41,6 +42,7 @@ executable(
     'bus.c',
     'host.c',
     'input.c',
+    'insert.c',
     'main.c',
     'notices.c',
     'output.c',

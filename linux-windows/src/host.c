@@ -152,6 +152,7 @@ static size_t least(uint32_t type) {
 	case DESKTOP_BRIDGE_CHOSEN: return sizeof(struct desktop_bridge_chosen);
 	case DESKTOP_BRIDGE_ANSWERED: return sizeof(struct desktop_bridge_answered);
 	case DESKTOP_BRIDGE_TRAY_USED: return sizeof(struct desktop_bridge_tray_used);
+	case DESKTOP_BRIDGE_INSERT: return sizeof(struct desktop_bridge_window);
 	default: return SIZE_MAX;
 	}
 }
@@ -280,6 +281,9 @@ static void host_handle(uint32_t type, const uint8_t *payload, size_t length) {
 		break;
 	case DESKTOP_BRIDGE_TRAY_USED:
 		tray_handle_used(&message.used);
+		break;
+	case DESKTOP_BRIDGE_INSERT:
+		insert_handle(message.window.window, rest, more);
 		break;
 	}
 }

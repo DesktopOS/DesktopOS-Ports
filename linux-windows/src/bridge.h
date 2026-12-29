@@ -213,7 +213,8 @@ void x11_start(int display, int abstract, int named);
 // The one pixel, as ARGB8888, of the cursor X has where no program gave one, which stands for the host's arrow.
 #define X11_ARROW 0x01000001u
 
-// How long a program whose window has just got the focus has to have it, which X gives it by another way than its keys.
+// How long a program whose window has just got the focus has to have it, which X gives it by another way than its keys,
+// and to say that the field a person is in takes text.
 #define SETTLE_MILLISECONDS 100
 
 // input.c: the keyboard and the pointer.
@@ -225,6 +226,10 @@ void input_window_gone(struct window *window);
 void input_reset(void);
 // The focused window has a surface to give the keyboard to that it did not.
 void input_refresh(void);
+// Gives the program of the window that has just got the focus the keyboard now, not a moment later.
+void input_settle(void);
+// Types the chord that has a program paste what is copied, and in a terminal what is selected.
+void input_paste(void);
 uint32_t now_milliseconds(void);
 struct window *input_focused(void);
 
@@ -237,6 +242,14 @@ void transfer_handle_data(const struct desktop_bridge_data *data, const void *by
 // any other.
 bool transfer_handle_input(struct window *window, const struct desktop_bridge_input *input);
 void transfer_window_gone(struct window *window);
+// Has programs paste `text` until one has read it, or none has for a while, and then again what was copied and selected
+// before. The host is not told. False where it cannot.
+bool transfer_lend(const char *text, size_t length);
+
+// insert.c: text the host has the focused window take, without a key.
+void insert_start(void);
+void insert_handle(uint32_t window, const char *text, size_t length);
+void insert_window_gone(struct window *window);
 
 // bus.c: the connection to the message bus, for portal.c, notices.c and tray.c.
 void bus_start(void);

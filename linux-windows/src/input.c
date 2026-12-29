@@ -195,6 +195,13 @@ void input_refresh(void) {
 	}
 }
 
+void input_settle(void) {
+	if (refreshing) {
+		wl_event_source_remove(refreshing);
+		refresh_focused(NULL);
+	}
+}
+
 static void release_all(void) {
 	release_keys();
 	struct wlr_seat_pointer_state *pointer = &bridge.seat->pointer_state;
@@ -358,6 +365,21 @@ static int press_early(void *data) {
 		press(&early[i]);
 	}
 	return 0;
+}
+
+void input_paste(void) {
+	const struct wlr_keyboard_key_event presses[] = {
+		{.keycode = KEY_LEFTSHIFT, .state = WL_KEYBOARD_KEY_STATE_PRESSED},
+		{.keycode = KEY_INSERT, .state = WL_KEYBOARD_KEY_STATE_PRESSED},
+		{.keycode = KEY_INSERT, .state = WL_KEYBOARD_KEY_STATE_RELEASED},
+		{.keycode = KEY_LEFTSHIFT, .state = WL_KEYBOARD_KEY_STATE_RELEASED},
+	};
+	for (size_t i = 0; i < sizeof(presses) / sizeof(presses[0]); ++i) {
+		struct wlr_keyboard_key_event event = presses[i];
+		event.time_msec = now_milliseconds();
+		event.update_state = true;
+		wlr_keyboard_notify_key(&keyboard, &event);
+	}
 }
 
 static void pointer_captured(struct window *window, bool on) {

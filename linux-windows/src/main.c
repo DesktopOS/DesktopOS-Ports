@@ -122,6 +122,7 @@ int main(int count, char **arguments) {
 
 	input_start();
 	transfer_start();
+	insert_start();
 	xdg_start();
 	portal_start();
 	notices_start();
