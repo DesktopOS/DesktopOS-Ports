@@ -1,0 +1,221 @@
+Subject: Put text no key typed into Chromium's fields
+
+DesktopOS gives a window text to insert without a key, such as an emoji a
+person picked, as an input event of its own, which the browser ignored.
+
+The window passes it the way it passes a key, to the input method of
+whatever has the focus, and that inserts it as an input method commits text:
+a page's field hears beforeinput and input, and no key. The event comes
+together with the focus, and a page says that a field of its takes text only
+a moment later, so the text waits for that, for up to a second, and goes
+nowhere where no field does.
+---
+ .../desktopos/desktopos_input_method.cc       | 76 ++++++++++++++++++-
+ .../desktopos/desktopos_input_method.h        | 34 ++++++++-
+ .../platform/desktopos/desktopos_window.cc    |  8 ++
+ 3 files changed, 115 insertions(+), 3 deletions(-)
+
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.cc b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+index 2b1330a5ee..27d574d094 100644
+--- a/ui/ozone/platform/desktopos/desktopos_input_method.cc
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+@@ -4,6 +4,17 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_input_method.h"
+ 
++#include <cstdint>
++#include <utility>
++#include <vector>
++
++#include "base/containers/span.h"
++#include "base/functional/bind.h"
++#include "base/location.h"
++#include "base/strings/string_view_util.h"
++#include "base/strings/utf_string_conversions.h"
++#include "base/task/sequenced_task_runner.h"
++#include "base/time/time.h"
+ #include "ui/base/ime/text_input_client.h"
+ #include "ui/events/event.h"
+ #include "ui/events/event_constants.h"
+@@ -19,17 +30,42 @@ namespace {
+ // The property MarkFromSuper gives an event.
+ constexpr char kFromSuper[] = "desktopos-from-super";
+ 
++// The property MarkInsertion gives one, whose value is the text.
++constexpr char kInsertion[] = "desktopos-insertion";
++
++// How long text waits for a field that takes it.
++constexpr base::TimeDelta kInsertionPatience = base::Seconds(1);
++
+ }  // namespace
+ 
++DesktopOSInputMethod::DesktopOSInputMethod(
++    ImeKeyEventDispatcher* ime_key_event_dispatcher)
++    : InputMethodMinimal(ime_key_event_dispatcher) {}
++
+ DesktopOSInputMethod::~DesktopOSInputMethod() = default;
+ 
+ void DesktopOSInputMethod::MarkFromSuper(KeyEvent& event) {
+   event.SetProperty(kFromSuper, {});
+ }
+ 
++void DesktopOSInputMethod::MarkInsertion(KeyEvent& event,
++                                         std::string_view text) {
++  event.SetProperty(kInsertion, std::vector<uint8_t>(text.begin(), text.end()));
++}
++
+ EventDispatchDetails DesktopOSInputMethod::DispatchKeyEvent(KeyEvent* event) {
+-  if (event->properties() && event->properties()->contains(kFromSuper)) {
+-    return InputMethodMinimal::DispatchKeyEvent(event);
++  if (const Event::Properties* properties = event->properties()) {
++    if (properties->contains(kFromSuper)) {
++      return InputMethodMinimal::DispatchKeyEvent(event);
++    }
++    if (auto text = properties->find(kInsertion); text != properties->end()) {
++      inserting_ = base::UTF8ToUTF16(base::as_string_view(text->second));
++      insertion_timer_.Start(FROM_HERE, kInsertionPatience, this,
++                             &DesktopOSInputMethod::ForgetInsertion);
++      event->StopPropagation();
++      Insert();
++      return EventDispatchDetails();
++    }
+   }
+   auto held = held_.find(event->code());
+   std::optional<Becomes> becomes;
+@@ -63,6 +99,42 @@ EventDispatchDetails DesktopOSInputMethod::DispatchKeyEvent(KeyEvent* event) {
+   return DispatchAs(*event, event->type(), *becomes);
+ }
+ 
++void DesktopOSInputMethod::OnTextInputTypeChanged(TextInputClient* client) {
++  InputMethodMinimal::OnTextInputTypeChanged(client);
++  InsertSoon();
++}
++
++void DesktopOSInputMethod::OnDidChangeFocusedClient(
++    TextInputClient* focused_before,
++    TextInputClient* focused) {
++  InputMethodMinimal::OnDidChangeFocusedClient(focused_before, focused);
++  InsertSoon();
++}
++
++void DesktopOSInputMethod::InsertSoon() {
++  // Not at once, since the client is in the middle of saying so.
++  if (!inserting_.empty()) {
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&DesktopOSInputMethod::Insert,
++                                  weak_factory_.GetWeakPtr()));
++  }
++}
++
++void DesktopOSInputMethod::Insert() {
++  TextInputClient* client = GetTextInputClient();
++  if (inserting_.empty() || !client || IsTextInputTypeNone()) {
++    return;
++  }
++  insertion_timer_.Stop();
++  client->InsertText(
++      std::exchange(inserting_, {}),
++      TextInputClient::InsertTextCursorBehavior::kMoveCursorAfterText);
++}
++
++void DesktopOSInputMethod::ForgetInsertion() {
++  inserting_.clear();
++}
++
+ bool DesktopOSInputMethod::HasSelection() {
+   gfx::Range selected;
+   TextInputClient* client = GetTextInputClient();
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.h b/ui/ozone/platform/desktopos/desktopos_input_method.h
+index 4c39271995..a3e0a593f4 100644
+--- a/ui/ozone/platform/desktopos/desktopos_input_method.h
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.h
+@@ -6,8 +6,12 @@
+ #define UI_OZONE_PLATFORM_DESKTOPOS_DESKTOPOS_INPUT_METHOD_H_
+ 
+ #include <optional>
++#include <string>
++#include <string_view>
+ 
+ #include "base/containers/flat_map.h"
++#include "base/memory/weak_ptr.h"
++#include "base/timer/timer.h"
+ #include "ui/base/ime/input_method_minimal.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
+@@ -27,9 +31,13 @@ namespace ui {
+ // which takes Chromium's keys to be Linux's and has uses of its own for
+ // Control+B, and no accelerator is run by it. Without text to edit the keys are
+ // what they are: Control+F finds and Alt+Left goes back.
++//
++// It also puts in text the OS gives a window without a key, such as an emoji a
++// person chose (the OS checkout's services/windows.md, Inserted text).
+ class DesktopOSInputMethod : public InputMethodMinimal {
+  public:
+-  using InputMethodMinimal::InputMethodMinimal;
++  explicit DesktopOSInputMethod(
++      ImeKeyEventDispatcher* ime_key_event_dispatcher);
+ 
+   DesktopOSInputMethod(const DesktopOSInputMethod&) = delete;
+   DesktopOSInputMethod& operator=(const DesktopOSInputMethod&) = delete;
+@@ -41,8 +49,19 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+   // focus.
+   static void MarkFromSuper(KeyEvent& event);
+ 
++  // Makes a key event the text, UTF-8, that the OS puts in without a key, which
++  // comes the way a key does to the input method of whatever has the focus and
++  // goes no further.
++  static void MarkInsertion(KeyEvent& event, std::string_view text);
++
+   // InputMethodMinimal:
+   EventDispatchDetails DispatchKeyEvent(KeyEvent* event) override;
++  void OnTextInputTypeChanged(TextInputClient* client) override;
++
++ protected:
++  // InputMethodBase:
++  void OnDidChangeFocusedClient(TextInputClient* focused_before,
++                                TextInputClient* focused) override;
+ 
+  private:
+   // The key one becomes: its code, the modifier that asked for it, which it
+@@ -63,9 +82,22 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+                                   EventType type,
+                                   const Becomes& becomes);
+ 
++  // Puts in what is waiting, if what has the focus takes text.
++  void Insert();
++  void InsertSoon();
++  void ForgetInsertion();
++
+   // The keys held whose press became another, so that their repeats and
+   // release do too, whatever has the focus or is held with them by then.
+   base::flat_map<DomCode, Becomes> held_;
++
++  // Text to put in. The OS gives a window the focus and the text together, and
++  // a page says only a moment after it has the focus that a field of its takes
++  // text.
++  std::u16string inserting_;
++  base::OneShotTimer insertion_timer_;
++
++  base::WeakPtrFactory<DesktopOSInputMethod> weak_factory_{this};
+ };
+ 
+ }  // namespace ui
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index ae0145711e..26db217742 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -920,6 +920,14 @@ void DesktopOSWindow::OnInput(uint32_t serial,
+         }
+         break;
+       }
++      case desktop::window::Input::kText:
++        if (DesktopOSWindow* target = KeyTarget()) {
++          KeyEvent text(EventType::kKeyPressed, VKEY_UNKNOWN, DomCode::NONE,
++                        EF_NONE, DomKey::UNIDENTIFIED, base::TimeTicks::Now());
++          DesktopOSInputMethod::MarkInsertion(text, event.text);
++          target->delegate_->DispatchEvent(&text);
++        }
++        break;
+       case desktop::window::Input::kSettings:
+         if (DesktopOSWindow* target = KeyTarget()) {
+           target->DispatchSuper(DomCode::COMMA);
