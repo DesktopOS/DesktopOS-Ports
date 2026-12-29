@@ -2027,9 +2027,9 @@ def release_notes(name: str, version: str, listed: list[dict], source: str) -> s
         "recipes, the patches and the code they apply to. Chromium's source is not in it: `chromium/port.py` names "
         "the revision `gclient` fetches, and `chromium/patches` what is changed.",
         "",
-        "Nor is the source of the programs in the `Linux` bundle, some of which are under the GPL: "
-        "`Licenses/Source.txt` in the bundle says where each one's is. For at least three years from this release, "
-        "anyone who asks in [an issue]"
+        "Nor is the source of the programs in the `Linux` and `qemu` bundles, some of which are under the GPL, or of "
+        "the GLib in `qemu` and `swtpm`, which is under the LGPL: `Licenses/Source.txt` in the first two says where "
+        "each one's is. For at least three years from this release, anyone who asks in [an issue]"
         f"(https://github.com/{REPOSITORY}/issues) is given a complete copy, for no more than the cost of sending it.",
         "",
         "## Checking a download",

@@ -180,9 +180,9 @@ curl -L https://github.com/DesktopOS/DesktopOS-Ports/releases/download/$(uname -
 launcher at once, and a command runs by name from the next prompt. Remove a bundle's folder before
 unpacking a newer copy over it.
 
-The `Linux` bundle holds programs under the GPL whose source is not in the source archive. Its
-`Licenses/Source.txt` says where each one's is, and it and the release's notes offer a copy to anyone
-who asks for three years, which takes keeping one ([linux](linux/README.md#source)).
+The `Linux` and `qemu` bundles hold programs under the GPL whose source is not in the source archive.
+`Licenses/Source.txt` in each says where each one's is, and it and the release's notes offer a copy to
+anyone who asks for three years, which takes keeping one ([linux](linux/README.md#source)).
 
 `./ports.py release` makes a release's files:
 
