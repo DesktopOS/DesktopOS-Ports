@@ -499,6 +499,10 @@ static void x11_ready(struct wl_listener *listener, void *data) {
 		xcb_intern_atom_reply(connection, xcb_intern_atom(connection, false, sizeof(name) - 1, name), NULL);
 	emulated_modes = reply ? reply->atom : XCB_ATOM_NONE;
 	free(reply);
+	// wlroots takes the seat away as X ends, and X then has no part in the clipboard once it starts again.
+	if (!xwayland->seat) {
+		wlr_xwayland_set_seat(xwayland, bridge.seat);
+	}
 }
 
 // A program set a resolution, or the screen's own again, after it covered the display.
