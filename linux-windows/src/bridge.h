@@ -213,6 +213,9 @@ void x11_start(int display, int abstract, int named);
 // The one pixel, as ARGB8888, of the cursor X has where no program gave one, which stands for the host's arrow.
 #define X11_ARROW 0x01000001u
 
+// How long a program whose window has just got the focus has to have it, which X gives it by another way than its keys.
+#define SETTLE_MILLISECONDS 100
+
 // input.c: the keyboard and the pointer.
 void input_start(void);
 void input_handle(const struct desktop_bridge_input *input);

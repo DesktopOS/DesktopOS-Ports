@@ -51,6 +51,12 @@ static struct wl_event_source *refreshing;
 #define UNFOCUSED_MILLISECONDS 30
 static struct wl_event_source *unfocused;
 
+// Keys that came together with the focus, as those of a paste do that a person chose from the host's clipboard history.
+// They wait until the program has the focus, which X gives one later than Wayland.
+static struct desktop_bridge_input early[16];
+static size_t early_count;
+static struct wl_event_source *early_over;
+
 // The constraint a program was told is in force.
 static struct wlr_pointer_constraint_v1 *constraint;
 
@@ -157,7 +163,25 @@ static void refresh_focused(void *data) {
 	refresh();
 }
 
+static void release_keys(void) {
+	early_count = 0;
+	while (keyboard.num_keycodes) {
+		struct wlr_keyboard_key_event event = {
+			.time_msec = now_milliseconds(),
+			.keycode = keyboard.keycodes[0],
+			.update_state = true,
+			.state = WL_KEYBOARD_KEY_STATE_RELEASED,
+		};
+		wlr_keyboard_notify_key(&keyboard, &event);
+	}
+}
+
 static int refresh_unfocused(void *data) {
+	// A key that is down is let go of in the host's window that has the focus now. Left down, it would repeat in the
+	// next window here to have it, as Enter does that ended a shell and closed its terminal.
+	if (!focused) {
+		release_keys();
+	}
 	refresh();
 	return 0;
 }
@@ -172,15 +196,7 @@ void input_refresh(void) {
 }
 
 static void release_all(void) {
-	while (keyboard.num_keycodes) {
-		struct wlr_keyboard_key_event event = {
-			.time_msec = now_milliseconds(),
-			.keycode = keyboard.keycodes[0],
-			.update_state = true,
-			.state = WL_KEYBOARD_KEY_STATE_RELEASED,
-		};
-		wlr_keyboard_notify_key(&keyboard, &event);
-	}
+	release_keys();
 	struct wlr_seat_pointer_state *pointer = &bridge.seat->pointer_state;
 	while (pointer->button_count) {
 		size_t count = pointer->button_count;
@@ -305,7 +321,7 @@ static void set_caps_lock(bool on) {
 	}
 }
 
-static void key(const struct desktop_bridge_input *input) {
+static void press(const struct desktop_bridge_input *input) {
 	set_caps_lock(input->flags & DESKTOP_BRIDGE_CAPS_LOCK);
 	bool down = false;
 	for (size_t i = 0; i < keyboard.num_keycodes; ++i) {
@@ -322,6 +338,26 @@ static void key(const struct desktop_bridge_input *input) {
 		.state = input->on ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED,
 	};
 	wlr_keyboard_notify_key(&keyboard, &event);
+}
+
+static void key(const struct desktop_bridge_input *input) {
+	if (!refreshing && !early_count) {
+		press(input);
+	} else if (early_count < sizeof(early) / sizeof(early[0])) {
+		if (!early_count) {
+			wl_event_source_timer_update(early_over, SETTLE_MILLISECONDS);
+		}
+		early[early_count++] = *input;
+	}
+}
+
+static int press_early(void *data) {
+	size_t count = early_count;
+	early_count = 0;
+	for (size_t i = 0; focused && i < count; ++i) {
+		press(&early[i]);
+	}
+	return 0;
 }
 
 static void pointer_captured(struct window *window, bool on) {
@@ -651,6 +687,7 @@ void input_start(void) {
 	unfocused = wl_event_loop_add_timer(bridge.loop, refresh_unfocused, NULL);
 	cursor_shown = wl_event_loop_add_timer(bridge.loop, cursor_was_shown, NULL);
 	still = wl_event_loop_add_timer(bridge.loop, has_been_still, NULL);
+	early_over = wl_event_loop_add_timer(bridge.loop, press_early, NULL);
 	bridge.seat = wlr_seat_create(bridge.display, "seat0");
 	wlr_seat_set_capabilities(bridge.seat, WL_SEAT_CAPABILITY_KEYBOARD | WL_SEAT_CAPABILITY_POINTER);
 
