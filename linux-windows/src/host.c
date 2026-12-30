@@ -62,6 +62,7 @@ static void host_lost(void) {
 		if (host.serving) {
 			windows_lost();
 			transfer_reset();
+			insert_reset();
 			input_reset();
 			portal_lost();
 		}

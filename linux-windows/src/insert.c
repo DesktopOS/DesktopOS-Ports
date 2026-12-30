@@ -1,11 +1,13 @@
-// Text the host puts into the focused window without a key, such as an emoji a person chose. A program that takes text
-// from an input method, by text-input-v3, is given it as one gives it. Any other pastes it: it is copied and selected
-// for as long as the program takes to read it (transfer_lend), and the host's clipboard knows nothing of it.
+// Text the host puts into the focused window without a key, such as an emoji a person chose, and where the caret it goes
+// to is. A program that takes text from an input method, by text-input-v3, says where its caret is and is given the text
+// as one gives it. Any other pastes it: it is copied and selected for as long as the program takes to read it
+// (transfer_lend), and the host's clipboard knows nothing of it.
 #include "bridge.h"
 
 #include <stdlib.h>
 #include <string.h>
 #include <wlr/types/wlr_text_input_v3.h>
+#include <wlr/types/wlr_xdg_shell.h>
 
 // A program's text input, which is enabled while a field that takes text has the focus.
 struct field {
@@ -42,9 +44,39 @@ static void field_give(struct field *field) {
 	}
 }
 
+// What the host was last told of the caret.
+static struct desktop_bridge_caret told;
+
+// Tells the host where the caret is in the window with the keyboard, as its field says, or that it has none.
+static void caret_changed(void) {
+	struct wlr_surface *focused = bridge.seat->keyboard_state.focused_surface;
+	struct window *window = focused ? window_of(focused) : NULL;
+	if (!window || !window->id) {
+		return;
+	}
+	struct desktop_bridge_caret caret = {.window = window->id};
+	struct field *field;
+	wl_list_for_each(field, &fields, link) {
+		const struct wlr_box *box = &field->input->current.cursor_rectangle;
+		if (field->ready && field->input->focused_surface == focused && box->width >= 0 && box->height > 0) {
+			// It is on the surface, whose window's content may start within it, inside a shadow.
+			const struct wlr_xdg_surface *xdg = wlr_xdg_surface_try_from_wlr_surface(focused);
+			caret.x = box->x - (xdg ? xdg->geometry.x : 0);
+			caret.y = box->y - (xdg ? xdg->geometry.y : 0);
+			caret.width = box->width ? box->width : 1;
+			caret.height = box->height;
+		}
+	}
+	if (memcmp(&caret, &told, sizeof(caret)) != 0) {
+		told = caret;
+		host_send(DESKTOP_BRIDGE_CARET, &caret, sizeof(caret), NULL, 0);
+	}
+}
+
 static void field_changed(struct field *field) {
 	field->ready = field->input->focused_surface && field->input->current_enabled;
 	field_give(field);
+	caret_changed();
 }
 
 static void field_enable(struct wl_listener *listener, void *data) {
@@ -134,10 +166,15 @@ void insert_handle(uint32_t id, const char *text, size_t length) {
 			memchr(text, 0, length)) {
 		return;
 	}
+	// What comes while the last is still on its way goes in with it.
+	size_t before = pending.window == window ? pending.length : 0;
+	if (before + length > DESKTOP_BRIDGE_MOST_INSERTION) {
+		return;
+	}
 	pending.window = window;
-	pending.length = length;
-	memcpy(pending.text, text, length);
-	pending.text[length] = 0;
+	pending.length = before + length;
+	memcpy(pending.text + before, text, length);
+	pending.text[pending.length] = 0;
 	input_settle();
 
 	bool takes = false;
@@ -148,7 +185,7 @@ void insert_handle(uint32_t id, const char *text, size_t length) {
 	}
 	if (pending.window) {
 		// X hears of the copy by another way than of the key that pastes it, so it is copied well before.
-		pending.lent = !takes && transfer_lend(text, length);
+		pending.lent = !takes && transfer_lend(pending.text, pending.length);
 		wl_event_source_timer_update(pending.settled, SETTLE_MILLISECONDS);
 	}
 }
@@ -157,6 +194,10 @@ void insert_window_gone(struct window *window) {
 	if (pending.window == window) {
 		pending_end();
 	}
+}
+
+void insert_reset(void) {
+	memset(&told, 0, sizeof(told));
 }
 
 void insert_start(void) {

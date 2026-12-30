@@ -246,8 +246,10 @@ void transfer_window_gone(struct window *window);
 // before. The host is not told. False where it cannot.
 bool transfer_lend(const char *text, size_t length);
 
-// insert.c: text the host has the focused window take, without a key.
+// insert.c: text the host has the focused window take, without a key, and where its caret is.
 void insert_start(void);
+// Another worker knows nothing of the caret.
+void insert_reset(void);
 void insert_handle(uint32_t window, const char *text, size_t length);
 void insert_window_gone(struct window *window);
 

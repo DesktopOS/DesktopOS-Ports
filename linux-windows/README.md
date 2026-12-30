@@ -66,7 +66,7 @@ GLX to draw with OpenGL, which each then does with its own library.
 | [window.c](src/window.c), [output.c](src/output.c) | A host window, and what it shows |
 | [xdg.c](src/xdg.c), [x11.c](src/x11.c) | The programs' windows: Wayland's and X11's |
 | [input.c](src/input.c) | The keyboard, the pointer, cursors and captures |
-| [insert.c](src/insert.c) | [Text no key typed](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#input), such as an emoji |
+| [insert.c](src/insert.c) | [Text no key typed](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#input), such as an emoji, and where the caret is |
 | [transfer.c](src/transfer.c) | The clipboard and drags |
 | [bus.c](src/bus.c) | The connection to the message bus |
 | [portal.c](src/portal.c) | What programs ask of a desktop on it: its dialogs, links, colors and fonts |
@@ -91,7 +91,8 @@ set, it logs all wlroots says.
   programs notify.
 - Tray icons in X11's system tray, and the pictures of those that only name one.
 - Pictures and sounds of notifications.
-- Input methods of Linux's, and accessibility. Programs are offered text-input-v3 only for the text the host inserts.
+- Input methods of Linux's, and accessibility. Programs are offered text-input-v3 only for the text the host inserts and
+  where it goes.
 - X11 programs are not told of the display's scale, and are enlarged unless they
   [cover the display](https://github.com/desktopos/DesktopOS/blob/master/services/vms/bridge.md#x11-programs-that-cover-the-display).
 - Programs that need a Wayland protocol beyond xdg-shell and what wlroots's small compositors have,
