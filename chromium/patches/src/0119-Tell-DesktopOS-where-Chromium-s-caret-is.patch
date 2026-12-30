@@ -1,0 +1,394 @@
+Subject: Tell DesktopOS where Chromium's caret is
+
+DesktopOS opens what types into a window, such as its emoji picker, beside
+the caret, which a window has to say the place of.
+
+The input method tells the window whenever what has the focus says that its
+caret moved, or that it takes text or no longer does, and the window passes
+it on in its own units where it changed. A window that loses the focus
+keeps the caret it had, where typing goes once it has it back.
+
+The picker stays open while a person picks several, so text that comes
+before the last went in is added to it rather than replacing it.
+---
+ third_party/angle                             |  2 +-
+ third_party/boringssl/src                     |  2 +-
+ third_party/dawn                              |  2 +-
+ third_party/ffmpeg                            |  2 +-
+ third_party/libaom/source/libaom              |  2 +-
+ third_party/libjpeg_turbo                     |  2 +-
+ third_party/libvpx/source/libvpx              |  2 +-
+ third_party/openh264/src                      |  2 +-
+ third_party/pdfium                            |  2 +-
+ third_party/perfetto                          |  2 +-
+ third_party/webrtc                            |  2 +-
+ .../desktopos/desktopos_connection.cc         | 13 ++++++
+ .../platform/desktopos/desktopos_connection.h |  2 +
+ .../desktopos/desktopos_input_method.cc       | 42 +++++++++++++++++--
+ .../desktopos/desktopos_input_method.h        | 20 +++++++--
+ .../platform/desktopos/desktopos_window.cc    | 23 ++++++++++
+ .../platform/desktopos/desktopos_window.h     |  9 ++++
+ .../desktopos/ozone_platform_desktopos.cc     |  3 +-
+ v8                                            |  2 +-
+ 19 files changed, 117 insertions(+), 19 deletions(-)
+
+diff --git a/third_party/angle b/third_party/angle
+index 2a31550295..dd175720c9 160000
+--- a/third_party/angle
++++ b/third_party/angle
+@@ -1 +1 @@
+-Subproject commit 2a315502958c6e7ec3027e57f3d9b395ffa37f2a
++Subproject commit dd175720c9b01ac67a59de4aa1fe8b41847e88da
+diff --git a/third_party/boringssl/src b/third_party/boringssl/src
+index 2ea3200c3a..0ade2bd125 160000
+--- a/third_party/boringssl/src
++++ b/third_party/boringssl/src
+@@ -1 +1 @@
+-Subproject commit 2ea3200c3a3ec176613ab7a0b9a4ffc6db846120
++Subproject commit 0ade2bd12581526d5dc6b9f10a39b877ca6f6c15
+diff --git a/third_party/dawn b/third_party/dawn
+index 6987b361e9..576ef442a6 160000
+--- a/third_party/dawn
++++ b/third_party/dawn
+@@ -1 +1 @@
+-Subproject commit 6987b361e971a3bb1af25b2c6580192ad5944204
++Subproject commit 576ef442a67db99126043f75e607434535457128
+diff --git a/third_party/ffmpeg b/third_party/ffmpeg
+index 9db86ce5b5..3452382eee 160000
+--- a/third_party/ffmpeg
++++ b/third_party/ffmpeg
+@@ -1 +1 @@
+-Subproject commit 9db86ce5b5b454dfc96c435f9f0723012980c37f
++Subproject commit 3452382eee3a3afabed140db2f18ee482e961efa
+diff --git a/third_party/libaom/source/libaom b/third_party/libaom/source/libaom
+index 016144ea8b..bedf73d9fc 160000
+--- a/third_party/libaom/source/libaom
++++ b/third_party/libaom/source/libaom
+@@ -1 +1 @@
+-Subproject commit 016144ea8b8b84b9cfa1c3fba56227b2d3471229
++Subproject commit bedf73d9fc3da49b9c22301e69d20b24cf25386f
+diff --git a/third_party/libjpeg_turbo b/third_party/libjpeg_turbo
+index 640f254ad0..937be15163 160000
+--- a/third_party/libjpeg_turbo
++++ b/third_party/libjpeg_turbo
+@@ -1 +1 @@
+-Subproject commit 640f254ad0fa03f6b1f29f89b7dd9366f2f6e533
++Subproject commit 937be1516375ab819994d7384f4ec70aaa88cae8
+diff --git a/third_party/libvpx/source/libvpx b/third_party/libvpx/source/libvpx
+index 2eb729d981..12aa62c973 160000
+--- a/third_party/libvpx/source/libvpx
++++ b/third_party/libvpx/source/libvpx
+@@ -1 +1 @@
+-Subproject commit 2eb729d98183338521ff0d5d63227f4f6bd6d97b
++Subproject commit 12aa62c973a1a7a18b4daa825e149bfffbf9a5d2
+diff --git a/third_party/openh264/src b/third_party/openh264/src
+index 9547f96ea5..5aa617caf9 160000
+--- a/third_party/openh264/src
++++ b/third_party/openh264/src
+@@ -1 +1 @@
+-Subproject commit 9547f96ea5c47f4d465d97b07264b997ecc4b4b6
++Subproject commit 5aa617caf90a16e19c98b1a0e5e65f5ae641243b
+diff --git a/third_party/pdfium b/third_party/pdfium
+index 8b21800ddb..efee162136 160000
+--- a/third_party/pdfium
++++ b/third_party/pdfium
+@@ -1 +1 @@
+-Subproject commit 8b21800ddb53d8fb88c604bf3c3299be408b8c3f
++Subproject commit efee162136e2f11899c8eb3460af01fe27b533e5
+diff --git a/third_party/perfetto b/third_party/perfetto
+index 403906f4ad..d569a035a5 160000
+--- a/third_party/perfetto
++++ b/third_party/perfetto
+@@ -1 +1 @@
+-Subproject commit 403906f4adfbf287a02e5546f8430dcc9d56b649
++Subproject commit d569a035a58b4bd5c14f4723b9e9083159f4c452
+diff --git a/third_party/webrtc b/third_party/webrtc
+index 19576e3787..7debfc219a 160000
+--- a/third_party/webrtc
++++ b/third_party/webrtc
+@@ -1 +1 @@
+-Subproject commit 19576e37870bfe5a0a910a32f98ff411f722f43a
++Subproject commit 7debfc219aac67e2fa96dcd9f83a7cc48c17a677
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.cc b/ui/ozone/platform/desktopos/desktopos_connection.cc
+index 2caa168605..9d5bd9f0c1 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.cc
++++ b/ui/ozone/platform/desktopos/desktopos_connection.cc
+@@ -374,6 +374,19 @@ void DesktopOSWindowConnection::SetCursor(std::string name) {
+       }(this, std::move(name)));
+ }
+ 
++void DesktopOSWindowConnection::SetCaret(desktop::window::Rectangle caret) {
++  if (stopping_ || !open_) {
++    return;
++  }
++  ++running_;
++  DesktopOSConnection::Get().executor().spawn(
++      [](DesktopOSWindowConnection* self,
++         desktop::window::Rectangle caret) -> desktop::base::Task {
++        (void)co_await self->window_.setCaret(caret);
++        --self->running_;
++      }(this, caret));
++}
++
+ void DesktopOSWindowConnection::SetCursorImage(std::vector<uint32_t> pixels,
+                                                uint32_t width,
+                                                uint32_t height,
+diff --git a/ui/ozone/platform/desktopos/desktopos_connection.h b/ui/ozone/platform/desktopos/desktopos_connection.h
+index 6cab6d554d..822902aca0 100644
+--- a/ui/ozone/platform/desktopos/desktopos_connection.h
++++ b/ui/ozone/platform/desktopos/desktopos_connection.h
+@@ -171,6 +171,8 @@ class DesktopOSWindowConnection {
+   void Place(uint32_t placement);
+   // A cursor by name in the Cursors icon set; empty is the arrow.
+   void SetCursor(std::string name);
++  // Where the caret typing goes to is, in the window's logical units, or empty.
++  void SetCaret(desktop::window::Rectangle caret);
+   // A cursor picture: premultiplied 0xAARRGGBB pixels, rows packed.
+   void SetCursorImage(std::vector<uint32_t> pixels,
+                       uint32_t width,
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.cc b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+index 27d574d094..413b0bd93f 100644
+--- a/ui/ozone/platform/desktopos/desktopos_input_method.cc
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "ui/ozone/platform/desktopos/desktopos_input_method.h"
+ 
++#include <algorithm>
+ #include <cstdint>
+ #include <utility>
+ #include <vector>
+@@ -21,7 +22,9 @@
+ #include "ui/events/event_dispatcher.h"
+ #include "ui/events/keycodes/dom/dom_key.h"
+ #include "ui/events/keycodes/keyboard_code_conversion.h"
++#include "ui/gfx/geometry/rect.h"
+ #include "ui/gfx/range/range.h"
++#include "ui/ozone/platform/desktopos/desktopos_window.h"
+ 
+ namespace ui {
+ 
+@@ -39,8 +42,9 @@ constexpr base::TimeDelta kInsertionPatience = base::Seconds(1);
+ }  // namespace
+ 
+ DesktopOSInputMethod::DesktopOSInputMethod(
+-    ImeKeyEventDispatcher* ime_key_event_dispatcher)
+-    : InputMethodMinimal(ime_key_event_dispatcher) {}
++    ImeKeyEventDispatcher* ime_key_event_dispatcher,
++    gfx::AcceleratedWidget widget)
++    : InputMethodMinimal(ime_key_event_dispatcher), widget_(widget) {}
+ 
+ DesktopOSInputMethod::~DesktopOSInputMethod() = default;
+ 
+@@ -59,7 +63,7 @@ EventDispatchDetails DesktopOSInputMethod::DispatchKeyEvent(KeyEvent* event) {
+       return InputMethodMinimal::DispatchKeyEvent(event);
+     }
+     if (auto text = properties->find(kInsertion); text != properties->end()) {
+-      inserting_ = base::UTF8ToUTF16(base::as_string_view(text->second));
++      inserting_ += base::UTF8ToUTF16(base::as_string_view(text->second));
+       insertion_timer_.Start(FROM_HERE, kInsertionPatience, this,
+                              &DesktopOSInputMethod::ForgetInsertion);
+       event->StopPropagation();
+@@ -102,6 +106,14 @@ EventDispatchDetails DesktopOSInputMethod::DispatchKeyEvent(KeyEvent* event) {
+ void DesktopOSInputMethod::OnTextInputTypeChanged(TextInputClient* client) {
+   InputMethodMinimal::OnTextInputTypeChanged(client);
+   InsertSoon();
++  TellCaretSoon();
++}
++
++void DesktopOSInputMethod::OnCaretBoundsChanged(const TextInputClient* client) {
++  InputMethodMinimal::OnCaretBoundsChanged(client);
++  if (IsTextInputClientFocused(client)) {
++    TellCaretSoon();
++  }
+ }
+ 
+ void DesktopOSInputMethod::OnDidChangeFocusedClient(
+@@ -109,6 +121,7 @@ void DesktopOSInputMethod::OnDidChangeFocusedClient(
+     TextInputClient* focused) {
+   InputMethodMinimal::OnDidChangeFocusedClient(focused_before, focused);
+   InsertSoon();
++  TellCaretSoon();
+ }
+ 
+ void DesktopOSInputMethod::InsertSoon() {
+@@ -135,6 +148,29 @@ void DesktopOSInputMethod::ForgetInsertion() {
+   inserting_.clear();
+ }
+ 
++void DesktopOSInputMethod::TellCaretSoon() {
++  // Not at once, for the same reason, and once for all that changes it
++  // together.
++  if (!telling_caret_) {
++    telling_caret_ = true;
++    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++        FROM_HERE, base::BindOnce(&DesktopOSInputMethod::TellCaret,
++                                  weak_factory_.GetWeakPtr()));
++  }
++}
++
++void DesktopOSInputMethod::TellCaret() {
++  telling_caret_ = false;
++  gfx::Rect caret;
++  TextInputClient* client = GetTextInputClient();
++  if (client && !IsTextInputTypeNone()) {
++    caret = client->GetCaretBounds();
++    // Some have no width.
++    caret.set_width(std::max(caret.width(), 1));
++  }
++  DesktopOSWindow::TellCaret(widget_, caret);
++}
++
+ bool DesktopOSInputMethod::HasSelection() {
+   gfx::Range selected;
+   TextInputClient* client = GetTextInputClient();
+diff --git a/ui/ozone/platform/desktopos/desktopos_input_method.h b/ui/ozone/platform/desktopos/desktopos_input_method.h
+index a3e0a593f4..70c381676c 100644
+--- a/ui/ozone/platform/desktopos/desktopos_input_method.h
++++ b/ui/ozone/platform/desktopos/desktopos_input_method.h
+@@ -15,6 +15,7 @@
+ #include "ui/base/ime/input_method_minimal.h"
+ #include "ui/events/keycodes/dom/dom_code.h"
+ #include "ui/events/keycodes/keyboard_codes.h"
++#include "ui/gfx/native_ui_types.h"
+ 
+ namespace ui {
+ 
+@@ -33,11 +34,13 @@ namespace ui {
+ // what they are: Control+F finds and Alt+Left goes back.
+ //
+ // It also puts in text the OS gives a window without a key, such as an emoji a
+-// person chose (the OS checkout's services/windows.md, Inserted text).
++// person chose (the OS checkout's services/windows.md, Inserted text), and
++// tells the window where the caret that goes to is.
+ class DesktopOSInputMethod : public InputMethodMinimal {
+  public:
+-  explicit DesktopOSInputMethod(
+-      ImeKeyEventDispatcher* ime_key_event_dispatcher);
++  // For the window `widget` names.
++  DesktopOSInputMethod(ImeKeyEventDispatcher* ime_key_event_dispatcher,
++                       gfx::AcceleratedWidget widget);
+ 
+   DesktopOSInputMethod(const DesktopOSInputMethod&) = delete;
+   DesktopOSInputMethod& operator=(const DesktopOSInputMethod&) = delete;
+@@ -57,6 +60,7 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+   // InputMethodMinimal:
+   EventDispatchDetails DispatchKeyEvent(KeyEvent* event) override;
+   void OnTextInputTypeChanged(TextInputClient* client) override;
++  void OnCaretBoundsChanged(const TextInputClient* client) override;
+ 
+  protected:
+   // InputMethodBase:
+@@ -87,6 +91,13 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+   void InsertSoon();
+   void ForgetInsertion();
+ 
++  // Tells the window where the caret of what has the focus is, or that it has
++  // none, once what changed it is done.
++  void TellCaretSoon();
++  void TellCaret();
++
++  const gfx::AcceleratedWidget widget_;
++
+   // The keys held whose press became another, so that their repeats and
+   // release do too, whatever has the focus or is held with them by then.
+   base::flat_map<DomCode, Becomes> held_;
+@@ -97,6 +108,9 @@ class DesktopOSInputMethod : public InputMethodMinimal {
+   std::u16string inserting_;
+   base::OneShotTimer insertion_timer_;
+ 
++  // Whether TellCaret is on its way.
++  bool telling_caret_ = false;
++
+   base::WeakPtrFactory<DesktopOSInputMethod> weak_factory_{this};
+ };
+ 
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.cc b/ui/ozone/platform/desktopos/desktopos_window.cc
+index 26db217742..07ec4b2aa6 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.cc
++++ b/ui/ozone/platform/desktopos/desktopos_window.cc
+@@ -487,6 +487,28 @@ DesktopOSWindow* DesktopOSWindow::ForWidget(gfx::AcceleratedWidget widget) {
+   return found == Windows().end() ? nullptr : found->second;
+ }
+ 
++// static
++void DesktopOSWindow::TellCaret(gfx::AcceleratedWidget widget,
++                                const gfx::Rect& caret) {
++  DesktopOSWindow* window = ForWidget(widget);
++  if (!window || !window->open_ || (caret.IsEmpty() && !window->active_)) {
++    return;
++  }
++  gfx::Rect inside;
++  if (!caret.IsEmpty()) {
++    inside = caret - window->GetBoundsInDIP().OffsetFromOrigin();
++  }
++  if (inside == window->caret_) {
++    return;
++  }
++  window->caret_ = inside;
++  window->WithConnection([inside](DesktopOSWindowConnection& connection) {
++    connection.SetCaret({inside.x(), inside.y(),
++                         static_cast<uint32_t>(inside.width()),
++                         static_cast<uint32_t>(inside.height())});
++  });
++}
++
+ DesktopOSWindow::DesktopOSWindow(PlatformWindowDelegate* delegate,
+                                  const PlatformWindowInitProperties& properties)
+     : delegate_(delegate), widget_(NextWidget()) {
+@@ -576,6 +598,7 @@ void DesktopOSWindow::OpenConnection(uint32_t placement) {
+     HoldOwner();
+   }
+   open_ = true;
++  caret_ = gfx::Rect();
+   DesktopOSConnection::Get().Post(
+       [widget = widget_, serial = ++serial_, popup, translucent = translucent_,
+        title = title_, placement, entry = entry_, restore = restore_,
+diff --git a/ui/ozone/platform/desktopos/desktopos_window.h b/ui/ozone/platform/desktopos/desktopos_window.h
+index ef123516b8..6aca5d3488 100644
+--- a/ui/ozone/platform/desktopos/desktopos_window.h
++++ b/ui/ozone/platform/desktopos/desktopos_window.h
+@@ -73,6 +73,12 @@ class DesktopOSWindow : public PlatformWindow,
+   // to close at once.
+   static void SetSessionEnder(base::OnceClosure ender);
+ 
++  // Tells the compositor that `caret`, on Chromium's screen in DIPs, is where
++  // typing goes in the window `widget` names, or that nothing in it is typed in
++  // where that is empty. A window that lost the focus keeps the caret it had,
++  // where typing goes once it has it back.
++  static void TellCaret(gfx::AcceleratedWidget widget, const gfx::Rect& caret);
++
+   // From the window's connection, opened with `serial`. `origin` is where a
+   // popup went, in its owner's logical units.
+   void OnConfigured(uint32_t serial,
+@@ -325,6 +331,9 @@ class DesktopOSWindow : public PlatformWindow,
+   // Buttons whose press closed this window's popup, whose release is dropped
+   // with the press.
+   int swallowed_ = 0;
++  // Where the compositor was last told the caret is, in the window.
++  gfx::Rect caret_;
++
+   // Keys pressed and not yet released, by the compositor's key ordinal.
+   std::vector<uint16_t> pressed_;
+   gfx::PointF pointer_;
+diff --git a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+index ed73091121..c41a457124 100644
+--- a/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
++++ b/ui/ozone/platform/desktopos/ozone_platform_desktopos.cc
+@@ -100,7 +100,8 @@ class OzonePlatformDesktopOS : public OzonePlatform {
+   std::unique_ptr<InputMethod> CreateInputMethod(
+       ImeKeyEventDispatcher* ime_key_event_dispatcher,
+       gfx::AcceleratedWidget widget) override {
+-    return std::make_unique<DesktopOSInputMethod>(ime_key_event_dispatcher);
++    return std::make_unique<DesktopOSInputMethod>(ime_key_event_dispatcher,
++                                                  widget);
+   }
+ 
+   bool InitializeUI(const InitParams& params) override {
+diff --git a/v8 b/v8
+index 4d0da82b92..3cc485d68b 160000
+--- a/v8
++++ b/v8
+@@ -1 +1 @@
+-Subproject commit 4d0da82b9233131707db95a3a965a30e653f2688
++Subproject commit 3cc485d68b84651851b85c217f44efcbb6b6ba34

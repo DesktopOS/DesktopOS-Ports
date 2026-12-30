@@ -451,7 +451,8 @@ Linux where it is a Unix:
   Control+F finds and Alt+Left goes back, as on Linux. [Text no key
   typed](https://github.com/desktopos/DesktopOS/blob/master/services/windows.md#inserted-text), such
   as an emoji a person picked, goes into the field with the focus as an input method's would, and
-  nowhere where none has it (`0118`). Pointer buttons, motion
+  nowhere where none has it (`0118`). The input method tells the window where the caret of what has
+  the focus is, for the emoji picker to open beside (`0119`). Pointer buttons, motion
   and wheel steps become Chromium's events. Chromium counts double and triple clicks as on Linux,
   from presses within 500 ms and two pixels of the last. A mouse's side buttons are its back and
   forward buttons, which go back and forward as they come up. A wheel's detent is one of Chromium's
