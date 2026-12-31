@@ -5,18 +5,14 @@ bundle: Blink, V8, Viz and the rest of the content layer, with tabs, the omnibox
 bookmarks, downloads, profiles and settings over them, in windows of the OS's compositor, with a
 renderer and helper processes of their own.
 
-It also holds the one gclient checkout and the one set of patches, from which these ports build
-what a person does not launch (`CHECKOUT` in their recipes):
+It also holds the gclient checkout and the patches from which
+[base_unittests](../base_unittests/README.md) builds Chromium's `base_unittests` and
+`mojo_unittests` (`CHECKOUT` in its recipe).
 
-- [base_unittests](../base_unittests/README.md), Chromium's `base_unittests` and `mojo_unittests`;
-- [v8](../v8/README.md), V8's `d8` shell;
-- [angle](../angle/README.md) and [dawn](../dawn/README.md), the end-to-end tests of ANGLE and
-  Dawn, Chromium's OpenGL ES and WebGPU, over the OS's Vulkan drivers.
-
-Each builds for aarch64 and x86_64. On both, the browser opens a window and loads pages from the
+Both build for aarch64 and x86_64. On each, the browser opens a window and loads pages from the
 internet, with each child process [confined](#how-it-is-ported) to what its type uses. It draws on
-the GPU only where the OS offers window surfaces, on the laptop's AMD GPU, and lacks much of the
-desktop integration a browser expects;
+the GPU only where the OS offers window surfaces, on the laptops' AMD and Intel GPUs, and lacks much
+of the desktop integration a browser expects;
 [next steps](#next-steps) is the plan for those. Its optional features are off, but for the
 patented codecs and the PDF viewer and printing to PDF.
 
@@ -137,10 +133,8 @@ headers run (`hooks` in [port.py](port.py)). The checkout is about 23 GB.
 The patches in [patches/src](patches/src) add a `desktopos` target to Chromium's `build/`
 (`is_desktopos`, `BUILDFLAG(IS_DESKTOPOS)`) that is otherwise POSIX (`is_posix`), give base and the
 layers above it DesktopOS files where POSIX's assume Linux, and add a native Ozone platform for the
-window system, `ui/ozone/platform/desktopos`. V8's are in [patches/src/v8](patches/src/v8), and the
-other repositories' under [patches/src/third_party](patches/src/third_party). The `desktopos`
-toolchain and the host tools' compilers are described with the
-[v8](../v8/README.md#how-it-is-ported) port.
+window system, `ui/ozone/platform/desktopos`. [V8's](#v8) are in [patches/src/v8](patches/src/v8),
+and the other repositories' under [patches/src/third_party](patches/src/third_party).
 
 These choices shape the whole checkout:
 
@@ -184,7 +178,7 @@ a Unix and its C library gives Chromium what it expects:
 | Mojo transport | The POSIX channel over `AF_UNIX` socket pairs | POSIX |
 | Shared memory | Pagesets, in POSIX's pair of descriptors | Fuchsia's VMOs |
 | Message pump | epoll, woken through `eventfd` | Linux |
-| V8's platform | `platform-desktopos.cc`, over reservations ([v8](../v8/README.md#how-it-is-ported)) | Fuchsia's `platform-fuchsia.cc` |
+| V8's platform | `platform-desktopos.cc`, over reservations ([V8](#v8)) | Fuchsia's `platform-fuchsia.cc` |
 | V8's sampler | Suspends the thread and reads its registers | Fuchsia |
 | PartitionAlloc | POSIX pages, in V8's sandbox through lent reservations | POSIX |
 | Windows | A native Ozone platform, under desktop Aura ([how it is ported](#how-it-is-ported)) | Fuchsia's use of desktop Aura |
@@ -194,6 +188,26 @@ a Unix and its C library gives Chromium what it expects:
 
 Fuchsia's window and service integration (Flatland, FIDL, its component framework) does not
 carry over; Ozone, the compositor and Cap'n Proto services replace them.
+
+### The toolchain
+
+`//build/toolchain/desktopos` (`0001`) compiles and links with the SDK's clang, for its triple and,
+on x86_64, `-march=x86-64-v3`, against the SDK as sysroot. Host tools keep the checkout's clang: GN
+declares every toolchain in the default toolchain's context, so `clang_base_path` stays Chromium's,
+and `current_clang_base_path` names the SDK's toolchain where a config needs the compiler of the OS
+being built.
+
+- **C and C++.** `build/config/desktopos:compiler` defines `_GNU_SOURCE`, which clang predefines for
+  C++ on Linux and mlibc needs for its extensions, and asks for an 8 MB main-thread stack with
+  `-z stack-size`, as Fuchsia's config does. Programs use the SDK's libc++ with Chromium's extensive
+  hardening, and its compiler-rt, and are compiled without Chromium's clang plugins. The SDK's clang
+  is a release older than Chromium's, so `-Wno-stringop-overread`, which it does not know, is left
+  out.
+- **Rust** comes from the SDK through `rust_sysroot_absolute` ([Rust](#rust)). The DesktopOS triples
+  are among those Chromium knows. The SDK has no `profiler_builtins` and no `rustfmt`, so bindgen's
+  output is left as it is, and Rust is not checked against the release Chromium pins. Functions in
+  the allocator shim are not merged, since Mach-O would otherwise make its empty weak functions
+  local in a Mac's host tools.
 
 ### base and Mojo
 
@@ -245,6 +259,59 @@ expect:
 `getppid` and the kernel's parent ID name the Loader, which builds every process, so
 `GetParentProcessId` reports the caller as a child's parent when it holds the child's process
 handle.
+
+### V8
+
+V8 follows its Fuchsia port on memory and sampling, and is otherwise a POSIX platform
+(`V8_OS_DESKTOPOS` in `v8config.h`, `src/base/platform/platform-desktopos.cc`):
+
+- **Memory** is placed in reservations with `vmarReserve`, `vmarAlloc`, `vmarProtect`,
+  `vmarDecommit` and `vmarFree`, and shared memory is a pageset mapped with `vmarMap`. DesktopOS's
+  reservations are not nested, so `OS::Allocate` uses one 1 TB reservation of its own where Fuchsia
+  uses the root VMAR, and a sub-reservation is a range of its parent's. Every reservation is
+  recorded, so the `OS::` calls, which are given only an address, find it. One that is never to be
+  executable, such as the sandbox's, keeps a handle without `kExecute`, so the kernel refuses
+  executable memory in it. Each is also lent to the C library with V8's rights, so that
+  PartitionAlloc can commit the ArrayBuffer pool Chromium places in the sandbox (V8's `0003`).
+- **The sampler** suspends the profiled thread and reads its registers instead of signaling it.
+- **Stack traces** are left to the OS's crash reporter, as Fuchsia's are to its crash logger.
+- **WebAssembly's trap handler** is V8's POSIX one, as on Linux, since the C library delivers faults
+  to `sigaction` handlers with Linux's `siginfo_t` and `ucontext_t` and resumes the context they
+  leave. V8 enables it on aarch64 only for Linux, Windows and macOS, so there WebAssembly checks its
+  bounds in code.
+- **Metagen's instance types** are off, since Metagen parses headers with a libclang that does not
+  know the target, and Torque's are used instead. They are off in the host toolchains too, so
+  `mksnapshot` agrees with the target.
+- **Host tools**, `mksnapshot` above all, are told that the target is DesktopOS (V8's `0004`), so a
+  snapshot does not assume the processor features of the build machine's own system.
+
+### ANGLE and Dawn
+
+ANGLE, Chromium's OpenGL ES, and Dawn, its WebGPU, each draw with their Vulkan backend over the
+system's Vulkan loader and driver. DesktopOS is a POSIX platform of its own to both
+(`ANGLE_PLATFORM_DESKTOPOS`, `DAWN_PLATFORM_IS(DESKTOPOS)`), where a program's path is its
+`AT_EXECFN`. SwiftShader, which does not build for DesktopOS, is off in both. How the browser uses
+them is under [the GPU and WebGPU](#the-browser).
+
+- **ANGLE** has Linux's system utilities, and takes its system information from Vulkan, as on
+  Fuchsia. The OS's `dladdr` names an object by its soname and not its path, so where it gives no
+  path a module's directory is the program's. The Vulkan validation layers, which do not build for
+  DesktopOS, are off, as are the GL and WebGPU backends. ANGLE's `0001` also has its end-to-end
+  tests build and run for DesktopOS (`//third_party/angle/src/tests:angle_end2end_tests`).
+- **ANGLE's display** is DesktopOS's own by default. A native window is a channel to a DesktopOS
+  window, presented through `VK_DESKTOP_window_surface`
+  ([windows](https://github.com/desktopos/DesktopOS/blob/master/ports/mesa/README.md#windows)) where
+  the loader offers it. Its BGRA, BGRX and BGR10_A2 configs draw into windows: a surface with eight
+  bits of alpha is presented premultiplied, for the compositor to blend over what is beneath it, and
+  the others are opaque. The Linux Vulkan displays that need no window system are there too:
+  headless (`angle_vulkan_display_mode`), offscreen, and dma-buf import.
+- **Dawn** opens `libvulkan.so` by name alone, which the Loader resolves in the bundle's `Libraries`
+  and then the system's. The module's and the executable's directories are not searched, since the
+  Loader logs every path it cannot open. RenderDoc's in-process capture is off.
+- **Dawn's shared images** are Linux's and ChromeOS's (Dawn's `0002`): its dma-buf and opaque-fd
+  memory services and its fd semaphore service are built, so it imports dma-bufs
+  (`SharedTextureMemoryDmaBuf`) and takes and gives sync files (`SharedFenceSyncFD`) where the
+  driver does. A sync file is the only semaphore handle type, as on ChromeOS.
 
 ### The browser
 
@@ -914,10 +981,10 @@ its own, apart from these:
   since gnrt asks rustc about every target Chromium knows and the SDK's has LLVM's AArch64 and x86
   backends only.
 
-Every Rust port of this checkout builds this way, V8's `d8` among them, though only Chromium's
-code calls Crubit. Updating Chromium means updating Crubit with it (the revision in
-`tools/rust/update_rust.py`, in [port.py](port.py)), and Chromium may use Rust features newer
-than the SDK's release has.
+[base_unittests](../base_unittests/README.md) builds its Rust this way too, though only the
+browser's code calls Crubit. Updating Chromium means updating Crubit with it (the revision in
+`tools/rust/update_rust.py`, in [port.py](port.py)), and Chromium may use Rust features newer than
+the SDK's release has.
 
 ## Limitations
 
@@ -930,6 +997,19 @@ than the SDK's release has.
 - **The GPU.** Tooltips are composited in software ([drawing](#how-it-is-ported)). The GPU needs a
   Vulkan device on which ANGLE offers OpenGL ES 3.0: none under QEMU's own virtio-gpu, and under UTM
   none with the MoltenVK driver it uses ([GPU](#how-it-is-ported)). WebGL runs on the laptop's RADV.
+- **WebGL and WebGPU under UTM**, over Venus and MoltenVK on an Apple GPU, have faults of their own.
+  - *Wrong pixels or values.* In WebGL, instanced draws of triangle fans. In WebGPU, copies of depth
+    and depth-stencil textures, immediate data, resource tables, and some sampling, multisampling
+    and depth.
+  - *Failures.* ANGLE cannot initialize an image's memory for multisampled rendering to a texture
+    (`VK_ERROR_FEATURE_NOT_PRESENT`). Some of Dawn's texture copies and resource tables take too
+    long or never finish.
+  - *Crashes.* MoltenVK fails to build some shaders, among them GLSL that writes `gl_FragData` and
+    WGSL with clip distances. The host then ends the process's Venus context and Venus aborts the
+    process ([a crashed render
+    worker](https://github.com/desktopos/DesktopOS/blob/master/tools/utm/README.md#a-crashed-render-worker)).
+    Workgroup atomic arrays, timestamp queries and some compute memory layouts in WebGPU abort it
+    too, which is assumed to be the same fault.
 - **WebGPU.** Where images are shared, as on RADV, they are linear rather than in the GPU's tiled
   layouts. Under Venus every image WebGPU shares with the rest of
   Chromium is copied through memory ([WebGPU](#how-it-is-ported)): each frame of a WebGPU canvas is
@@ -1030,9 +1110,9 @@ These come before the rest:
   What differs is that the browser makes the store's files for the storage service and passes their
   descriptors to it; whether the names are lost in the browser's writes or in the file system is
   the question.
-- **A kernel panic on aarch64.** Running V8's mjsunit on aarch64, the kernel has stopped with a page
-  fault on an unmapped page of its own pool while `d8`s that had aborted were ending. It has not
-  recurred on a production kernel that prints the faulting instruction.
+- **A kernel panic on aarch64.** Running V8's own tests, mjsunit, on aarch64, the kernel has stopped
+  with a page fault on an unmapped page of its own pool while V8 shells that had aborted were
+  ending. It has not recurred on a production kernel that prints the faulting instruction.
 - **Directories between processes.** No directory's descriptor can pass between processes, so the
   sandboxed storage service syncs no directory ([how it is ported](#how-it-is-ported)), and a
   service that is given a directory would have to be given it by path.
@@ -1061,7 +1141,8 @@ Viz draws in the GPU process, into the windows the browser process opens and giv
 to, on the GPU through ANGLE's Vulkan backend where it can and in software elsewhere
 ([how it is ported](#how-it-is-ported)). Chromium's GPU process needs OpenGL ES 3.0,
 which ANGLE offers on the laptop's RADV, where WebGL 1 and 2 draw, but not on Venus over UTM's
-MoltenVK, which lacks `VK_EXT_provoking_vertex` ([ANGLE](../angle/README.md#known-problems)).
+MoltenVK: ANGLE offers it only with `VK_EXT_provoking_vertex`'s `provokingVertexLast`, and MoltenVK
+does not have the extension for the M4.
 Then:
 
 - a Vulkan driver under UTM that ANGLE offers ES 3 on, for trying the GPU without the laptop:
@@ -1094,7 +1175,13 @@ Chromium's stable releases carry its security fixes, so the port has to follow t
 new release means a new `revision` and Crubit revision in [port.py](port.py), the patches brought
 onto it, the standard library's rules regenerated with [std_rules.py](std_rules.py), and both
 architectures built again. A patch that no longer applies is fixed in the checkout with
-`./ports.py edit chromium` and written back with `./ports.py save chromium`. The SDK's Rust may be older than a new release needs.
+`./ports.py edit chromium` and written back with `./ports.py save chromium`. The SDK's Rust may be
+older than a new release needs.
+
+Run [base_unittests](../base_unittests/README.md), both of its programs, after moving to a new
+release, and after a change to how the OS's C library passes descriptors between processes or
+launches them. The browser depends on the limits they test but rarely reaches them, and shows only a
+hang when it does.
 
 Builds set the pace. A release update rebuilds `chrome` for aarch64 in about three hours on the
 16 GB Mac mini. How long a full build takes, and what an SDK export rebuilds, should be measured on

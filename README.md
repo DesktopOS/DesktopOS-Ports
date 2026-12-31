@@ -11,11 +11,9 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 
 | Port | Bundle | Upstream |
 |---|---|---|
-| [angle](angle/README.md) | `angle_end2end_tests` | [ANGLE](https://chromium.googlesource.com/angle/angle), from chromium's checkout |
 | [base_unittests](base_unittests/README.md) | `base_unittests` | [Chromium](https://chromium.googlesource.com/chromium/src.git), from chromium's checkout |
 | [chromium](chromium/README.md) | `Chromium` | [Chromium](https://chromium.googlesource.com/chromium/src.git), a [gclient checkout](#gclient-ports) |
 | [claude](claude/README.md) | `Claude` | None, [Claude Code](https://code.claude.com/docs) as a [Linux tool](#linux-tools) |
-| [dawn](dawn/README.md) | `dawn_end2end_tests` | [Dawn](https://dawn.googlesource.com/dawn), from chromium's checkout |
 | [docker](docker/README.md) | `docker` | [Docker CLI](external/docker-cli) |
 | [doom](doom/README.md) | `Doom` | [DoomGeneric](external/doomgeneric) |
 | [eza](eza/README.md) | `eza` | [eza](external/eza) |
@@ -33,7 +31,6 @@ build it will run on, and when an OS change breaks a port, the port is fixed her
 | [quake3e](quake3e/README.md) | `Quake3` | [Quake3e](external/quake3e) |
 | [swtpm](swtpm/README.md) | `swtpm` | [swtpm](external/swtpm) |
 | [tailscale](tailscale/README.md) | `tailscale` | [Tailscale](external/tailscale) |
-| [v8](v8/README.md) | `d8` | [V8](https://chromium.googlesource.com/v8/v8.git), from chromium's checkout |
 | [vnc](vnc/README.md) | `VNC` | [LibVNCServer](external/libvncserver) |
 
 ## Layout
@@ -401,11 +398,10 @@ the `go.sum` upstream ships, and offline:
 
 ## gclient ports
 
-Chromium and V8 are checked out with gclient, which fetches a solution and the repositories its
-`DEPS` pins, and are built with GN. A port of either names a gclient solution in place of a
-submodule. [chromium](chromium/port.py) has the one checkout and builds the browser, and
-[base_unittests](base_unittests/port.py), [v8](v8/port.py), [angle](angle/port.py) and
-[dawn](dawn/port.py) build from it.
+Chromium is checked out with gclient, which fetches a solution and the repositories its `DEPS`
+pins, and is built with GN. Its port names a gclient solution in place of a submodule.
+[chromium](chromium/port.py) has the checkout and builds the browser, and
+[base_unittests](base_unittests/port.py) builds from it.
 
 ### The checkout
 
@@ -433,7 +429,7 @@ With `exclude`, `hooks` or `fetch`, `ports.py` syncs from `ports.DEPS`, which is
 `DEPS` at its revision with those changes, written beside it and ignored by git.
 
 `CHECKOUT = "<port>"` in a recipe builds from another port's checkout and patches in place of its
-own, as base_unittests, v8, angle and dawn do from chromium's.
+own, as base_unittests does from chromium's.
 
 ### Patches
 

@@ -671,8 +671,8 @@ def gclient_checkout(name: str, module: ModuleType) -> Path:
 
 def checkout_of(name: str, module: ModuleType) -> tuple[str, ModuleType] | None:
     """The gclient port whose checkout `name` builds from, and its recipe: the port itself if it names a GCLIENT
-    solution, or the port its CHECKOUT names, so ports of one tree, such as V8 within Chromium, share a checkout and
-    its patches. None for a submodule port."""
+    solution, or the port its CHECKOUT names, so ports of one tree, such as Chromium's tests and its browser, share a
+    checkout and its patches. None for a submodule port."""
     if hasattr(module, "GCLIENT"):
         return name, module
     if hasattr(module, "CHECKOUT"):
@@ -2269,7 +2269,7 @@ def main() -> int:
         "--repository",
         action="append",
         default=[],
-        help="for a gclient port, a repository of its checkout to put on the desktopos branch, such as v8/build",
+        help="for a gclient port, a repository of its checkout to put on the desktopos branch, such as src/v8",
     )
     commands.add_parser("save", help="write them back").add_argument("ports", nargs="+")
     for command, text in (
